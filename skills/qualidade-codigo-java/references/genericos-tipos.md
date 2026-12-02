@@ -4,6 +4,8 @@ Leia este arquivo ao ver raw types, assinaturas que exigem implementacao concret
 
 ## Genericos e type safety (tipos explicitos para IA)
 
+Regra verificável: `QCJ-RAW-01` (sem *raw types*).
+
 **[Codigo Nao Aderente]:**
 ```java
 // raw type; agente precisa inferir

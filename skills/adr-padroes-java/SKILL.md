@@ -73,6 +73,8 @@ Sinais de cada gatilho e filtro de regras por tecnologia: [deteccao-stack](refer
 - **Indício não é veredicto.** "Conformidade atual" lista `arquivo:linha` encontrados pelo sinal "Como detectar";
   o veredicto é do `java-revisor` (modo `auditoria`).
 
+> Para o **time** (sem projeto alvo), as ADRs de padrão já geradas estão em `docs/ADrsTeam` deste repositório; use esta skill quando precisar gerá-las ou atualizá-las para um projeto específico.
+
 ## Passo a passo
 
 - [ ] Ler as fontes do alvo e montar a lista de tecnologias ([deteccao-stack](references/deteccao-stack.md)).

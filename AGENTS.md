@@ -18,6 +18,7 @@ comandos, identificadores, termos técnicos consagrados e exemplos que são nati
 | `rules/*.md` | Rules com `trigger` (`always_on`, `glob`, `model_decision`, `manual`) |
 | `hooks.json` + `hooks/*.py` | Hooks portáveis (Python stdlib); testes em `hooks/teste_hooks.py` |
 | `docs/ADRs/` | ADRs do repo; `0000-template.md` é o template único |
+| `docs/ADrsTeam/` | ADRs de padrão do time (16 assuntos, derivadas do registro de regras); nascem `Proposta`, viram `Aceita` na aprovação |
 | `docs/devin-compat.md` | Tabela de compatibilidade com o Devin CLI e fontes |
 | `scripts/validar.py` | Validador (rode antes de qualquer commit) |
 | `openspec/` | Specs e changes do próprio repo (OpenSpec) |
@@ -29,8 +30,8 @@ comandos, identificadores, termos técnicos consagrados e exemplos que são nati
    com `## Sumário`; mudou a skill → atualize `evals/evals.json`.
 2. **Agent:** só os campos do Devin; ferramentas em minúsculas (`read`, `grep`, `glob`, `edit`, `exec`); menor
    privilégio (agent de análise não recebe `exec`/`edit` sem necessidade); skills relevantes ficam no corpo.
-3. **Workflows** (`revisar`, `refatorar`, `criar-app`, `feature`, `adr`) são skills finas com `triggers: [user]`;
-   não repetem checklists de outras skills.
+3. Não há comandos/skills de workflow (`/foundry:*`); o usuário aciona agents e skills de conhecimento diretamente
+   (ex.: pedir revisão ao subagent `java-revisor`). Se um workflow voltar, mantenha-o fino e com `triggers: [user]`.
 4. **ADRs:** decisão relevante → ADR em `docs/ADRs/` com o template; o template distribuído em
    `skills/adr-padroes-java/assets/adr-template.md` deve ser **idêntico** ao `0000-template.md`.
 5. **Code review** é guiado por ADR: `skills/revisao-de-codigo-java/references/revisao-guiada-por-adr.md`.

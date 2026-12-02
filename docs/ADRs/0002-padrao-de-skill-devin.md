@@ -11,7 +11,7 @@ As skills carregavam metadados proprietários (sufixo "Uso: agent X … não car
 
 ## Decisão
 
-Cada skill é `skills/<nome>/SKILL.md` com `name` igual à pasta e `description` em PT-BR dizendo **quando usar**; `SKILL.md` ≤ 500 linhas; `references/` (um nível, todo arquivo linkado no `SKILL.md` com "quando ler"), `assets/`, `evals/evals.json`. Campos Devin opcionais: `argument-hint`, `model`, `allowed-tools`, `triggers`. `metadata.*` é livre. Skills de workflow (`/foundry:revisar` etc.) usam `triggers: [user]`.
+Cada skill é `skills/<nome>/SKILL.md` com `name` igual à pasta e `description` em PT-BR dizendo **quando usar**; `SKILL.md` ≤ 500 linhas; `references/` (um nível, todo arquivo linkado no `SKILL.md` com "quando ler"), `assets/`, `evals/evals.json`. Campos Devin opcionais: `argument-hint`, `model`, `allowed-tools`, `triggers`. `metadata.*` é livre.
 
 ## Alternativas consideradas
 

@@ -1,6 +1,6 @@
 # ADR-0004: Comandos viram skills invocáveis pelo usuário
 
-- **Status:** Aceita
+- **Status:** Substituída por ADR-0009
 - **Tipo:** decisão
 - **Data:** 2026-12-02
 - **Responsáveis:** mantenedores do ai-code-foundry

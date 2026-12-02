@@ -11,7 +11,7 @@ O repositório nasceu como catálogo de uma stack específica (comandos `/exj:*`
 
 ## Decisão
 
-O repositório é um **plugin Devin** (`.devin-plugin/plugin.json`, `name: foundry`) com `skills/`, `agents/`, `rules/`, `hooks.json` e `AGENTS.md` na raiz. Instalação: `devin plugins install <owner>/ai-code-foundry` ou `devin plugins install --local .`. Skills viram `/foundry:<skill>` e agents `foundry:<agent>`. Sem vínculo com o catálogo anterior.
+O repositório é um **plugin Devin** (`.devin-plugin/plugin.json`, `name: foundry`) com `skills/`, `agents/`, `rules/`, `hooks.json` e `AGENTS.md` na raiz. Instalação: `devin plugins install <owner>/ai-code-foundry` ou `devin plugins install --local .`. Skills ficam disponíveis como `/foundry:<skill>` e agents como `foundry:<agent>`. Sem vínculo com o catálogo anterior.
 
 ## Alternativas consideradas
 

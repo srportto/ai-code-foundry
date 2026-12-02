@@ -47,7 +47,7 @@ estrutura):
 | ADR-0003 (decisão: Postgres + outbox) | decisão | ✅ cumprida | |
 
 Resultado ∈ ✅ cumprida · ❌ violada · ⚙️ ajustada · ➖ não tocada. Decisão arquitetural no diff sem ADR vira achado
-Importante "decisão sem ADR" (recomendar a skill `adr`). Regras em [revisao-guiada-por-adr](../references/revisao-guiada-por-adr.md).
+Importante "decisão sem ADR" (recomendar registrar a ADR, template de `adr-padroes-java`). Regras em [revisao-guiada-por-adr](../references/revisao-guiada-por-adr.md).
 
 ### Evidência
 | Verificação | Comando | Resultado |

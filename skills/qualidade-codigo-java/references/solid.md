@@ -18,6 +18,8 @@ existe **variacao real ou esperada**; abstracao sem variacao e so custo de leitu
 
 ## S - Single Responsibility Principle
 
+Regras verificáveis: `QCJ-SRP-01` (sem *God Class*) e `QCJ-OCP-01` (condicional por tipo repetida) em [checklist-estilo](../../revisao-de-codigo-java/references/checklist-estilo.md).
+
 Uma classe deve ter **um unico motivo para mudar**, ou seja, responder a um unico "ator" do negocio.
 SRP fala de **motivo de mudanca**, nao de numero de metodos: "uma classe por metodo" e excesso.
 

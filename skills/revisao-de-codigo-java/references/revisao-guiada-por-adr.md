@@ -4,7 +4,7 @@ Leia este arquivo antes de revisar em qualquer modo, quando o projeto alvo tiver
 
 ## 1. Descobrir as ADRs do projeto alvo
 
-Procure, nesta ordem, e use a primeira pasta que existir: `docs/ADRs/`, `docs/adr/`, `adr/`, `docs/architecture/decisions/`.
+Procure, nesta ordem, e use a primeira pasta que existir: `docs/ADRs/`, `docs/adr/`, `adr/`, `docs/architecture/decisions/`. Se existir também `docs/ADrsTeam/` (padrões do time), leia-a **junto**: são ADRs de padrão do time e valem quando `Aceita`.
 
 1. Leia o índice (`README.md`). Sem índice, liste os arquivos `NNNN-*.md` e leia o cabeçalho (`Status`, `Tipo`).
 2. Considere só ADRs com `Status: Aceita`. Ignore `Proposta` (cite como contexto, nunca como regra),
@@ -58,7 +58,7 @@ Resultado ∈ ✅ cumprida · ❌ violada · ⚙️ ajustada · ➖ não tocada.
 ## 5. Decisão arquitetural sem ADR
 
 Se o diff introduz decisão difícil de reverter e **nenhuma ADR a cobre**, registre achado **Importante**
-"decisão sem ADR" e recomende abrir uma (skill `adr`, variante `design`). Sinais:
+"decisão sem ADR" e recomende abrir uma (agent `arquiteto-sistemas`, variante `design`, template de `adr-padroes-java`). Sinais:
 
 - Nova tecnologia ou dependência de infraestrutura (broker, banco, cache, provedor de nuvem).
 - Mudança de estilo de consistência (síncrono → assíncrono, outbox, saga) ou de contrato público (versão de API).

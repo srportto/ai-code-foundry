@@ -1,5 +1,5 @@
 # Pipeline CI mínimo para app Java/Maven — copie para .github/workflows/ci.yml.
-# Mesmo estilo do .github/workflows/validar-catalogo.yml deste repositório.
+# Jobs encadeados por needs, perfil de integração condicionado e carga só agendada/manual.
 name: ci
 
 on:

@@ -62,7 +62,7 @@ Carregue a skill pelo nome (invocação de skill do Devin) e abra só a referenc
 ## Entradas
 
 Escopo (arquivos/diff), intenção da mudança, saída de build/testes já executados e requisitos/limites
-declarados. Não peça de novo o que veio no pedido. Se o projeto alvo tem ADRs (`docs/ADRs/`, `docs/adr/` ou `adr/`) — padrão (geradas por `adr-padroes-java`) ou
+declarados. Não peça de novo o que veio no pedido. Se o projeto alvo tem ADRs (`docs/ADRs/`, `docs/adr/` ou `adr/`, mais `docs/ADrsTeam/` com os padrões do time) — padrão (geradas por `adr-padroes-java`) ou
 decisão —, elas também são entrada: só as `Aceita` valem como regra.
 
 ## Regras identificadas e ADRs do projeto
@@ -78,7 +78,7 @@ ADR do projeto que a contenha, cita também a ADR: `🚨 Crítico · MSG-SQS-01 
 - **Sem regra registrada:** o achado pode ser reportado, marcado como "sem regra registrada".
 - **ADR guia a revisão:** siga `revisao-de-codigo-java/references/revisao-guiada-por-adr.md` — matriz diff → ADR,
   ADR `Substituída` ignorada (siga a substituta), código que contradiz ADR aceita é achado, e decisão
-  arquitetural **sem** ADR vira achado Importante recomendando a skill `adr`. Todo relatório traz a seção
+  arquitetural **sem** ADR vira achado Importante recomendando registrar a ADR (agent `arquiteto-sistemas`, template em `adr-padroes-java/assets/adr-template.md`). Todo relatório traz a seção
   "Conformidade com ADRs".
 - Os IDs não mudam o veredicto: APROVADO / REPROVADO / PENDENTE seguem as regras abaixo.
 

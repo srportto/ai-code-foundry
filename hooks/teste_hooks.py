@@ -37,7 +37,7 @@ class TesteHooks(unittest.TestCase):
 
     def test_edicao_java_gera_lembrete(self):
         r = rodar("lembrete_revisao.py", {"tool_input": {"file_path": "src/A.java"}})
-        self.assertIn("/foundry:revisar", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("java-revisor", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
 
     def test_edicao_nao_java_fica_quieta(self):
         r = rodar("lembrete_revisao.py", {"tool_input": {"file_path": "README.md"}})
@@ -48,6 +48,19 @@ class TesteHooks(unittest.TestCase):
         r = rodar("contexto_adrs.py", {}, {"DEVIN_PROJECT_DIR": str(raiz)})
         self.assertEqual(r.returncode, 0)
         self.assertIn("ADR-0001", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+
+
+    def test_sessao_inclui_adrs_de_time_somente_aceitas(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pasta = Path(d) / "docs" / "ADrsTeam"
+            pasta.mkdir(parents=True)
+            (pasta / "0001-a.md").write_text("# ADR-0001: Aceita\n\n- **Status:** Aceita\n", encoding="utf-8")
+            (pasta / "0002-b.md").write_text("# ADR-0002: Proposta\n\n- **Status:** Proposta\n", encoding="utf-8")
+            r = rodar("contexto_adrs.py", {}, {"DEVIN_PROJECT_DIR": d})
+            ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("ADR-0001", ctx)
+            self.assertNotIn("ADR-0002", ctx)
 
 
 if __name__ == "__main__":

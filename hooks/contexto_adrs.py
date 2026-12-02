@@ -1,4 +1,4 @@
-"""SessionStart: injeta no contexto a lista de ADRs aceitas do projeto (docs/ADRs, docs/adr ou adr)."""
+"""SessionStart: injeta no contexto a lista de ADRs aceitas do projeto (docs/ADRs, docs/ADrsTeam, docs/adr ou adr)."""
 import os
 import re
 import sys
@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from _comum import ler_evento, responder_contexto  # noqa: E402
 
-PASTAS = ("docs/ADRs", "docs/adr", "adr")
+PASTAS = ("docs/ADRs", "docs/ADrsTeam", "docs/adr", "adr")
 LIMITE = 40  # evita inflar o contexto em projetos com muitas ADRs
 
 
@@ -29,6 +29,7 @@ def resumo(arquivo):
 def main():
     ler_evento()
     raiz = Path(os.environ.get("DEVIN_PROJECT_DIR") or os.getcwd())
+    blocos = []
     for pasta in PASTAS:
         base = raiz / pasta
         if not base.is_dir():
@@ -41,10 +42,9 @@ def main():
             if status.lower().startswith("aceita"):
                 itens.append(f"- {titulo} ({arq.relative_to(raiz).as_posix()})")
         if itens:
-            texto = (f"foundry: o projeto tem {len(itens)} ADR(s) aceita(s) em {pasta}/. "
-                     "Respeite-as ao implementar e ao revisar:\n" + "\n".join(itens[:LIMITE]))
-            responder_contexto("SessionStart", texto)
-        return
+            blocos.append(f"{len(itens)} ADR(s) aceita(s) em {pasta}/:\n" + "\n".join(itens[:LIMITE]))
+    if blocos:
+        responder_contexto("SessionStart", "foundry: respeite as ADRs aceitas do projeto ao implementar e ao revisar.\n" + "\n".join(blocos))
 
 
 if __name__ == "__main__":

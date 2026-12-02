@@ -80,3 +80,4 @@ nao traz beneficio enquanto houver 1 variante.
 public User createUser() { return new User(); }
 ```
 
+Regras verificáveis relacionadas: `QCJ-DRY-01` (DRY), `QCJ-COM-01` (comentário explica o porquê, sem código comentado) em [checklist-estilo](../../revisao-de-codigo-java/references/checklist-estilo.md).

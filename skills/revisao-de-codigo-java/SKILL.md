@@ -76,7 +76,10 @@ não é violação, prova) está na tabela "Regras verificáveis" da reference l
 | 3 | Imutabilidade | records para dados, `final`, sem setters desnecessários | Menor (Importante se quebra invariante) | `QCJ-IMU-01` | [checklist-estilo](references/checklist-estilo.md) |
 | 4 | Streams | pipeline curto, sem efeito colateral; loop quando for mais claro | Menor | `QCJ-STR-01` | [checklist-estilo](references/checklist-estilo.md) |
 | 5 | Nomenclatura | nomes grepáveis, sem `Handler`/`Util`/`Manager` genéricos, unidade no parâmetro | Menor | `QCJ-NOM-01`, `QCJ-VAR-01` | [checklist-estilo](references/checklist-estilo.md) |
-| 6 | Complexidade | método longo, arquivo grande, aninhamento > 3 níveis | Menor (Importante se esconde bug) | `QCJ-CPX-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 6 | Complexidade | arquivo grande, aninhamento > 3 níveis | Menor (Importante se esconde bug) | `QCJ-CPX-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 6.2 | Classe e métodos | *God Class* (regra + persistência + integração), método longo, 4+ parâmetros, flag `boolean` | Importante | `QCJ-SRP-01`, `QCJ-MET-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 6.3 | Tipos e condicionais | `switch` por tipo repetido, `String`/`int` para conjunto fechado, *raw types* | Menor (Importante: `QCJ-RAW-01`) | `QCJ-OCP-01`, `QCJ-ENM-01`, `QCJ-RAW-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 6.4 | Comentários | comentário que repete o código, código comentado | Menor | `QCJ-COM-01` | [checklist-estilo](references/checklist-estilo.md) |
 | 6.1 | Heurísticas de design | magic numbers, Tell Don't Ask, Primitive Obsession, Demeter; interface na assinatura; padrão GoF só com problema concreto | Menor | `QCJ-HEU-01`, `QCJ-TIP-01`, `QCJ-PAD-01` | [checklist-estilo](references/checklist-estilo.md), [exemplos](references/exemplos-revisao-java.md) |
 | 6.7 | Contrato de subtipo (LSP/ISP) | override que lança `UnsupportedOperationException` ou fica vazio, `instanceof` no cliente, interface gorda | Importante (Crítico se o caminho real alcança) | `QCJ-LSP-01` | [checklist-estilo](references/checklist-estilo.md) |
 | 7 | DRY com bom senso | extrair na 3ª ocorrência; sem abstração especulativa | Menor | `QCJ-DRY-01` | [checklist-estilo](references/checklist-estilo.md) |
@@ -109,7 +112,7 @@ ADR. Achado sem regra registrada pode ser reportado, marcado como "sem regra reg
 - [ ] Passar os 10 grupos da tabela, abrindo só a reference do grupo que o diff toca.
 - [ ] Descobrir e ler as ADRs do projeto alvo (`docs/ADRs/`, `docs/adr/`, `adr/`): só `Aceita`; montar a matriz diff → ADR ([revisao-guiada-por-adr](references/revisao-guiada-por-adr.md)).
 - [ ] Classificar cada achado por severidade, com ID da regra, `arquivo:linha` e o porquê (formato `Severidade · ID (ADR-NNNN) · arquivo:linha`).
-- [ ] Preencher a seção "Conformidade com ADRs" e apontar decisão arquitetural sem ADR (recomendar a skill `adr`).
+- [ ] Preencher a seção "Conformidade com ADRs" e apontar decisão arquitetural sem ADR (recomendar registrar a ADR com `arquiteto-sistemas`).
 - [ ] Conferir a evidência executada (compilação, unitários, integração, carga) — teste não executado é pendência.
 - [ ] Montar o relatório no formato de [assets/relatorio-revisao.md](assets/relatorio-revisao.md).
 

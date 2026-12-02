@@ -78,15 +78,24 @@ cabe ao `java-revisor` (modo `auditoria`).
 
 ### Requirement: Dono da geração e roteamento
 O agent `arquiteto-sistemas` SHALL ter a variante `padroes`, que carrega `adr-padroes-java` e gera as ADRs de
-padrão; a variante `design` continua dona das ADRs de decisão arquitetural. O comando `commands/adr.md` SHALL
-encaminhar o pedido para a variante `padroes` quando o pedido for padrão de engenharia, e para `design` caso
-contrário, sem repetir regras.
+padrão; a variante `design` continua dona das ADRs de decisão arquitetural, usando o template único de `adr-padroes-java`.
 
 #### Scenario: Pedido de padrão
-- **WHEN** o usuário executa `/foundry:adr padrões de mensageria deste serviço`
-- **THEN** o comando aciona `arquiteto-sistemas` na variante `padroes`
+- **WHEN** o usuário pede ADRs de padrões de mensageria do serviço ao `arquiteto-sistemas`
+- **THEN** o agent usa a variante `padroes`
 
 #### Scenario: Pedido de decisão
-- **WHEN** o usuário executa `/foundry:adr escolher entre SQS e Kafka para pedidos`
-- **THEN** o comando aciona `arquiteto-sistemas` na variante `design` com o template de `design-system-architecture`
+- **WHEN** o usuário pede uma ADR para escolher entre SQS e Kafka
+- **THEN** o agent usa a variante `design` com o template único
+
+### Requirement: ADRs de padrão do time
+O repositório SHALL manter em `docs/ADrsTeam/` uma ADR de padrão por assunto (16, mesma numeração e prefixos do registro), um índice e um `checklist-pr.md` com as regras `DEVE`/`NÃO DEVE`. As ADRs MUST adotar nível, severidade e `Ajustável` do registro sem divergência, nascer com `Status: Proposta` e só valer como regra quando `Aceita`. Ajuste em regra `Ajustável: não` MUST ser rejeitado pelo validador.
+
+#### Scenario: Deriva do registro
+- **WHEN** uma ADR de time declara `MSG-ACK-01` como `DEVERIA`
+- **THEN** `python scripts/validar.py` falha apontando a divergência com o registro
+
+#### Scenario: ADR ainda proposta
+- **WHEN** a ADR-0005 de `docs/ADrsTeam` está `Proposta`
+- **THEN** o hook de sessão e o `java-revisor` não a tratam como regra
 

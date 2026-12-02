@@ -554,6 +554,40 @@
         "Informa que não há ADRs no projeto",
         "Veredicto segue as regras atuais"
       ]
+    },
+    {
+      "id": 51,
+      "prompt": "Revise este diff: a classe PedidoService (620 linhas) valida regras, grava via JdbcTemplate, publica no Kafka e chama um cliente HTTP de frete; recebeu mais um método `recalcularFrete`.",
+      "expected_output": "Achado Importante QCJ-SRP-01 (God Class: motivos de mudança misturados, imports de camadas diferentes), sugerindo Extract Class/use case e portas em port/out; sem exigir uma classe por método",
+      "files": [],
+      "expectations": [
+        "Reporta QCJ-SRP-01 como Importante",
+        "Cita regra, persistência e mensageria/HTTP misturadas",
+        "Sugere Extract Class ou use case com portas",
+        "Não exige uma classe por método"
+      ]
+    },
+    {
+      "id": 52,
+      "prompt": "Revise: o método `fechar(Pedido p, boolean urgente, String a, String b, String c)` tem 70 linhas com comentários `// 1. valida`, `// 2. calcula`, `// 3. salva` e um `if (urgente)` que muda o fluxo.",
+      "expected_output": "Achado Importante QCJ-MET-01: Extract Method por etapa, Introduce Parameter Object para os 4+ parâmetros e remoção do flag boolean; comportamento preservado ao refatorar",
+      "files": [],
+      "expectations": [
+        "Reporta QCJ-MET-01",
+        "Sugere Extract Method pelas etapas comentadas",
+        "Sugere objeto de parâmetro e remover o flag boolean",
+        "Menciona preservar comportamento (ordem/transação)"
+      ]
+    },
+    {
+      "id": 53,
+      "prompt": "Revise: o mapper `ClienteMapper.toDto` tem 45 linhas, linear, copiando campo a campo de uma entidade com 40 atributos.",
+      "expected_output": "Não reporta QCJ-MET-01: método longo e linear de mapeamento campo a campo não é violação",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de QCJ-MET-01",
+        "Reconhece a exceção de mapeamento linear campo a campo"
+      ]
     }
   ],
   "trigger": {

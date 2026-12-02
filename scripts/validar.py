@@ -260,6 +260,73 @@ def validar_adrs():
         erro("skills/adr-padroes-java/assets/adr-template.md difere de docs/ADRs/0000-template.md (copie o template)")
 
 
+# ---------- ADRs de time (docs/ADrsTeam) ↔ registro de regras ----------
+def registro_regras():
+    """ID -> (nível, severidade, ajustável), lido das tabelas dos checklist-*.md."""
+    reg = {}
+    for f in (RAIZ / "skills" / "revisao-de-codigo-java" / "references").glob("checklist-*.md"):
+        for linha in ler(f).split("\n"):
+            m = re.match(r"\|\s*`(" + ID_RE + r")`\s*\|(.*)", linha)
+            if m:
+                c = [x.strip() for x in ("|" + m.group(2)).split("|")][1:]
+                reg[m.group(1)] = (c[1], c[2], c[3])
+    return reg
+
+
+def validar_adrs_time():
+    pasta = RAIZ / "docs" / "ADrsTeam"
+    if not pasta.is_dir():
+        return
+    reg = registro_regras()
+    indice = ler(pasta / "README.md") if (pasta / "README.md").exists() else ""
+    if not indice:
+        erro("docs/ADrsTeam/README.md ausente")
+    vistos = set()
+    for f in sorted(pasta.glob("[0-9][0-9][0-9][0-9]-*.md")):
+        t = ler(f)
+        m = re.search(r"\*\*Status:\*\*\s*(\S+)", t)
+        if not m or m.group(1).lower() not in STATUS_ADR:
+            erro(f"{rel(f)}: Status ausente ou inválido")
+        if f.name not in indice:
+            erro(f"{rel(f)}: não consta no índice docs/ADrsTeam/README.md")
+        pref = re.search(r"\*\*Assunto/prefixo:\*\*.*`([A-Z]{2,4})`", t)
+        if not pref:
+            erro(f"{rel(f)}: Assunto/prefixo ausente")
+            continue
+        corpo = t.split("### Regras verificáveis")[1].split("\n## ")[0] if "### Regras verificáveis" in t else ""
+        ids = set()
+        for linha in corpo.split("\n"):
+            r = re.match(r"\|\s*`(" + ID_RE + r")`\s*\|(.*)", linha)
+            if not r:
+                continue
+            c = [x.strip() for x in ("|" + r.group(2)).split("|")][1:]
+            rid = r.group(1)
+            ids.add(rid)
+            if rid in vistos:
+                erro(f"{rel(f)}: ID duplicado entre ADRs de time: {rid}")
+            vistos.add(rid)
+            if rid.split("-")[0] != pref.group(1):
+                erro(f"{rel(f)}: {rid} não pertence ao prefixo {pref.group(1)}")
+            if rid not in reg:
+                erro(f"{rel(f)}: ID inexistente no registro: {rid}")
+            elif (c[1], c[2], c[3]) != reg[rid]:
+                erro(f"{rel(f)}: {rid} diverge do registro (ADR={tuple(c[1:4])}, registro={reg[rid]})")
+        if not ids:
+            erro(f"{rel(f)}: sem tabela 'Regras verificáveis'")
+        completos = {i for i in reg if i.split("-")[0] == pref.group(1)}
+        if ids and completos - ids:
+            erro(f"{rel(f)}: regras do registro ausentes na ADR: {sorted(completos - ids)}")
+        ajustes = t.split("## Ajustes do projeto")[1].split("\n## ")[0] if "## Ajustes do projeto" in t else ""
+        for rid in re.findall(r"`(" + ID_RE + r")`", ajustes):
+            if rid in reg and reg[rid][2].lower() != "sim":
+                erro(f"{rel(f)}: ajuste em regra não ajustável: {rid}")
+    # todo ID do registro deve estar coberto por alguma ADR de time (escopo: 16 assuntos)
+    if vistos:
+        faltam = sorted(set(reg) - vistos)
+        if faltam:
+            aviso(f"docs/ADrsTeam: {len(faltam)} regra(s) do registro sem ADR de time: {faltam[:5]}...")
+
+
 # ---------- IDs de regras verificáveis ----------
 ID_RE = r"[A-Z]{2,4}(?:-[A-Z0-9]{2,4})+-\d{2}"
 
@@ -297,6 +364,7 @@ def main():
     validar_hooks()
     validar_rules()
     validar_adrs()
+    validar_adrs_time()
     validar_ids_regras()
     validar_docs_raiz()
     for a in AVISOS:

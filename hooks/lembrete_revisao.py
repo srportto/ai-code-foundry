@@ -12,7 +12,7 @@ def main():
     if arquivo.endswith(".java"):
         responder_contexto(
             "PostToolUse",
-            "foundry: código Java alterado. Antes de concluir, revise com /foundry:revisar (subagent java-revisor) — "
+            "foundry: código Java alterado. Antes de concluir, peça revisão ao subagent java-revisor — "
             "a revisão consulta as ADRs do projeto e aponta decisão arquitetural sem ADR.",
         )
 

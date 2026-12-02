@@ -57,6 +57,8 @@ public class AutorizacaoExpiradaHandler {
 
 ### Parametros de metodo ricos e nao abreviados
 
+Conjunto fechado de valores como `String status`/`int tipo` vira `enum` (`QCJ-ENM-01`); nomes: `QCJ-NOM-01`.
+
 A regra "Don't Abbreviate" vale tambem para **parametros**: nome completo, sem sigla, que revela o
 que o valor representa - inclusive a unidade de medida quando for numerico ou temporal.
 

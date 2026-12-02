@@ -584,6 +584,8 @@ Depois de aplicar o refactoring:
 
 ## Extract Method
 
+Regra verificável: `QCJ-MET-01` (método enxuto: uma coisa, ≤ 20 linhas de referência, ≤ 3 parâmetros, sem `boolean` que escolhe comportamento). Para 4+ parâmetros, veja [Introduce Parameter Object](#introduce-parameter-object).
+
 **Quando:** um trecho de codigo tem um proposito claro e pode ser nomeado, ou voce quer reusa-lo.
 **Regra pratica:** metodo com mais de 20 linhas, ou que misture "preparar/validar" com "executar",
 sempre tem um `Extract Method` a oferecer.

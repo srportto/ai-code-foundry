@@ -11,7 +11,13 @@ Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/
 | `QCJ-IMU-01` | Dados como `record` ou campos `final`, sem setter desnecessário | RECOMENDADO | Menor; Importante se o setter permite quebrar invariante | sim | `public void set*` em classe de dados ou de domínio; campo não `final` sem mutação legítima | Entidade JPA exigindo construtor/setter do framework; builder | Teste do invariante (objeto não aceita estado inválido) |
 | `QCJ-STR-01` | Pipeline de stream curto e sem efeito colateral; loop quando for mais claro | RECOMENDADO | Menor | sim | `forEach` que altera coleção externa; `peek` com efeito; vários `flatMap` simulando um `for` | Loop explícito escolhido por clareza; `forEach` terminal que só publica/loga | Revisão de leitura; testes existentes continuam verdes |
 | `QCJ-NOM-01` | Nomes que revelam intenção e são grepáveis; sem `Handler`/`Manager`/`Helper`/`Util`/`Data`/`Info`/`Common`/`Base` sem qualificador; unidade no nome de valor numérico/temporal | RECOMENDADO | Menor | sim | classe chamada só `Handler`, `Utils`, `DataManager`; parâmetro `timeout`/`amt`/`fn` | Nome qualificado pelo domínio (`AutorizacaoExpiradaHandler`); tipo que já carrega a unidade (`Duration`) | Revisão de leitura |
-| `QCJ-CPX-01` | Método curto (referência 4–20 linhas), arquivo até 300–500 linhas, aninhamento ≤ 3 | RECOMENDADO | Menor; Importante se a complexidade esconde bug ou impede testar | sim | método com 4+ níveis de `if`/`for`; método > 40 linhas; classe > 500 linhas | Método longo e linear (mapeamento campo a campo); código gerado | Extract Method coberto pelos testes existentes |
+| `QCJ-CPX-01` | Arquivo até 300–500 linhas e aninhamento ≤ 3 (tamanho de método: `QCJ-MET-01`) | RECOMENDADO | Menor; Importante se a complexidade esconde bug ou impede testar | sim | método com 4+ níveis de `if`/`for`; classe > 500 linhas | Método longo e linear (mapeamento campo a campo); código gerado | Extract Method coberto pelos testes existentes |
+| `QCJ-SRP-01` | Classe tem um único motivo para mudar: sem *God Class* (regra de negócio + persistência + mensageria/HTTP no mesmo tipo; `*Service`/`*Manager` que cresce a cada feature) | DEVERIA | Importante | sim | classe > 500 linhas; imports de camadas diferentes (`jakarta.persistence`/JDBC + cliente HTTP/broker + regra) na mesma classe; 7+ dependências injetadas heterogêneas; métodos públicos sem relação entre si; nome genérico `*Service`/`*Manager` | Orquestrador de use case que só coordena portas; classe grande e coesa por natureza (tabela de mapeamento, código gerado); "uma classe por método" não é exigência (SRP mede motivo de mudança) | Teste unitário da regra sem subir banco nem broker; Extract Class com testes verdes antes e depois |
+| `QCJ-MET-01` | Método faz uma coisa em um só nível de abstração: enxuto (referência ≤ 20 linhas), até 3 parâmetros (acima disso, objeto de parâmetro) e sem argumento `boolean` que escolhe o comportamento | DEVERIA | Importante | sim | método > 30 linhas; comentários numerando etapas (`// 1. valida`, `// 2. salva`); 4+ parâmetros; parâmetro `boolean` seguido de `if (flag)` | Método longo e linear de mapeamento campo a campo; construtor ou factory de `record` com muitos componentes; arrange longo em método de teste | Testes existentes verdes após Extract Method / Introduce Parameter Object (comportamento preservado) |
+| `QCJ-OCP-01` | `switch`/`if` por tipo repetido em vários lugares vira polimorfismo, `sealed` + `switch` ou Strategy por lista injetada | RECOMENDADO | Menor; Importante se a mesma decisão por tipo diverge entre os lugares | sim | o mesmo `switch (tipo)` ou cadeia `if/else if` em 2+ métodos ou classes; `instanceof` em cascata | Um único `switch` exaustivo sobre `sealed`/`enum` (`QCJ-SWT-01`); conjunto de tipos fechado e estável | Teste por variante; nova variante entra sem editar o código existente |
+| `QCJ-ENM-01` | Conjunto fechado de valores é `enum` (ou `sealed`), não `String`/`int` livre | RECOMENDADO | Menor; Importante se o mesmo valor aparece grafado de formas diferentes | sim | `String status`/`int tipo` comparado a literais; `equals("APROVADO")` espalhado | Valor aberto vindo de fora que o sistema não controla (ex.: código de país); constantes óbvias (0, 1, -1) | Teste de valor inválido rejeitado e de `switch` exaustivo |
+| `QCJ-RAW-01` | Sem *raw types*: coleções e genéricos sempre parametrizados; `@SuppressWarnings("unchecked")` só com justificativa | DEVERIA | Importante | sim | `List lista`, `Map m`, `Collection items`, `new ArrayList()`; cast para tipo genérico sem verificação | Integração com API legada ou reflexão que exige o tipo bruto, com comentário do motivo | Compilação com `-Xlint:rawtypes,unchecked` sem avisos novos |
+| `QCJ-COM-01` | Comentário explica o **porquê** (decisão de negócio, restrição, armadilha), não o **quê**; sem código comentado | RECOMENDADO | Menor | sim | `// incrementa i`; `// verifica se o saldo > 0`; blocos de código comentado; comentário numerando etapas que pedem Extract Method | Javadoc de API pública; comentário de decisão ou proveniência; `TODO` com dono e ticket | Revisão de leitura |
 | `QCJ-HEU-01` | Heurísticas de design (magic number, Tell Don't Ask, Primitive Obsession, Demeter, Object Calisthenics) aplicadas quando reduzem problema concreto | RECOMENDADO | Menor; Importante se o mesmo valor de regra aparece diferente em dois lugares | sim | número de regra de negócio sem nome; decisão de negócio fora do objeto dono dos dados; cadeia `a.getB().getC().fazer()` | DTO/record de transporte; fluent API e streams; classe coesa com 3–4 dependências | Revisão de leitura; teste da regra extraída |
 | `QCJ-LSP-01` | Subtipo cumpre o contrato do tipo-pai; interface pequena por capacidade | DEVERIA | Importante; Crítico se caminho real de produção alcança ou override vazio engole efeito de negócio | não | override que lança `UnsupportedOperationException` ou fica vazio; `instanceof` no cliente antes de chamar; interface que obriga implementação vazia | `List.of(...)`/coleções imutáveis do JDK (operação opcional documentada) | Teste que exercita cada implementação pelo tipo-pai |
 | `QCJ-DRY-01` | Extrair duplicação na 3ª ocorrência; sem abstração especulativa | RECOMENDADO | Menor | sim | mesmo bloco copiado 3+ vezes; interface com implementação única "para o futuro" | Duas ocorrências parecidas com motivos de mudança diferentes; porta hexagonal com um adapter | Testes existentes verdes após extrair |
@@ -79,6 +85,29 @@ First Class Collections, Lei de Demeter e "no máximo dois atributos" são **heu
 diferentes em dois lugares → Importante). Quantidade de atributos, estilo de asserção ou ausência de um
 pattern **não** são falha funcional. Exemplos e explicações completas:
 [exemplos de revisão](exemplos-revisao-java.md); como aplicar: `qualidade-codigo-java`.
+
+### 6.2. Classe com um motivo para mudar e métodos enxutos (`QCJ-SRP-01`, `QCJ-MET-01`)
+
+*God Class* é a classe que acumula regra de negócio, persistência e integração (HTTP, broker) e muda a cada feature.
+Sinais: arquivo > 500 linhas, imports de camadas diferentes, 7+ dependências heterogêneas, nome genérico
+(`*Service`, `*Manager`). Correção: `Extract Class` por motivo de mudança e portas em `port/out`; SRP mede **motivo
+de mudança**, não número de métodos. Método enxuto faz uma coisa em um só nível de abstração: referência de até 20
+linhas, até 3 parâmetros (`Introduce Parameter Object`) e sem `boolean` que escolhe comportamento; etapas
+numeradas em comentário pedem `Extract Method`. Como aplicar:
+[solid](../../qualidade-codigo-java/references/solid.md) e
+[refatorações do Fowler](../../qualidade-codigo-java/references/refatoracoes-fowler.md). Preservar comportamento
+(ordem, transação, ack) ao extrair.
+
+### 6.3. Tipos e condicionais (`QCJ-OCP-01`, `QCJ-ENM-01`, `QCJ-RAW-01`)
+
+`switch` por tipo repetido → polimorfismo, `sealed` + `switch` ou Strategy ([sealed e switch](../../java-moderno/references/sealed-e-switch.md));
+`String status`/`int tipo` de conjunto fechado → `enum` ([nomenclatura](../../qualidade-codigo-java/references/nomenclatura.md));
+*raw types* → genéricos explícitos ([genéricos e tipos](../../qualidade-codigo-java/references/genericos-tipos.md)).
+
+### 6.4. Comentários (`QCJ-COM-01`)
+
+Comentário que repete o código consome atenção e envelhece; o que vale é o **porquê**. Veja a seção de comentários de
+proveniência em [refatorações do Fowler](../../qualidade-codigo-java/references/refatoracoes-fowler.md).
 
 ### 6.7. Contrato de subtipo e interfaces (`QCJ-LSP-01`)
 

@@ -23,7 +23,7 @@ Todo achado que corresponde a uma regra SHALL citar o ID; havendo ADR do projeto
 - **THEN** o relatório traz `MSG-SQS-01` sem número de ADR e informa que o projeto não tem ADRs
 
 ### Requirement: Descoberta e validade das ADRs
-O revisor SHALL procurar ADRs em `docs/ADRs/`, `docs/adr/` ou `adr/` (nesta ordem), ler o índice e considerar como regra somente ADRs `Aceita`. ADR `Substituída` MUST ser ignorada em favor da substituta; `Proposta` serve só de contexto.
+O revisor SHALL procurar ADRs em `docs/ADRs/`, `docs/adr/` ou `adr/` (nesta ordem, mais `docs/ADrsTeam/` quando existir), ler o índice e considerar como regra somente ADRs `Aceita`. ADR `Substituída` MUST ser ignorada em favor da substituta; `Proposta` serve só de contexto.
 
 #### Scenario: ADR substituída
 - **WHEN** o código segue a ADR-0005, `Substituída por ADR-0009`
@@ -44,7 +44,7 @@ Todo relatório SHALL trazer a seção "Conformidade com ADRs" (ADR, regras toca
 - **THEN** a seção marca a ADR-0012 como ❌ violada com `arquivo:linha`
 
 ### Requirement: Decisão arquitetural sem ADR
-Quando o diff introduz tecnologia nova, mudança de consistência/contrato ou limite global de proteção sem ADR correspondente, o revisor SHALL reportar achado Importante "decisão sem ADR" recomendando a skill `adr`, sem bloquear o veredicto.
+Quando o diff introduz tecnologia nova, mudança de consistência/contrato ou limite global de proteção sem ADR correspondente, o revisor SHALL reportar achado Importante "decisão sem ADR" recomendando registrar a ADR (agent `arquiteto-sistemas`), sem bloquear o veredicto.
 
 #### Scenario: Novo broker
 - **WHEN** o diff adiciona `spring-kafka` e não há ADR de mensageria

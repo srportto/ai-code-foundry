@@ -9,12 +9,12 @@ MCP, models) e <https://docs.devin.ai/onboard-devin/agents-md>. Consultadas em 2
 | Recurso | Formato Devin | Neste repositório |
 |---|---|---|
 | Plugin | `.devin-plugin/plugin.json` (só `name` obrigatório); `skills/`, `agents/`, `rules/`, `hooks.json`, `.mcp.json`, `AGENTS.md` | `.devin-plugin/plugin.json` (`foundry`) |
-| Skill | `skills/<nome>/SKILL.md`; frontmatter opcional: `name`, `description`, `argument-hint`, `model`, `subagent`, `agent`, `allowed-tools`, `permissions`, `triggers` | 32 skills; workflows com `triggers: [user]` |
+| Skill | `skills/<nome>/SKILL.md`; frontmatter opcional: `name`, `description`, `argument-hint`, `model`, `subagent`, `agent`, `allowed-tools`, `permissions`, `triggers` | 32 skills |
 | Subagent | `agents/<nome>.md`; `name`, `description`, `model`, `allowed-tools`/`tools`, `max-nesting` | 11 agents |
 | Rules | `rules/*.md` com `trigger: always_on\|glob\|model_decision\|manual` | 3 rules |
 | Hooks | eventos `PreToolUse`, `PostToolUse`, `PermissionRequest`, `UserPromptSubmit`, `Stop`, `PostCompaction`, `SessionStart`, `SessionEnd`; stdin JSON; exit 2 bloqueia | `hooks.json` + `hooks/*.py` |
 | AGENTS.md | até 16 KiB injetados | `AGENTS.md` (curto) |
-| Comandos | não há pasta `commands/`: slash commands vêm de skills | skills de workflow |
+| Comandos | não há pasta `commands/`: slash commands vêm de skills | nenhum (ADR-0009) |
 
 Nomes: skill de plugin = `/<plugin>:<skill>`; subagent de plugin = `<plugin>:<agent>`.
 
@@ -43,7 +43,7 @@ Roteiro de verificação:
 ```bash
 devin plugins install --local .
 devin plugins info foundry
-# na sessão: /hooks   e   /foundry:revisar
+# na sessão: /hooks   e   pedir uma revisão ao subagent foundry:java-revisor
 echo '{"tool_input":{"command":"git push --force origin main"}}' | python hooks/guarda_exec.py; echo $?   # 2
 ```
 

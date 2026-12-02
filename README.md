@@ -20,17 +20,7 @@ lista os hooks carregados.
 
 ## O que vem no plugin
 
-**Workflows (`/foundry:...`)** — skills finas invocadas pelo usuário:
-
-| Skill | Faz |
-|---|---|
-| `revisar` | Revisa código com `java-revisor` (`tempestivo` ou `auditoria`), guiado pelas ADRs do projeto |
-| `refatorar` | Refactoring do Fowler com comportamento preservado + revisão |
-| `criar-app` | Gera aplicação Java hexagonal e audita ao fim |
-| `feature` | Refinamento → proposta → implementação → revisão |
-| `adr` | Registra decisão arquitetural ou gera ADRs de padrão |
-
-**Skills de conhecimento** (carregadas pelo modelo/agents conforme o assunto): `api-rest-design`,
+**Skills** (carregadas pelo modelo/agents conforme o assunto): `api-rest-design`,
 `arquitetura-limpa-java`, `banco-de-dados-performance`, `chaos-engineer`, `cloud-architect`, `configuracao-java`,
 `criar-aplicacao-java`, `design-system-architecture`, `devops-cicd`, `dynamodb-java`, `gerar-diagramas`,
 `java-moderno`, `mensageria-sqs-kafka`, `monitoramento-java`, `padroes-de-projeto-java`, `persistencia-jpa`,
@@ -52,6 +42,10 @@ lista os hooks carregados.
 O `java-revisor` descobre as ADRs do projeto (`docs/ADRs/`, `docs/adr/`, `adr/`), usa só as `Aceita`, cita
 `ID (ADR-NNNN)` em cada achado, entrega a seção **Conformidade com ADRs** e recomenda uma ADR quando o diff
 introduz decisão arquitetural sem registro. Detalhes: `skills/revisao-de-codigo-java/references/revisao-guiada-por-adr.md`.
+
+## ADRs de time
+
+`docs/ADrsTeam/` formaliza os combinados de codificação do time: 16 ADRs (uma por assunto), com as 169 regras verificáveis do registro adotadas sem ajustes, e um `checklist-pr.md` com as regras obrigatórias. Nascem `Proposta`; ao aprovar, mude o `Status` para `Aceita` — só então o `java-revisor` e o hook de sessão as tratam como regra. Exceções entram em "Ajustes do projeto" (só regras `Ajustável: sim`). O validador detecta deriva em relação ao registro.
 
 ## Desenvolvimento
 
