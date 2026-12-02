@@ -1,6 +1,6 @@
-# ADR-0005: Padrão de engenharia — Mensageria (Kafka, SQS, SNS) (MSG)
+# ADR-TIME-0005: Padrão de engenharia — Mensageria (Kafka, SQS, SNS) (MSG)
 
-- **Status:** Proposta
+- **Status:** Aceita
 - **Tipo:** padrão
 - **Data:** 2026-12-02
 - **Responsáveis:** time de desenvolvimento (preencher nomes)
@@ -16,7 +16,7 @@ Mensagem perdida ou duplicada é incidente silencioso. Os combinados cobrem ack/
 
 ## Decisão
 
-O time adota as 17 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-0005) · arquivo:linha`.
+O time adota as 17 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0005) · arquivo:linha`.
 
 ### Regras verificáveis
 
@@ -63,15 +63,15 @@ resource "aws_sqs_queue" "pagamentos" { redrive_policy = jsonencode({ deadLetter
 ## Consequências
 
 - **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
-- **Custos aceitos:** disciplina para seguir as regras 8 obrigatórias (DEVE/NÃO DEVE) e registrar exceções com motivo.
+- **Custos aceitos:** disciplina para seguir as 8 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
 
 ## Ajustes do projeto
 
-Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**.
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
 
 | ID | Ajuste | Motivo |
 |---|---|---|
-| — | nenhum | defaults adotados sem ajustes em 2026-12-02 |
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0005)` |
 
 ## Evidência e verificação
 

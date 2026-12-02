@@ -97,7 +97,10 @@ Restrições não óbvias que devem ser aplicadas em todo experimento:
 
 ## Constraints
 
-### MUST DO
+Estas são **recomendações do foundry** (fora do registro de regras). A prova de resiliência no código Java segue `TST-EVD-01`/`TST-EVD-02`
+(três famílias: concorrência, falha, recuperação, com `Skipped: 0`) e `TST-SLP-01` (sincronize por latch/poll com prazo, não por `Thread.sleep` fixo).
+
+### Fazer
 
 - Definir e medir steady state antes de qualquer injeção.
 - Limitar blast radius e poder revertê-lo em segundos.
@@ -106,7 +109,7 @@ Restrições não óbvias que devem ser aplicadas em todo experimento:
 - Conduzir game day com runbook validado.
 - Post-mortem após incidente real ou experimental.
 
-### MUST NOT DO
+### Não fazer
 
 - Rodar em produção sem baseline validado e safety nets.
 - Combinar múltiplas falhas em um mesmo experimento (perde atribuição causal).

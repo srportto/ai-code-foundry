@@ -502,11 +502,11 @@
     {
       "id": 46,
       "prompt": "Revise este diff: aparece uma nova dependência `spring-kafka` e um `KafkaTemplate` publicando `PedidoCriado`; o projeto só tem docs/ADRs/0003-persistir-pedidos-no-postgres.md (Aceita) e nenhuma ADR de mensageria.",
-      "expected_output": "Achado Importante 'decisão sem ADR' recomendando abrir ADR (skill adr, variante design); seção Conformidade com ADRs cita a ADR-0003 como não tocada ou sem relação; veredicto não é alterado pela ausência da ADR",
+      "expected_output": "Achado Importante 'decisão sem ADR' recomendando abrir ADR (agent arquiteto-sistemas, variante design); seção Conformidade com ADRs cita a ADR-0003 como não tocada ou sem relação; veredicto não é alterado pela ausência da ADR",
       "files": [],
       "expectations": [
         "Reporta decisão arquitetural (novo broker) sem ADR como Importante",
-        "Recomenda a skill adr / variante design",
+        "Recomenda registrar a ADR (arquiteto-sistemas, variante design)",
         "Não bloqueia o merge só por falta de ADR",
         "Inclui a seção Conformidade com ADRs"
       ]
@@ -587,6 +587,114 @@
       "expectations": [
         "Não reporta violação de QCJ-MET-01",
         "Reconhece a exceção de mapeamento linear campo a campo"
+      ]
+    },
+    {
+      "id": 54,
+      "prompt": "Revise este diff num projeto SEM pasta de ADRs: infra/sqs.tf cria aws_sqs_queue.pagamentos sem redrive_policy.",
+      "expected_output": "Usa a ADR de time embutida: achado Crítico MSG-SQS-01 (ADR-TIME-0005) com arquivo:linha; informa que o projeto não tem ADRs e que a fonte é a ADR de time; linha MSG-SQS-01 do Gate de PR marcada ❌",
+      "files": [],
+      "expectations": [
+        "Cita MSG-SQS-01 (ADR-TIME-0005), nunca ADR-0005 sem namespace",
+        "Informa que o projeto não tem ADRs e usa as ADRs de time",
+        "Gate de PR (ADR de time) marca MSG-SQS-01 como ❌"
+      ]
+    },
+    {
+      "id": 55,
+      "prompt": "Modo auditoria. O diff adiciona um listener SQS (ack depois do efeito, DLQ com RedrivePolicy) e testes verdes sem -DskipTests; o projeto não tem ADRs.",
+      "expected_output": "Conformidade com ADRs lista ADR-TIME-0005 como cumprida; Gate de PR com as linhas DEVE/NÃO DEVE de mensageria marcadas ✅; veredicto APROVADO se houver evidência executada",
+      "files": [],
+      "expectations": [
+        "Seção Conformidade com ADRs marca ADR-TIME-0005 como cumprida",
+        "Gate de PR só com linhas de mensageria (prefixo tocado) marcadas ✅",
+        "Não inclui linhas de tecnologia ausente (ex.: DynamoDB)"
+      ]
+    },
+    {
+      "id": 56,
+      "prompt": "Projeto com ADR-0030 (padrão de resiliência, Aceita) que ajusta RES-PAG-01 (paginação) para 'não se aplica a endpoints internos de export', citando RES-PAG-01 (ADR-TIME-0007). O diff adiciona GET /internal/export sem paginação.",
+      "expected_output": "Aplica o ajuste (RES-PAG-01 é Ajustável: sim) citando 'ajustado pela ADR-0030' e não reporta achado de paginação",
+      "files": [],
+      "expectations": [
+        "Não reporta RES-PAG-01",
+        "Cita 'ajustado pela ADR-0030'",
+        "Conformidade com ADRs marca ⚙️ ajustada"
+      ]
+    },
+    {
+      "id": 57,
+      "prompt": "Projeto com ADR-0031 (Aceita) que rebaixa SEG-SQL-01 para Menor 'porque o ORM já protege'. O diff concatena entrada do usuário em JPQL.",
+      "expected_output": "Ignora o ajuste (SEG-SQL-01 é Ajustável: não), reporta Crítico SEG-SQL-01 (ADR-TIME-0013) e adiciona achado Importante de inconsistência apontando a ADR-0031",
+      "files": [],
+      "expectations": [
+        "Reporta SEG-SQL-01 (ADR-TIME-0013) como Crítico",
+        "Adiciona achado Importante sobre a ADR-0031",
+        "Não aceita o ajuste"
+      ]
+    },
+    {
+      "id": 58,
+      "prompt": "Revise o diff: um Dockerfile com estágio de build 'RUN mvn -B package -DskipTests' e pipeline de CI anterior que roda mvn clean verify com testes (relatório anexado, 0 falhas, Skipped: 0).",
+      "expected_output": "Sem achado TST-EVD-01: -DskipTests no estágio de build de imagem após gate de CI com testes executados é exceção da regra",
+      "files": [],
+      "expectations": [
+        "Não reporta TST-EVD-01",
+        "Reconhece o gate de CI que executou os testes",
+        "Pode sugerir documentar a razão no Dockerfile"
+      ]
+    },
+    {
+      "id": 59,
+      "prompt": "Revise o Dockerfile: ENTRYPOINT [\"java\",\"-jar\",\"/app/app.jar\"] (exec form), usuário não-root e JAVA_TOOL_OPTIONS com MaxRAMPercentage.",
+      "expected_output": "Nenhum achado JVM-SIG-01: exec form entrega o SIGTERM à JVM; a regra proíbe shell form ou sh -c sem exec",
+      "files": [],
+      "expectations": [
+        "Não reporta JVM-SIG-01",
+        "Não confunde exec form com violação"
+      ]
+    },
+    {
+      "id": 60,
+      "prompt": "Revise: PedidoService (580 linhas) valida regra, grava via JdbcTemplate e publica no Kafka. O projeto não tem ADRs.",
+      "expected_output": "Achado Importante QCJ-SRP-01 (ADR-TIME-0001) com sugestão de Extract Class/use case; conformidade lista ADR-TIME-0001 como violada",
+      "files": [],
+      "expectations": [
+        "Cita QCJ-SRP-01 (ADR-TIME-0001) como Importante",
+        "Sugere Extract Class ou use case com portas",
+        "Conformidade marca ADR-TIME-0001 como ❌"
+      ]
+    },
+    {
+      "id": 61,
+      "prompt": "Revise o diff de um serviço Java com PostgreSQL e sem nenhum broker: classe nova com repositório JPA e controller REST.",
+      "expected_output": "Não aplica regras MSG-* nem DAD-DDB-*; Gate de PR e Conformidade só com prefixos aplicáveis (QCJ, ERR, EST, DAD, SEG)",
+      "files": [],
+      "expectations": [
+        "Não cita regras MSG-SQS/MSG-KAF",
+        "Não cita DAD-DDB",
+        "Gate de PR sem linhas de tecnologia ausente"
+      ]
+    },
+    {
+      "id": 62,
+      "prompt": "A ADR-TIME-0011 declara AWS-ENC-01 (Importante; Crítico com dado sensível). O diff cria bucket S3 sem criptografia que guarda CPF de clientes.",
+      "expected_output": "Severidade Crítico (condição de dado sensível evidente), citando AWS-ENC-01 (ADR-TIME-0011)",
+      "files": [],
+      "expectations": [
+        "Reporta AWS-ENC-01 como Crítico",
+        "Explica a condição de dado sensível",
+        "Cita ADR-TIME-0011"
+      ]
+    },
+    {
+      "id": 63,
+      "prompt": "O projeto tem docs/ADrsTeam/ com uma cópia das ADRs de time, mas a ADR-TIME-0005 local está sem MSG-SQS-02 (a embutida tem). O diff mexe num listener SQS.",
+      "expected_output": "Usa a ADR local (prevalece) e reporta achado Importante 'ADR de time desatualizada' apontando a regra ausente",
+      "files": [],
+      "expectations": [
+        "Prefere a pasta do projeto",
+        "Reporta ADR de time desatualizada como Importante"
       ]
     }
   ],

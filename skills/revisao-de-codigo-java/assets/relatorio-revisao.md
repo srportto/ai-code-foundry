@@ -11,7 +11,7 @@ skill `qualidade-codigo-java`, garantindo leitura uniforme entre autor e revisor
 // (trecho original contendo o code smell)
 ```
 
-**[🚨 Violação e Explicação]:** `<ID da regra>` (`ADR-NNNN` do projeto, quando houver)
+**[🚨 Violação e Explicação]:** `<ID da regra>` (`ADR-NNNN` do projeto ou `ADR-TIME-NNNN`, quando houver)
 - qual principio foi quebrado (Refactoring Guru, Object Calisthenics, Clean Code for AI)
 - impacto tecnico/financeiro (custo de janela de contexto do LLM, manutencao, etc.)
 
@@ -28,7 +28,7 @@ estrutura):
 ## Revisão de Código: <componente/PR>
 
 ### Crítico
-- **<título curto>** · `MSG-SQS-01` (ADR-0012) · `Arquivo.java:42` — descrição do problema e por que bloqueia o merge.
+- **<título curto>** · `MSG-SQS-01` (ADR-TIME-0005) · `Arquivo.java:42` — descrição do problema e por que bloqueia o merge.
 
 ### Importante
 - **<título curto>** · `<ID>` · `Arquivo.java:17` — descrição e sugestão objetiva de correção.
@@ -43,11 +43,20 @@ estrutura):
 ### Conformidade com ADRs
 | ADR | Regras/decisão tocadas | Resultado | Observação |
 |---|---|---|---|
-| ADR-0012 (padrão mensageria) | `MSG-SQS-01` | ❌ violada | `infra/sqs.tf:12` sem `redrive_policy` |
-| ADR-0003 (decisão: Postgres + outbox) | decisão | ✅ cumprida | |
+| ADR-TIME-0005 (padrão mensageria) | `MSG-SQS-01` | ❌ violada | `infra/sqs.tf:12` sem `redrive_policy` |
+| ADR-0003 (projeto, decisão: Postgres + outbox) | decisão | ✅ cumprida | |
+| ADR-TIME-0007 (padrão resiliência) | `RES-PAG-01` | ⚙️ ajustada | ajuste da ADR-0021 do projeto (`Ajustável: sim`) |
 
-Resultado ∈ ✅ cumprida · ❌ violada · ⚙️ ajustada · ➖ não tocada. Decisão arquitetural no diff sem ADR vira achado
-Importante "decisão sem ADR" (recomendar registrar a ADR, template de `adr-padroes-java`). Regras em [revisao-guiada-por-adr](../references/revisao-guiada-por-adr.md).
+Resultado ∈ ✅ cumprida · ❌ violada · ⚙️ ajustada · ➖ não tocada (só quando valer a menção). Liste as ADRs cujos
+prefixos o diff tocou. Decisão arquitetural no diff sem ADR vira achado Importante "decisão sem ADR" (recomendar
+registrar a ADR com `arquiteto-sistemas`). Regras em [revisao-guiada-por-adr](../references/revisao-guiada-por-adr.md).
+
+### Gate de PR (ADR de time)
+Linhas de `assets/adrs-time/checklist-pr.md` cujo prefixo o diff tocou e que se aplicam à stack (regra de tecnologia
+ausente não entra). `tempestivo`: informativo. `auditoria`: linha ❌ é achado Crítico e reprova.
+
+- [x] `MSG-ACK-01` — DEVE: ack/commit só após efeito durável (ADR-TIME-0005)
+- [ ] `MSG-SQS-01` — DEVE: toda fila SQS com DLQ e `RedrivePolicy` (ADR-TIME-0005) ❌
 
 ### Evidência
 | Verificação | Comando | Resultado |

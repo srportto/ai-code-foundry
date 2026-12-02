@@ -55,7 +55,7 @@ class ProcessadorIdempotenteTest {
         var processador = new ProcessadorIdempotente(banco());
         processador.preparar();
         processador.processar("tenant-a", "pedido-1", 1500);
-        assertThrows(IllegalArgumentException.class, () -> processador.processar("tenant-a", "pedido-1", 2000));
+        assertThrows(ProcessadorIdempotente.ConflitoDeChave.class, () -> processador.processar("tenant-a", "pedido-1", 2000));
         processador.processar("tenant-b", "pedido-1", 2000);
         assertEquals(2, processador.quantidadePedidos());
     }

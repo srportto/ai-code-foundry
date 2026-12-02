@@ -36,7 +36,7 @@ public class RedisConfig {
     @Bean
     public RedisCacheManager cacheManager(RedisConnectionFactory factory) {
         RedisCacheConfiguration config = RedisCacheConfiguration.defaultCacheConfig()
-            .entryTtl(Duration.ofMinutes(10))
+            .entryTtl(Duration.ofMinutes(10)) // TTL base: some jitter na escrita manual ou via TtlFunction (CCH-TTL-01)
             .serializeKeysWith(RedisSerializationContext.SerializationPair.fromSerializer(new StringRedisSerializer()))
             .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(jsonSerializer()))
             .disableCachingNullValues();
@@ -126,7 +126,7 @@ template.setValueSerializer(GenericJacksonJsonRedisSerializer.builder()
     .enableDefaultTyping(BasicPolymorphicTypeValidator.builder()
         .allowIfSubType("com.exemplo.").build())
     .build());
-template.opsForValue().set("pedidos:pedido:42", PedidoResponse.de(pedido), Duration.ofMinutes(5));
+template.opsForValue().set("pedidos:pedido:42", PedidoResponse.de(pedido), Duration.ofMinutes(5)); // base; aplique jitter (CCH-TTL-01)
 ```
 
 Cacheie DTO imutável (`record`), nunca entidade JPA. Prova executável do uso de cache com Valkey real:

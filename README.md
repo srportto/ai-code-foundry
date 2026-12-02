@@ -39,13 +39,13 @@ lista os hooks carregados.
 
 ## Code review com ADR
 
-O `java-revisor` descobre as ADRs do projeto (`docs/ADRs/`, `docs/adr/`, `adr/`), usa só as `Aceita`, cita
-`ID (ADR-NNNN)` em cada achado, entrega a seção **Conformidade com ADRs** e recomenda uma ADR quando o diff
+O `java-revisor` descobre as ADRs do projeto (`docs/ADRs/`, `docs/ADrsTeam/`, `docs/adr/`, `adr/`), soma as ADRs de time embutidas, usa só as `Aceita`, cita
+`ID (ADR-NNNN)` ou `ID (ADR-TIME-NNNN)` em cada achado, entrega a seção **Conformidade com ADRs** e o **Gate de PR** e recomenda uma ADR quando o diff
 introduz decisão arquitetural sem registro. Detalhes: `skills/revisao-de-codigo-java/references/revisao-guiada-por-adr.md`.
 
 ## ADRs de time
 
-`docs/ADrsTeam/` formaliza os combinados de codificação do time: 16 ADRs (uma por assunto), com as 169 regras verificáveis do registro adotadas sem ajustes, e um `checklist-pr.md` com as regras obrigatórias. Nascem `Proposta`; ao aprovar, mude o `Status` para `Aceita` — só então o `java-revisor` e o hook de sessão as tratam como regra. Exceções entram em "Ajustes do projeto" (só regras `Ajustável: sim`). O validador detecta deriva em relação ao registro.
+`docs/ADrsTeam/` formaliza os combinados de codificação do time: 16 ADRs (uma por assunto), com as 169 regras verificáveis do registro adotadas sem ajustes, e um `checklist-pr.md` com as regras obrigatórias. Estão `Aceita`. Uma cópia vai embutida na skill `revisao-de-codigo-java` (`assets/adrs-time/`), então o `java-revisor` as segue em qualquer projeto, citando `ID (ADR-TIME-NNNN)`. Ajustes específicos de um projeto entram por ADR do projeto (só regras `Ajustável: sim`). Para regenerar: `python scripts/gerar_adrs_time.py`; o validador detecta deriva.
 
 ## Desenvolvimento
 

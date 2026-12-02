@@ -113,38 +113,43 @@ aws elbv2 describe-target-health \
 
 **Após teste de DR:** confirmar RTO/RPO atingidos; documentar tempos reais.
 
-## Regras (MUST / MUST NOT)
+## Regras
 
-### MUST DO
+Níveis do registro (`revisao-de-codigo-java/references/checklist-runtime-cloud.md` e `checklist-custo.md`): **DEVE/NÃO DEVE** =
+Crítico; **DEVERIA/NÃO DEVERIA** = Importante; **RECOMENDADO** = Menor. Itens sem ID são recomendações do foundry (fora do registro).
 
-- Derivar a disponibilidade-alvo do SLO de cada workload (`design-system-architecture` → capacidade e SLOs) e
-  justificar zonas/regiões por ele — não aplicar "99,9%+" ou multi-região como regra universal.
-- Somar limites e quotas de serviço (conexões de banco, quotas de API, IPs, throughput de fila) entre todas as
-  réplicas e ambientes que compartilham a conta; autoscaling tem teto coerente com o downstream.
-- Security by design (zero-trust, least-privilege) (`AWS-IAM-01`).
-- Infrastructure as code (Terraform, CloudFormation).
-- Cost allocation tags (`AWS-TAG-01`) e monitoramento de gasto habilitados.
-- DR com RTO/RPO definidos e testados periodicamente.
+### Obrigatório (DEVE / NÃO DEVE — Crítico)
+
+- Least-privilege: sem `Action: *`/`Resource: *` em IAM (`AWS-IAM-01`, NÃO DEVE).
+- Bucket S3 sem acesso público: `aws_s3_bucket_public_access_block` ativo (`AWS-S3-01`, NÃO DEVE).
+- Serviço atrás de API Gateway não exposto por LB/IP público que contorne o gateway (`AWS-NET-01`); sem ingress `0.0.0.0/0` em
+  security group de serviço interno (`AWS-NET-02`).
+- Credenciais fora do código e de repositórios (`SEG-SEC-01`, NÃO DEVE).
+
+### Esperado (DEVERIA / NÃO DEVERIA — Importante)
+
+- Criptografia em repouso e em trânsito (`AWS-ENC-01`; Crítico quando há dado sensível).
+- Tags de alocação de custo `servico`, `time` e `ambiente`, preferindo `default_tags` no provider (`AWS-TAG-01`, ajustável).
+- Autoscaling com teto coerente com o downstream (`CUS-ESC-01`); gateway endpoint para S3/DynamoDB em vez de NAT (`CUS-NAT-01`);
+  retenção e lifecycle definidos (`CUS-RET-01`, `CUS-LIF-01`).
+- Somar limites e quotas de serviço (conexões de banco, quotas de API, IPs, throughput de fila) entre todas as réplicas e
+  ambientes que compartilham a conta.
+
+### Recomendações do foundry (fora do registro)
+
+- Derivar a disponibilidade-alvo do SLO de cada workload (`design-system-architecture` → capacidade e SLOs) e justificar
+  zonas/regiões por ele — não aplicar "99,9%+" ou multi-região como regra universal.
+- Infrastructure as code (Terraform, CloudFormation); DR com RTO/RPO definidos e testados periodicamente.
 - Multi-região quando RTO/RPO e o SLO exigirem, com custo e consistência de dados explícitos.
-- Preferir serviços gerenciados (reduz complexidade operacional).
-- Documentar decisões arquiteturais (ADR — ver `design-system-architecture`).
-
-### MUST NOT DO
-
-- Guardar credenciais em código (`SEG-SEC-01`) ou repositórios públicos.
-- Pular encryption (at rest e in transit) (`AWS-ENC-01`).
-- Criar single point of failure.
-- Ignorar oportunidades de cost optimization.
-- Deploy sem monitoramento.
-- Arquiteturas desnecessariamente complexas (YAGNI).
-- Ignorar compliance (LGPD, PCI, SOC2 quando aplicável).
-- Pular teste de DR.
+- Preferir serviços gerenciados; documentar decisões arquiteturais (ADR — ver `design-system-architecture`).
+- Evitar ponto único de falha, arquitetura desnecessariamente complexa (YAGNI) e deploy sem monitoramento; considerar compliance
+  (LGPD, PCI, SOC2) quando aplicável.
 
 ## Tráfego, limites e capacidade downstream
 
 Ao desenhar a topologia, registre para cada salto (DNS → CDN/WAF → LB → gateway → serviço → dependências):
 
-| Salto | Decisão obrigatória |
+| Salto | Decisão a registrar |
 |---|---|
 | DNS | TTL e tempo real de failover (caches de resolvers/clientes ignoram TTL baixo); health check e política (latência, geo, failover) |
 | CDN/edge | Chave de cache (inclui tenant/idioma quando aplicável), conteúdo autenticado nunca compartilhado, proteção de origem |

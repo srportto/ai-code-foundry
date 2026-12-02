@@ -11,7 +11,7 @@ Leia este arquivo quando for modelar ou revisar `@Entity`, `JpaRepository`, DTOs
   O use case injeta a porta, nunca o `JpaRepository`. Camadas descritas em detalhe na skill
   `arquitetura-limpa-java`.
 - **Idempotência persistente via unique constraint, na transação do efeito**: a restrição única (criada
-  pela migration, não só por `@Column(unique = true)`) é quem arbitra duplicatas. `existsByIdPedido(...)`
+  pela migration (`DAD-UNQ-01`; veja o SQL abaixo), não só por `@Column(unique = true)`) é quem arbitra duplicatas. `existsByIdPedido(...)`
   seguido de `save(...)` é **check-then-act**: duas instâncias passam pela checagem ao mesmo tempo e uma
   delas falha (ou duplica, se não houver restrição). Grave o registro de idempotência e o efeito na mesma
   transação e trate a violação:
@@ -39,8 +39,7 @@ Leia este arquivo quando for modelar ou revisar `@Entity`, `JpaRepository`, DTOs
   `ProdutoMapper`
   (`@Mapper(componentModel = "spring")`) converte `Produto` para os records `CriarProdutoRequest`/
   `ProdutoResponse` definidos no controller.
-- **`ddl-auto`**: `update` só em desenvolvimento (`application-fragmento.yaml` do overlay
-  `rest-crud-banco`); em produção use `validate` — o schema é gerenciado por migration (Flyway/Liquibase),
+- **`ddl-auto`** (`DAD-DDL-01`, NÃO DEVE, Crítico): `update`/`create*` só em perfil local/test; em produção use `validate` — o schema é gerenciado por migration (Flyway/Liquibase),
   não pelo Hibernate.
 
 
@@ -114,3 +113,16 @@ Page<ProdutoResumo> listar(Pageable pageable); // método declarado no JpaReposi
 Idempotência por unique constraint, provada contra PostgreSQL real com 16 conexões concorrentes:
 [`ProcessadorIdempotenteExternoIT`](../assets/exemplos/ProcessadorIdempotenteExternoIT.java)
 (implementação em [`ProcessadorIdempotente`](../assets/exemplos/ProcessadorIdempotente.java)).
+
+## Migration com unique constraint (`DAD-UNQ-01`, `DAD-MIG-01`)
+
+```sql
+-- V3__idempotencia_pedido.sql (Flyway): expand — a constraint nasce na migration, antes de a aplicação depender dela
+CREATE TABLE IF NOT EXISTS idempotencia (
+    tenant     VARCHAR(80)  NOT NULL,
+    chave      VARCHAR(80)  NOT NULL,
+    resultado  VARCHAR(36)  NOT NULL,
+    criado_em  TIMESTAMP    NOT NULL DEFAULT now(),
+    CONSTRAINT uk_idempotencia UNIQUE (tenant, chave)   -- quem arbitra a corrida; sem check-then-act
+);
+```

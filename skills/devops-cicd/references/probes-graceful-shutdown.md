@@ -8,15 +8,15 @@ Leia este arquivo quando precisar fechar o ciclo de vida do pod: limites de mem�
   o heap.
 - Use `-XX:MaxRAMPercentage=75` (via `JAVA_TOOL_OPTIONS` ou `JAVA_OPTS`) para que a JVM dimensione o
   heap como fração do limite do container — evita OOMKill por heap sub/superdimensionado.
-- Regra prática: `requests.memory` = `limits.memory` (classe QoS Guaranteed) para workloads
-  previsíveis; ajuste conforme a criticidade.
+- Recomendação do foundry (fora do registro): `requests.memory` = `limits.memory` (classe QoS Guaranteed) para workloads
+  previsíveis; ajuste conforme a criticidade. A presença do bloco `resources` é `JVM-RES-01` e o dimensionamento do heap é `JVM-MEM-01`.
 
 ## Graceful shutdown
 
 - Sequência: o pod entra em *Terminating* → `preStop` (alguns segundos para o endpoint sair do Service/LB) →
   SIGTERM → Spring marca readiness como `REFUSING_TRAFFIC`, para de aceitar requisições e espera as em andamento
   → consumidores param de buscar mensagens e **não confirmam** trabalho não concluído.
-- Orçamento: `preStop` + `timeout-per-shutdown-phase` < `terminationGracePeriodSeconds` (ex.: 5 s + 20 s < 30 s).
+- Orçamento: `preStop` + `timeout-per-shutdown-phase` < `terminationGracePeriodSeconds` (ex.: 5 s + 25 s < 40 s; regra `JVM-SHD-01`).
   O deregistration delay do load balancer externo também precisa caber.
 - Spring Boot: `server.shutdown: graceful` (padrão nas versões recentes; deixe explícito) +
   `spring.lifecycle.timeout-per-shutdown-phase`.

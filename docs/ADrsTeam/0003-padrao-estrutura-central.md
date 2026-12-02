@@ -1,6 +1,6 @@
-# ADR-0003: Padrão de engenharia — Estrutura central (camadas e portas) (EST)
+# ADR-TIME-0003: Padrão de engenharia — Estrutura central (camadas e portas) (EST)
 
-- **Status:** Proposta
+- **Status:** Aceita
 - **Tipo:** padrão
 - **Data:** 2026-12-02
 - **Responsáveis:** time de desenvolvimento (preencher nomes)
@@ -16,7 +16,7 @@ Dependências apontando para dentro e responsabilidades na camada certa mantêm 
 
 ## Decisão
 
-O time adota as 7 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-0003) · arquivo:linha`.
+O time adota as 7 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0003) · arquivo:linha`.
 
 ### Regras verificáveis
 
@@ -53,15 +53,15 @@ import jakarta.persistence.Entity; // dentro de domain/model
 ## Consequências
 
 - **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
-- **Custos aceitos:** disciplina para seguir as regras 1 obrigatórias (DEVE/NÃO DEVE) e registrar exceções com motivo.
+- **Custos aceitos:** disciplina para seguir as 1 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
 
 ## Ajustes do projeto
 
-Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**.
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
 
 | ID | Ajuste | Motivo |
 |---|---|---|
-| — | nenhum | defaults adotados sem ajustes em 2026-12-02 |
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0003)` |
 
 ## Evidência e verificação
 

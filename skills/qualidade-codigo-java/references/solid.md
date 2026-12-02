@@ -18,14 +18,17 @@ existe **variacao real ou esperada**; abstracao sem variacao e so custo de leitu
 
 ## S - Single Responsibility Principle
 
-Regras verificáveis: `QCJ-SRP-01` (sem *God Class*) e `QCJ-OCP-01` (condicional por tipo repetida) em [checklist-estilo](../../revisao-de-codigo-java/references/checklist-estilo.md).
+Regras verificaveis (em [checklist-estilo](../../revisao-de-codigo-java/references/checklist-estilo.md)): `QCJ-SRP-01` (sem *God Class*,
+DEVERIA, Importante, ajustavel), `QCJ-OCP-01` (condicional por tipo repetida, RECOMENDADO), `QCJ-LSP-01` (subtipo cumpre o
+contrato e interface pequena por capacidade, DEVERIA; Critico se caminho real de producao alcanca) e `EST-DEP-01`
+(DIP: `domain` nao importa Spring/JPA, DEVE, nao ajustavel).
 
 Uma classe deve ter **um unico motivo para mudar**, ou seja, responder a um unico "ator" do negocio.
 SRP fala de **motivo de mudanca**, nao de numero de metodos: "uma classe por metodo" e excesso.
 
 **[Codigo Nao Aderente]:**
 ```java
-// regra, persistencia e notificacao misturadas no mesmo metodo
+// ❌ QCJ-SRP-01 (God Class): regra, persistencia e notificacao misturadas no mesmo tipo
 public class PagamentoService {
     public void processar(Pagamento pagamento) {
         if (pagamento.valor().signum() <= 0) {
@@ -43,7 +46,7 @@ negocio, aumenta o diff e gera conflito de merge; o teste da regra precisa de ba
 
 **[Exemplo de Refatoracao]:**
 ```java
-// regra no dominio: o value object nao nasce invalido
+// ✅ regra no dominio: o value object nao nasce invalido
 public record Pagamento(IdPagamento id, BigDecimal valor) {
     public Pagamento {
         if (valor.signum() <= 0) {
@@ -73,9 +76,13 @@ public class ProcessarPagamentoService {
 }
 ```
 
-> Sinais de SRP ferida: arquivo acima de 300-500 linhas, grupos de atributos sem relacao entre si
+> **God Class** e a classe que acumula regra de negocio + persistencia + integracao (HTTP/broker) e muda a cada feature
+> (nome tipico: `*Service`/`*Manager` generico). Nao e violacao: orquestrador de use case que so coordena portas, e
+> classe grande e coesa por natureza (tabela de mapeamento, codigo gerado).
+>
+> Sinais de SRP ferida (`QCJ-SRP-01`): arquivo acima de 300-500 linhas, grupos de atributos sem relacao entre si
 > (ver [object-calisthenics.md](object-calisthenics.md)), imports de
-> camadas diferentes (JDBC + Kafka + regra) na mesma classe. Ordem entre `salvar` e `publicar`
+> camadas diferentes (JDBC + Kafka + regra) na mesma classe, 7+ dependencias injetadas heterogeneas. Ordem entre `salvar` e `publicar`
 > (dual write) e assunto de `mensageria-sqs-kafka` (outbox); refatorar nao muda essa garantia.
 
 ## O - Open/Closed Principle
@@ -101,6 +108,7 @@ entregar menos) e invariantes.
 
 **[Codigo Nao Aderente]:**
 ```java
+// ❌ QCJ-LSP-01: o subtipo abaixo quebra o contrato de Conta
 public class Conta {
     protected BigDecimal saldo;
 
@@ -126,7 +134,7 @@ a falha ruidosa vira falha silenciosa (saque que nao aconteceu).
 
 **[Exemplo de Refatoracao]:**
 ```java
-// modele a capacidade, nao force a heranca
+// ✅ modele a capacidade, nao force a heranca
 public interface Conta { BigDecimal saldo(); }
 public interface ContaMovimentavel extends Conta { void sacar(BigDecimal valor); }
 
@@ -157,6 +165,7 @@ Clientes nao devem depender de metodos que nao usam. Prefira **interfaces pequen
 
 **[Codigo Nao Aderente]:**
 ```java
+// ❌ QCJ-LSP-01 (interface gorda: ISP que vira LSP)
 public interface MeioPagamento {
     Autorizacao autorizar(Pagamento pagamento);
     void estornar(IdPagamento id);
@@ -180,7 +189,7 @@ public final class Pix implements MeioPagamento {
 
 **[Exemplo de Refatoracao]:**
 ```java
-// uma interface por capacidade; cada meio implementa so o que suporta
+// ✅ uma interface por capacidade; cada meio implementa so o que suporta
 public interface Autorizavel { Autorizacao autorizar(Pagamento pagamento); }
 public interface Estornavel { void estornar(IdPagamento id); }
 public interface Parcelavel { List<Parcela> parcelar(Pagamento pagamento, int quantidadeParcelas); }
@@ -205,7 +214,7 @@ public class ParcelamentoService {
 Modulos de alto nivel (regra de negocio) **nao dependem** de modulos de baixo nivel (infraestrutura);
 ambos dependem de abstracoes, e a **abstracao pertence ao dominio** (`domain/port/out`). Sintoma:
 `new KafkaProducer<>(...)`, `new OracleDao()` ou SDK de broker dentro de `domain`/`application`.
-Estrutura, regra de dependencia e onde mora cada porta: [arquitetura-limpa-java](../../arquitetura-limpa-java/SKILL.md).
+Regra verificavel: `EST-DEP-01` (DEVE). Estrutura, regra de dependencia e onde mora cada porta: [arquitetura-limpa-java](../../arquitetura-limpa-java/SKILL.md).
 
 | Termo | O que e |
 |---|---|
@@ -218,11 +227,11 @@ Injetar por construtor uma classe concreta de infraestrutura no dominio e DI **s
 
 | Principio | Smell que resolve | Ferramenta Java tipica |
 |---|---|---|
-| SRP | Classe "Deus", arquivo grande, imports de varias camadas | Extract Class, `record` com invariante, portas |
-| OCP | `switch`/`if` por tipo repetido | Strategy com `List<Interface>`, `sealed` + `switch` |
-| LSP | `UnsupportedOperationException`, override vazio, `instanceof` no cliente | Composicao, interfaces de capacidade, `final` |
-| ISP | Implementacao que lanca excecao ou fica vazia | Role interfaces, porta por caso de uso |
-| DIP | `new` de infraestrutura no dominio | Porta em `domain/port/out` + injecao por construtor |
+| SRP (`QCJ-SRP-01`) | Classe "Deus" (*God Class*), arquivo grande, imports de varias camadas | Extract Class, `record` com invariante, portas |
+| OCP (`QCJ-OCP-01`) | `switch`/`if` por tipo repetido | Strategy com `List<Interface>`, `sealed` + `switch` |
+| LSP (`QCJ-LSP-01`) | `UnsupportedOperationException`, override vazio, `instanceof` no cliente | Composicao, interfaces de capacidade, `final` |
+| ISP (`QCJ-LSP-01`) | Implementacao que lanca excecao ou fica vazia | Role interfaces, porta por caso de uso |
+| DIP (`EST-DEP-01`) | `new` de infraestrutura no dominio | Porta em `domain/port/out` + injecao por construtor |
 
 Violar ISP costuma gerar violacao de LSP (metodo nao suportado); aplicar DIP habilita OCP (trocar
 adapter sem editar o dominio).

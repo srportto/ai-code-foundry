@@ -77,6 +77,7 @@ class LimiteDistribuidoExternoIT {
         assertEquals(LimiteDistribuido.Decisao.NEGADO_QUOTA, limite.avaliar("tenant-orfao"));
         assertTrue(redis.pttl(chave) > 0, "o script deve restaurar a expiração");
 
+        // TST-SLP-01 (exceção): espera da expiração real do TTL no Redis (janela de 500 ms; margem de 200 ms), sem relógio injetável.
         Thread.sleep(700);
         // Sem quota permanente: após a janela, a identidade volta a ser atendida.
         assertEquals(LimiteDistribuido.Decisao.PERMITIDO, limite.avaliar("tenant-orfao"));

@@ -34,8 +34,9 @@ public class ProdutoService {
                 .orElseThrow(() -> new BusinessException("Produto nao encontrado: " + id));
     }
 
-    public List<Produto> listar() {
-        return repository.findAll();
+    // RES-PAG-01: listagem sempre paginada, com teto de página (nunca findAll() sem Pageable)
+    public Page<Produto> listar(Pageable pageable) {
+        return repository.findAll(pageable);
     }
 
     @Transactional

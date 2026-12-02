@@ -101,7 +101,7 @@ item.setExpiraEm(agora.plus(Duration.ofDays(7)).getEpochSecond());
 | On-demand (`PAY_PER_REQUEST`) | tráfego imprevisível, serviço novo, picos raros | custo maior por requisição em carga estável alta |
 | Provisionada com auto scaling | tráfego estável e previsível, mensurado | auto scaling reage em minutos; rajada curta ainda sofre throttling |
 
-Comece em on-demand e migre com dados de consumo (comparação de custo em `cloud-architect`, `CUS-*`).
+Recomendação do foundry (fora do registro): comece em on-demand e migre com dados de consumo (comparação de custo em `cloud-architect`, `CUS-*`).
 
 Métricas no CloudWatch: `ThrottledRequests`, `ReadThrottleEvents`/`WriteThrottleEvents`,
 `ConsumedReadCapacityUnits`/`ConsumedWriteCapacityUnits`, `SuccessfulRequestLatency`. Throttling com consumo

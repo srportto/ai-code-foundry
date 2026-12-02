@@ -16,6 +16,8 @@ public class ProdutoService {
             .orElseThrow(() -> new EntityNotFoundException("Produto não encontrado: " + id));
     }
 
+    // ❌ CCH-SRC-01/invalidação: @CachePut/@CacheEvict dentro de @Transactional mexem no cache ANTES do commit; um leitor
+    // concorrente pode recarregar o valor antigo e regravá-lo. Prefira o padrão "invalidar depois do commit" abaixo.
     @CachePut(value = "produtos", key = "#result.id")
     @Transactional
     public ProdutoResponse atualizar(UUID id, AtualizarProdutoRequest request) {
@@ -24,7 +26,7 @@ public class ProdutoService {
         return ProdutoResponse.from(produtoRepository.save(produto));
     }
 
-    @CacheEvict(value = "produtos", key = "#id")
+    @CacheEvict(value = "produtos", key = "#id") // ❌ idem: eviction antes do commit
     @Transactional
     public void deletar(UUID id) {
         produtoRepository.deleteById(id);
@@ -44,7 +46,7 @@ public class PedidoCacheService {
 
     private final RedisTemplate<String, Object> redisTemplate;
     private final JsonMapper jsonMapper; // Jackson 3 — Boot auto-configura um bean JsonMapper
-    private static final Duration TTL = Duration.ofMinutes(5);
+    private static final Duration TTL_BASE = Duration.ofMinutes(5); // base; o TTL efetivo recebe jitter (CCH-TTL-01)
 
     public Optional<PedidoResponse> obter(UUID pedidoId) {
         String chave = "pedidos:pedido:" + pedidoId;
@@ -55,13 +57,51 @@ public class PedidoCacheService {
 
     public void salvar(PedidoResponse pedido) {
         String chave = "pedidos:pedido:" + pedido.id();
-        redisTemplate.opsForValue().set(chave, pedido, TTL);
+        redisTemplate.opsForValue().set(chave, pedido, ttlComJitter(TTL_BASE, ThreadLocalRandom.current())); // ttlComJitter: ver cache-protecao-java.md
     }
 
     public void invalidar(UUID pedidoId) {
         redisTemplate.delete("pedidos:pedido:" + pedidoId);
     }
 }
+```
+
+### Habilitar o cache e invalidar depois do commit (`CCH-ENB-01`)
+
+`@Cacheable`/`@CacheEvict` **não fazem nada** sem `@EnableCaching` (`CCH-ENB-01`, DEVERIA):
+
+```java
+@Configuration
+@EnableCaching
+class CacheConfig { /* cacheManager em configuracao-serializacao.md */ }
+```
+
+✅ Invalidação depois do commit, em vez de `@CacheEvict` dentro da transação:
+
+```java
+@Transactional
+public void atualizar(UUID id, AtualizarProdutoRequest request) {
+    // ... altera e salva ...
+    eventos.publishEvent(new ProdutoAlterado(id)); // o listener só roda quando a transação confirmar
+}
+
+@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+void invalidar(ProdutoAlterado evento) {
+    cacheManager.getCache("produtos").evict(evento.id());
+}
+```
+
+### Cache não é fonte de decisão (`CCH-SRC-01`)
+
+```java
+// ❌ CCH-SRC-01 (NÃO DEVE, Crítico): saldo vindo do cache decide a aprovação do pagamento
+if (cacheSaldo.obter(contaId).saldo().compareTo(valor) >= 0) aprovar(pagamento);
+```
+
+```java
+// ✅ a decisão consulta a fonte (com lock/versão); o cache serve só leitura que tolera staleness
+var conta = contaRepository.buscarParaDecisao(contaId);
+if (conta.saldo().compareTo(valor) >= 0) aprovar(pagamento);
 ```
 
 ## Cache stampede

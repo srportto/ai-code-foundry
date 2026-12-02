@@ -1,6 +1,6 @@
-# ADR-0014: Padrão de engenharia — Testes (TST)
+# ADR-TIME-0014: Padrão de engenharia — Testes (TST)
 
-- **Status:** Proposta
+- **Status:** Aceita
 - **Tipo:** padrão
 - **Data:** 2026-12-02
 - **Responsáveis:** time de desenvolvimento (preencher nomes)
@@ -16,7 +16,7 @@ Teste que só prova o caminho feliz não protege o comportamento. Os combinados 
 
 ## Decisão
 
-O time adota as 8 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-0014) · arquivo:linha`.
+O time adota as 8 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0014) · arquivo:linha`.
 
 ### Regras verificáveis
 
@@ -54,15 +54,15 @@ mvn clean verify # testes executados; pendências declaradas no relatório
 ## Consequências
 
 - **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
-- **Custos aceitos:** disciplina para seguir as regras 4 obrigatórias (DEVE/NÃO DEVE) e registrar exceções com motivo.
+- **Custos aceitos:** disciplina para seguir as 4 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
 
 ## Ajustes do projeto
 
-Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**.
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
 
 | ID | Ajuste | Motivo |
 |---|---|---|
-| — | nenhum | defaults adotados sem ajustes em 2026-12-02 |
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0014)` |
 
 ## Evidência e verificação
 

@@ -37,11 +37,14 @@ jobs:
 ## Quality gates
 
 - **Testes**: o build **deve falhar** se qualquer teste falhar — `mvn clean verify` já falha com
-  testes vermelhos. **Nunca** usar `-DskipTests` em pipeline de CI.
+  testes vermelhos. **Nunca** usar `-DskipTests` no job que dá o veredicto (`TST-EVD-01`); a única exceção é o estágio de build
+  da imagem, depois do gate.
 - **Cobertura**: se o projeto tiver JaCoCo configurado, o gate barra merge abaixo do limiar (ex.: 80%)
   com `mvn jacoco:check -Djacoco.minimum.coverage=0.80`.
 - **Dependências vulneráveis**: varredura de CVE no PR com
-  `mvn org.owasp:dependency-check-maven:check` — ver `seguranca-aplicacao-java`.
+  `mvn org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7` (`SEG-DEP-01`) — ver `seguranca-aplicacao-java`.
+- **Imagem**: tag fixa pelo SHA/versão (`JVM-TAG-01`) e container scan (Trivy) antes de publicar; `assets/ci.yml` traz os jobs
+  `cve`, `integracao`, `carga` (agendado/manual) e `imagem`.
 
 ## Versionamento e cache
 

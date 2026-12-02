@@ -5,8 +5,11 @@ import java.sql.*;
 import java.util.*;
 
 public final class ProcessadorIdempotente {
-    /** Mesma chave de idempotência com payload diferente: conflito, nunca sobrescrita silenciosa. */
-    public static final class ConflitoDeChave extends IllegalArgumentException {
+    /**
+     * Mesma chave de idempotência com payload diferente: conflito, nunca sobrescrita silenciosa.
+     * Exceção de domínio específica e não checada (ERR-EXC-01); a borda a traduz para 409.
+     */
+    public static final class ConflitoDeChave extends RuntimeException {
         ConflitoDeChave(String mensagem) { super(mensagem); }
     }
 
@@ -23,24 +26,13 @@ public final class ProcessadorIdempotente {
         }
     }
 
+    /** Orquestra: valida, grava reserva + pedido + outbox na mesma transação e trata a corrida pela restrição única. */
     public String processar(String tenant, String chave, long centavos) throws SQLException {
-        if (tenant == null || tenant.isBlank() || tenant.length() > 80 ||
-                chave == null || chave.isBlank() || chave.length() > 80 || centavos <= 0)
-            throw new IllegalArgumentException("Pedido inválido");
+        validar(tenant, chave, centavos);
         try (var conexao = banco.getConnection()) {
             conexao.setAutoCommit(false);
             try {
-                String id = UUID.randomUUID().toString();
-                try (var reserva = conexao.prepareStatement("INSERT INTO idempotencia(tenant,chave,centavos,resultado) VALUES(?,?,?,?)")) {
-                    reserva.setString(1, tenant); reserva.setString(2, chave);
-                    reserva.setLong(3, centavos); reserva.setString(4, id); reserva.executeUpdate();
-                }
-                try (var pedido = conexao.prepareStatement("INSERT INTO pedidos(id,centavos) VALUES(?,?)")) {
-                    pedido.setString(1, id); pedido.setLong(2, centavos); pedido.executeUpdate();
-                }
-                try (var evento = conexao.prepareStatement("INSERT INTO outbox(id,publicado) VALUES(?,false)")) {
-                    evento.setString(1, id); evento.executeUpdate();
-                }
+                String id = gravar(conexao, tenant, chave, centavos);
                 conexao.commit();
                 return id;
             } catch (SQLException erro) {
@@ -49,15 +41,38 @@ public final class ProcessadorIdempotente {
                 // A restrição única arbitra a corrida entre conexões/instâncias.
                 return resultadoAnterior(tenant, chave, centavos);
             } catch (RuntimeException erro) {
-                conexao.rollback(); throw erro;
+                conexao.rollback();
+                throw erro;
             }
+        }
+    }
+
+    private static void validar(String tenant, String chave, long centavos) {
+        boolean tenantInvalido = tenant == null || tenant.isBlank() || tenant.length() > 80;
+        boolean chaveInvalida = chave == null || chave.isBlank() || chave.length() > 80;
+        if (tenantInvalido || chaveInvalida || centavos <= 0) throw new IllegalArgumentException("Pedido inválido");
+    }
+
+    private static String gravar(Connection conexao, String tenant, String chave, long centavos) throws SQLException {
+        String id = UUID.randomUUID().toString();
+        executar(conexao, "INSERT INTO idempotencia(tenant,chave,centavos,resultado) VALUES(?,?,?,?)", tenant, chave, centavos, id);
+        executar(conexao, "INSERT INTO pedidos(id,centavos) VALUES(?,?)", id, centavos);
+        executar(conexao, "INSERT INTO outbox(id,publicado) VALUES(?,false)", id);
+        return id;
+    }
+
+    private static void executar(Connection conexao, String sql, Object... parametros) throws SQLException {
+        try (var comando = conexao.prepareStatement(sql)) {
+            for (int i = 0; i < parametros.length; i++) comando.setObject(i + 1, parametros[i]);
+            comando.executeUpdate();
         }
     }
 
     private String resultadoAnterior(String tenant, String chave, long centavos) throws SQLException {
         try (var conexao = banco.getConnection();
              var consulta = conexao.prepareStatement("SELECT centavos,resultado FROM idempotencia WHERE tenant=? AND chave=?")) {
-            consulta.setString(1, tenant); consulta.setString(2, chave);
+            consulta.setString(1, tenant);
+            consulta.setString(2, chave);
             try (var resultado = consulta.executeQuery()) {
                 if (!resultado.next()) throw new SQLException("Resultado idempotente ausente");
                 if (resultado.getLong(1) != centavos) throw new ConflitoDeChave("Chave reutilizada com payload diferente");
@@ -69,8 +84,8 @@ public final class ProcessadorIdempotente {
     public long quantidadePedidos() throws SQLException {
         try (var conexao = banco.getConnection(); var consulta = conexao.createStatement();
              var resultado = consulta.executeQuery("SELECT COUNT(*) FROM pedidos")) {
-            resultado.next(); return resultado.getLong(1);
+            resultado.next();
+            return resultado.getLong(1);
         }
     }
 }
-

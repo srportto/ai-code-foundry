@@ -13,3 +13,4 @@ Decisões do próprio repositório. Template único: [0000-template.md](0000-tem
 | [ADR-0007](0007-idioma-ptbr.md) | Idioma: português, com inglês técnico onde for natural | decisão | Aceita |
 | [ADR-0008](0008-adrs-de-time.md) | ADRs de time derivadas do registro de regras | decisão | Aceita |
 | [ADR-0009](0009-sem-skills-de-workflow.md) | Remover as skills de workflow (/foundry:*) | decisão | Aceita |
+| [ADR-0010](0010-adrs-de-time-embutidas-no-review.md) | ADRs de time embutidas na skill de code review | decisão | Aceita |

@@ -1,6 +1,6 @@
-# ADR-0013: Padrão de engenharia — Segurança de aplicação (SEG)
+# ADR-TIME-0013: Padrão de engenharia — Segurança de aplicação (SEG)
 
-- **Status:** Proposta
+- **Status:** Aceita
 - **Tipo:** padrão
 - **Data:** 2026-12-02
 - **Responsáveis:** time de desenvolvimento (preencher nomes)
@@ -16,7 +16,7 @@ Falhas clássicas (injeção, segredo no código, IDOR) se repetem quando não h
 
 ## Decisão
 
-O time adota as 11 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-0013) · arquivo:linha`.
+O time adota as 14 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0013) · arquivo:linha`.
 
 ### Regras verificáveis
 
@@ -33,6 +33,9 @@ O time adota as 11 regras abaixo. Em code review (pessoa ou IA), o achado cita o
 | `SEG-ACL-01` | Acessar recurso pelo id da URL sem verificar o dono pelo usuário do token (IDOR) | NÃO DEVE | Crítico | não |
 | `SEG-DSR-01` | Desserializar dado do cliente com serialização Java (`ObjectInputStream`, `readObject`) | NÃO DEVE | Crítico | não |
 | `SEG-DEP-01` | CI executa varredura de CVEs das dependências e falha acima de um limiar definido | DEVERIA | Importante | sim |
+| `SEG-TRC-01` | Resposta de erro expõe stack trace, mensagem de exceção ou detalhe de SQL/infraestrutura | NÃO DEVE | Crítico | não |
+| `SEG-RLM-01` | Endpoint de autenticação, recuperação de senha e emissão de token tem limite de tentativas (rate limit ou bloqueio progressivo) | DEVERIA | Importante | sim |
+| `SEG-TLS-01` | Tráfego externo só por HTTPS: TLS terminado no LB/gateway ou na aplicação, sem endpoint HTTP aberto à internet | DEVERIA | Importante | sim |
 
 Definição completa (como detectar, o que não é violação, prova): checklists acima.
 
@@ -57,15 +60,15 @@ em.createQuery("from Pedido where cliente = :cliente").setParameter("cliente", c
 ## Consequências
 
 - **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
-- **Custos aceitos:** disciplina para seguir as regras 9 obrigatórias (DEVE/NÃO DEVE) e registrar exceções com motivo.
+- **Custos aceitos:** disciplina para seguir as 10 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
 
 ## Ajustes do projeto
 
-Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**.
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
 
 | ID | Ajuste | Motivo |
 |---|---|---|
-| — | nenhum | defaults adotados sem ajustes em 2026-12-02 |
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0013)` |
 
 ## Evidência e verificação
 

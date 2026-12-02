@@ -43,8 +43,18 @@ def main():
                 itens.append(f"- {titulo} ({arq.relative_to(raiz).as_posix()})")
         if itens:
             blocos.append(f"{len(itens)} ADR(s) aceita(s) em {pasta}/:\n" + "\n".join(itens[:LIMITE]))
+    # ADRs de time embutidas no plugin (localizadas pelo próprio script, não pelo cwd do CLI)
+    embutidas = Path(__file__).resolve().parent.parent / "skills" / "revisao-de-codigo-java" / "assets" / "adrs-time"
+    itens_time = []
+    if embutidas.is_dir():
+        for arq in sorted(embutidas.glob("[0-9][0-9][0-9][0-9]-*.md")):
+            titulo, status = resumo(arq)
+            if status.lower().startswith("aceita"):
+                itens_time.append(f"- {titulo}")
+    if itens_time:
+        blocos.append(f"{len(itens_time)} ADR(s) de time do foundry em vigor (citar como ADR-TIME-NNNN):\n" + "\n".join(itens_time[:LIMITE]))
     if blocos:
-        responder_contexto("SessionStart", "foundry: respeite as ADRs aceitas do projeto ao implementar e ao revisar.\n" + "\n".join(blocos))
+        responder_contexto("SessionStart", "foundry: respeite as ADRs aceitas ao implementar e ao revisar.\n" + "\n".join(blocos))
 
 
 if __name__ == "__main__":

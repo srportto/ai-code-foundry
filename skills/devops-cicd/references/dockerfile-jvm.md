@@ -11,8 +11,8 @@ WORKDIR /app
 COPY pom.xml .
 RUN mvn dependency:go-offline
 COPY src ./src
-# Os testes rodam no job de CI ANTES do build da imagem (gate obrigatório); aqui só se empacota o que já
-# passou. Imagem construída com -DskipTests não é evidência de qualidade nem de resiliência.
+# Os testes rodam no job de CI ANTES do build da imagem (gate): -DskipTests aqui é a exceção de TST-EVD-01
+# (empacotamento após gate). Imagem construída com -DskipTests não é evidência de qualidade nem de resiliência.
 RUN mvn clean package -DskipTests
 
 # Stage 2: runtime — -jre-alpine é mais enxuta e já traz wget via busybox (variante -jre

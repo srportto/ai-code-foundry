@@ -14,8 +14,8 @@ class ResultadoCobrancaTest {
     @Test
     void cadaResultadoDeveLevarAUmaAcaoExplicita() {
         assertEquals(CONCLUIR, ResultadoCobranca.proximaAcao(new ResultadoCobranca.Aprovada("aut-1")));
-        assertEquals(OFERECER_OUTRO_MEIO, ResultadoCobranca.proximaAcao(new ResultadoCobranca.Recusada("SALDO_INSUFICIENTE")));
-        assertEquals(INFORMAR_RECUSA, ResultadoCobranca.proximaAcao(new ResultadoCobranca.Recusada("CARTAO_BLOQUEADO")));
+        assertEquals(OFERECER_OUTRO_MEIO, ResultadoCobranca.proximaAcao(new ResultadoCobranca.Recusada(ResultadoCobranca.MotivoRecusa.SALDO_INSUFICIENTE)));
+        assertEquals(INFORMAR_RECUSA, ResultadoCobranca.proximaAcao(new ResultadoCobranca.Recusada(ResultadoCobranca.MotivoRecusa.SUSPEITA_FRAUDE)));
     }
 
     @DisplayName("ResultadoCobranca: Resultado desconhecido deve reconciliar e nunca repetir a cobranca")

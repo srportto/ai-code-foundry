@@ -52,7 +52,7 @@ class ProcessadorIdempotenteExternoIT {
             for (var resposta : respostas) ids.add(resposta.get(30, TimeUnit.SECONDS));
             assertEquals(1, ids.size());
         }
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(ProcessadorIdempotente.ConflitoDeChave.class,
                 () -> new ProcessadorIdempotente(banco).processar("tenant-pg", "pedido-42", 991));
     }
 }

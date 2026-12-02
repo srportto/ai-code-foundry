@@ -101,6 +101,7 @@ class ExperimentoCoordenadorLentoExternoIT {
         long limiteRecuperacao = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         while (limite.avaliar("tenant-experimento") != LimiteDistribuido.Decisao.PERMITIDO) {
             if (System.nanoTime() > limiteRecuperacao) fail("Não recuperou em 10 s após remover a falha");
+            // poll com prazo (não é sincronização por sleep fixo: TST-SLP-01 não se aplica)
             Thread.sleep(100);
         }
         assertEquals(Map.of(LimiteDistribuido.Decisao.PERMITIDO, 10), rodada(limite, 10));

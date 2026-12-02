@@ -91,10 +91,10 @@ public sealed interface StatusPedido permits Pendente, Pago, Cancelado {
 }
 public record Pendente() implements StatusPedido { public StatusPedido pagar() { return new Pago(); } }
 public record Pago() implements StatusPedido {
-    public StatusPedido pagar() { throw new IllegalStateException("Pedido já pago"); }
+    public StatusPedido pagar() { throw new TransicaoInvalidaException("Pedido já pago"); } // exceção de domínio (ERR-EXC-01)
 }
 public record Cancelado() implements StatusPedido {
-    public StatusPedido pagar() { throw new IllegalStateException("Pedido cancelado"); }
+    public StatusPedido pagar() { throw new TransicaoInvalidaException("Pedido cancelado"); }
 }
 ```
 
@@ -102,7 +102,7 @@ public record Cancelado() implements StatusPedido {
 
 ## Strategy
 
-**Problema:** algoritmos intercambiáveis escolhidos em runtime. Forma preferida no repositório: lista
+**Problema:** algoritmos intercambiáveis escolhidos em runtime. Forma recomendada pelo foundry: lista
 injetada com predicado de suporte (ver SKILL).
 
 ```java

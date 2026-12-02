@@ -86,14 +86,14 @@ inválidos rejeitados) e o checklist por feature marcado, citando o item OWASP d
 - [ ] Senha hasheada com bcrypt(≥10) ou argon2id
 - [ ] JWT com `alg` allowlist, `iss`/`aud` validados, expiração curta
 - [ ] Segredo em env/secret manager (nunca em código)
-- [ ] Headers de segurança (CSP, HSTS, X-Frame-Options) ativos
+- [ ] Headers de segurança (CSP, HSTS, X-Frame-Options) ativos (`SEG-HDR-01`) e HTTPS no tráfego externo (`SEG-TLS-01`)
 - [ ] CORS com allowlist explícita (sem `*` com credenciais)
-- [ ] Error response sem stack trace em produção
+- [ ] Error response sem stack trace, mensagem de exceção nem detalhe de SQL (`SEG-TRC-01`)
 - [ ] Logs de evento de segurança (sem logar o dado sensível)
-- [ ] Rate limit em `/login` e endpoints sensíveis, com identidade confiável (não header livre)
+- [ ] Rate limit em `/login` e endpoints sensíveis, com identidade confiável (não header livre) (`SEG-RLM-01`)
 - [ ] Limites de payload, página e custo de consulta; quotas por cliente/tenant onde houver abuso possível
 - [ ] Dependências sem CVE crítico/alto
-- [ ] Migrations validadas (Flyway/Liquibase), sem `ddl-auto: update` em prod
+- [ ] Migrations validadas (Flyway/Liquibase), sem `ddl-auto: update` em prod (`DAD-DDL-01`)
 
 ## Gotchas
 
@@ -107,20 +107,26 @@ inválidos rejeitados) e o checklist por feature marcado, citando o item OWASP d
 
 # Constraints
 
-Regras inegociáveis — cada uma reforça um item do checklist acima; violá-las é bloqueante em
-qualquer revisão de segurança.
+Níveis do registro (`revisao-de-codigo-java/references/checklist-seguranca.md`, `checklist-dados.md`): **NÃO DEVE/DEVE** = Crítico; **DEVERIA** =
+Importante (ajustável quando indicado). Cada item reforça o checklist acima. Itens sem ID são recomendações do foundry.
 
-## MUST DO
-- Hash de senha com bcrypt/argon2id (`SEG-SEN-01`); queries sempre parametrizadas (`SEG-SQL-01`); valide/sanitize toda entrada.
-- Rate limiting em endpoints de autenticação; security headers (CSP, HSTS, X-Frame-Options).
-- Logue eventos de segurança (failed auth, privilege escalation) sem logar o segredo.
-- Segredos em env vars/secret manager; HTTPS obrigatório em produção (HSTS).
+## Obrigatório (DEVE / NÃO DEVE — Crítico, não ajustável)
+- Senha com bcrypt (strength ≥ 10) ou argon2id; nunca texto puro, reversível, MD5/SHA-1 ou SHA-256 sem salt/custo (`SEG-SEN-01`).
+- Query parametrizada; nunca concatenar entrada em SQL/JPQL/HQL (`SEG-SQL-01`); validar toda entrada.
+- Segredo fora do código e de configuração versionada (`SEG-SEC-01`); `allowedOrigins("*")` com `allowCredentials(true)` proibido (`SEG-COR-01`).
+- Resposta de erro sem stack trace, mensagem de exceção ou detalhe de SQL/infra (`SEG-TRC-01`).
+- `ddl-auto` `update`/`create*` fora de perfil local/test (`DAD-DDL-01`).
+- JWT validado por assinatura com algoritmo fixo, `exp`, `iss` e `aud` (`SEG-JWT-01`); sem `csrf.disable()` com cookie de sessão (`SEG-CSR-01`).
 
-## MUST NOT DO
-- Senha em plaintext ou encriptada reversivelmente; algoritmo fraco (MD5, SHA-1, DES, ECB).
-- Confiar em entrada do usuário sem validação; expor dado sensível em log ou error response.
-- Hardcode de segredo/credencial em código (`SEG-SEC-01`); `allowedOrigins("*")` com `allowCredentials(true)` (`SEG-COR-01`);
-  stack trace em error response de produção.
+## Esperado (DEVERIA — Importante, ajustável)
+- Rate limit em `/login`, token e recuperação de senha (`SEG-RLM-01`).
+- HTTPS no tráfego externo (`SEG-TLS-01`).
+- Headers de segurança — CSP, HSTS, `X-Frame-Options`/`frame-ancestors` — na `SecurityFilterChain` (`SEG-HDR-01`).
+- Varredura de CVE das dependências no CI com limiar de falha (`SEG-DEP-01`).
+
+## Recomendações do foundry (fora do registro)
+- Logar eventos de segurança (falha de auth, escalada de privilégio) sem logar o segredo.
+- Validação de entrada não substitui query parametrizada nem escape na saída; limites de payload/página/consulta e quotas por tenant.
 
 ## Quem aplica o quê
 

@@ -33,14 +33,24 @@ dona de ack, offset, DLQ/DLT, outbox e replay.
 Broker (SQS, SNS → SQS, Kafka ou combinação); quem declara tópico, fila e assinatura; efeito do consumo (banco, HTTP, publicação); tolerância a duplicata e a perda;
 tempo máximo de processamento; taxa de chegada e capacidade downstream; necessidade de ordem e de replay.
 
-## Regras duras (reprovam em revisão)
+## Regras DEVE/NÃO DEVE (nível Crítico, não ajustáveis)
 
-1. **Toda fila SQS nasce com DLQ + `RedrivePolicy`** (sem DLQ = **Crítico**) — em Terraform, CLI, Floci local.
-2. **Ponto central de decisão de erro**: toda falha de consumo passa por um único ponto que decide confirmar,
-   reentregar ou quarentenar; sem `try/catch` decidindo ack inline.
-3. **Ack/commit só depois do efeito durável** (ou da cópia durável em quarentena).
-4. **Poll mantido dentro de `max.poll.interval.ms`** com `pause`/`resume`; nunca "parar o poll" até o trabalho acabar.
-5. Trabalho em voo limitado; idempotência persistida (restrição única na transação do efeito).
+Definição completa em [checklist-mensageria](../revisao-de-codigo-java/references/checklist-mensageria.md) (ADR-TIME-0005 e ADR-TIME-0004):
+
+1. `MSG-SQS-01` — **toda fila SQS nasce com DLQ + `RedrivePolicy`** (sem DLQ é Crítico), em Terraform, CLI e Floci local.
+2. `ERR-MSG-01` — **ponto central de decisão de erro**: toda falha de consumo passa por um único ponto que decide
+   confirmar, reentregar ou quarentenar; sem `try/catch` decidindo ack inline.
+3. `MSG-ACK-01` — **ack/commit só depois do efeito durável** (ou da cópia durável em quarentena).
+4. `MSG-VOO-01` — **poll mantido dentro de `max.poll.interval.ms`** com `pause`/`resume`; trabalho em voo limitado.
+5. `MSG-DSC-01` — NÃO DEVE descartar (confirmar sem destino) mensagem inválida sem cópia durável em quarentena.
+6. `MSG-KAF-01` — offset confirmado só do último registro concluído em sequência (sem auto-commit com processamento assíncrono).
+7. `MSG-KAF-02` — produtor com `acks=all`, tópico com `replication.factor=3` e `min.insync.replicas ≥ 2`.
+8. `MSG-OUT-01` — evento de domínio gravado na outbox na mesma transação do efeito.
+9. `MSG-SNS-01` — assinatura SQS de tópico SNS com DLQ própria (`redrive_policy` na assinatura).
+10. `RES-IDP-01` — idempotência persistida (restrição única na transação do efeito), nunca em memória (ADR-TIME-0007).
+
+As regras `DEVERIA` (visibility timeout `MSG-SQS-02`, chave de partição `MSG-KAF-03`, relay `MSG-OUT-02`, replay
+`MSG-RPL-01`, policy e filtro SNS) estão no checklist com severidade Importante e, quando `Ajustável: sim`, podem ser ajustadas por ADR do projeto.
 
 ## Garantias em uma tabela
 
@@ -122,17 +132,17 @@ Detalhes e provas: [idempotência, outbox e replay](references/idempotencia-outb
 
 | Erro | Consequência | Correção |
 |---|---|---|
-| Fila SQS sem DLQ | Mensagem venenosa reentrega para sempre | [sqs-dlq-redrive.md](references/sqs-dlq-redrive.md) |
+| Fila SQS sem DLQ (`MSG-SQS-01`) | Mensagem venenosa reentrega para sempre | [sqs-dlq-redrive.md](references/sqs-dlq-redrive.md) |
 | Assinatura SNS → SQS sem `redrive_policy` (`MSG-SNS-01`) | Falha de entrega do SNS descartada em silêncio | DLQ da assinatura ([sns-fanout.md](references/sns-fanout.md)) |
-| Ack/commit antes do efeito durável | Perda em queda | Confirmar só após efeito ou quarentena durável |
+| Ack/commit antes do efeito durável (`MSG-ACK-01`) | Perda em queda | Confirmar só após efeito ou quarentena durável |
 | Descarte genérico de mensagem "inválida" (`MSG-DSC-01`) | Dado de negócio some sem rastro | Quarentena durável e então confirmar |
-| Receber mais mensagens do que processa | Reentregas por visibility timeout, duplicatas | Limitar em voo; deixar backlog no broker |
-| Parar o `poll()` durante processamento longo | Rebalance, reprocessamento em cascata | `pause`/`resume` + poll contínuo; `max.poll.records` menor |
+| Receber mais mensagens do que processa (`MSG-VOO-01`) | Reentregas por visibility timeout, duplicatas | Limitar em voo; deixar backlog no broker |
+| Parar o `poll()` durante processamento longo (`MSG-VOO-01`) | Rebalance, reprocessamento em cascata | `pause`/`resume` + poll contínuo; `max.poll.records` menor |
 | Commit automático com processamento assíncrono (`MSG-KAF-01`) | Offset confirmado de trabalho não feito | Ack manual após conclusão |
-| Idempotência em memória em produção | Duplica após reinício ou em várias instâncias | Restrição única no banco, na transação do efeito |
+| Idempotência em memória em produção (`RES-IDP-01`) | Duplica após reinício ou em várias instâncias | Restrição única no banco, na transação do efeito |
 | `acks=all` com `min.insync.replicas=1` (`MSG-KAF-02`) | Perda se o líder cair | `min.insync.replicas ≥ 2` com RF 3 |
 | Retry sem limite por partição | Partição travada por uma mensagem | Tentativas limitadas → DLT |
-| Logar payload | PII no log | Logar ids (`monitoramento-java`, logs) |
+| Logar payload (`OBS-LOG-01`, NÃO DEVE, Crítico) | PII no log | Logar ids (`monitoramento-java`, logs) |
 
 
 ## Validação

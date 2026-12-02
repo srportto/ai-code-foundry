@@ -18,9 +18,10 @@ provider "aws" {
 
   default_tags {
     tags = {
-      Environment = var.ambiente
-      ManagedBy   = "Terraform"
-      Project     = var.nome_projeto
+      servico    = var.nome_projeto   # AWS-TAG-01: servico, time e ambiente
+      time       = var.time
+      ambiente   = var.ambiente
+      managed-by = "terraform"        # opcional (fora do registro)
     }
   }
 }

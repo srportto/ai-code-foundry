@@ -18,7 +18,9 @@ Exemplos longos movidos de `qualidade-codigo-java` (SKILL mantém o resumo). Sã
 - [Extract Method](#extract-method)
 - [Replace Conditional with Polymorphism](#replace-conditional-with-polymorphism)
 - [Introduce Parameter Object](#introduce-parameter-object)
+- [Replace Flag Argument](#replace-flag-argument)
 - [Replace Loop with Pipeline](#replace-loop-with-pipeline)
+- [Regras de correcao - antes/depois](#regras-de-correcao---antesdepois-qcj-imu-02-qcj-rec-01-qcj-ent-01-qcj-swt-01)
 
 ## Tell, Don't Ask & No Getters/Setters (Object Calisthenics)
 
@@ -30,9 +32,11 @@ Getters/setters em entidades e value objects de dominio produzem **dominio anemi
 ficam espalhadas no service e a classe vira so um saco de dados. Uma classe exposta a manipulacao
 de estado por fora gera separacao entre dados e comportamento.
 
-> **Quando NAO aplicar:** DTOs de borda (request/response HTTP, mensagens de fila) **precisam**
-> de getters para serializacao Jackson/Avro. A regra vale para entidades de dominio e value
-> objects. Ver `java-moderno` secao "Records" para quando usar `record` vs classe cheia.
+> **Quando NAO aplicar:** DTOs de borda (request/response HTTP, mensagens de fila) sao `record`
+> imutavel (`EST-DTO-01`): o Jackson 3 serializa records sem getters nem setters. A regra "sem
+> getters/setters" vale para entidades de dominio e value objects. Ver `java-moderno` secao
+> "Records" para quando usar `record` vs classe cheia. Regra verificavel relacionada: `QCJ-HEU-01`
+> (Tell, Don't Ask, RECOMENDADO, ajustavel).
 
 **[Codigo Nao Aderente]:**
 ```java
@@ -82,9 +86,10 @@ Primitives And Strings" do Object Calisthenics determina que variaveis primitiva
 comportamento especifico de dominio (como validacoes proprias) devem ser encapsuladas em Objetos
 (value objects imutaveis) que carregam parsing, validacao e operacoes.
 
-> **Exemplos de encapsulamento obrigatorio neste repositório:** `Money` (valor + moeda), `Cpf`,
-> `Cnpj`, `AutorizacaoId`, `IdContrato`, `PartitionId`, `PurgeRange`, `PeriodoVigencia`
-> (inicio + fim), `ChavePix`.
+> **Candidatos tipicos a value object (recomendacao do foundry, fora do registro; vale quando o valor
+> tem invariante validada em varios lugares, `QCJ-HEU-01`):** `Money` (valor + moeda), `Cpf`, `Cnpj`,
+> `AutorizacaoId`, `IdContrato`, `PartitionId`, `PurgeRange`, `PeriodoVigencia` (inicio + fim),
+> `ChavePix`. Campo sem regra propria nao precisa ser embrulhado.
 
 **[Codigo Nao Aderente]:**
 ```java
@@ -115,7 +120,11 @@ public record Cpf(String numero) { // Value object imutavel que contem suas regr
 }
 
 public class Pessoa {
-    private Cpf cpf; // Propriedade tipada e protegida
+    private final Cpf cpf; // Propriedade tipada, protegida e imutavel (QCJ-IMU-01)
+
+    public Pessoa(Cpf cpf) {
+        this.cpf = cpf;
+    }
 }
 ```
 
@@ -177,7 +186,7 @@ comportamentos de filtro, agrupamento e adicao encapsulados.
 
 **[Codigo Nao Aderente]:**
 ```java
-// Colecao misturada com outros atributos
+// ❌ Colecao misturada com outros atributos; cargo como String livre (QCJ-ENM-01)
 public class Empresa {
     private String razaoSocial;
     private List<Funcionario> funcionarios;
@@ -197,24 +206,31 @@ isolado.
 
 **[Exemplo de Refatoracao]:**
 ```java
+public enum Cargo { CONTADOR, ANALISTA, GERENTE } // conjunto fechado: enum, nao String (QCJ-ENM-01)
+
 public class QuadroFuncionarios { // First Class Collection
     private final List<Funcionario> funcionarios;
 
     public QuadroFuncionarios(List<Funcionario> funcionarios) {
-        this.funcionarios = funcionarios;
+        this.funcionarios = List.copyOf(funcionarios); // copia defensiva
     }
 
     // Comportamentos especificos tem um lar
     public List<Funcionario> buscarContadores() {
         return funcionarios.stream()
-            .filter(f -> f.getCargo().equals("contador"))
+            .filter(f -> f.cargo() == Cargo.CONTADOR)
             .toList();
     }
 }
 
 public class Empresa {
-    private String razaoSocial;
-    private QuadroFuncionarios quadro;
+    private final String razaoSocial;
+    private final QuadroFuncionarios quadro;
+
+    public Empresa(String razaoSocial, QuadroFuncionarios quadro) {
+        this.razaoSocial = razaoSocial;
+        this.quadro = quadro;
+    }
 }
 ```
 
@@ -246,13 +262,16 @@ String nomeChefe = funcionario.getNomeChefeDepartamento();
 
 ## No Classes With More Than Two Instance Variables (Object Calisthenics)
 
-Classes nao devem ter mais do que **duas** variaveis de instancia, forcando um alto nivel de
-coesao, composicao e abstracao. O objetivo pratico e agrupar variaveis em logicas menores quando
-a classe assume muitas responsabilidades - quem viola essa regra quase sempre tem mais de uma
-razao para mudar (SRP ferida).
+Heuristica do Object Calisthenics (**recomendacao do foundry, fora do registro**): o que o registro
+cobra e o resultado, em `QCJ-SRP-01` (classe com um unico motivo para mudar, DEVERIA, ajustavel) e
+`QCJ-HEU-01` (heuristicas de design, RECOMENDADO). O limite de **duas** variaveis de instancia forca coesao,
+composicao e abstracao: o objetivo pratico e agrupar variaveis em logicas menores quando a classe
+assume muitas responsabilidades - quem passa muito disso quase sempre tem mais de uma razao para
+mudar (SRP ferida, ver [solid.md](solid.md)).
 
 **[Codigo Nao Aderente]:**
 ```java
+// ❌ QCJ-SRP-01: dados pessoais e contratuais na mesma classe
 public class Funcionario {
     private String nome;
     private int idade;
@@ -268,8 +287,13 @@ de "informacoes de trabalho".
 **[Exemplo de Refatoracao]:**
 ```java
 public class Funcionario {
-    private InformacoesPessoais dadosPessoais;   // Agrupa nome e idade
-    private InformacoesTrabalho dadosTrabalho;   // Agrupa cargo e departamento
+    private final InformacoesPessoais dadosPessoais;   // Agrupa nome e idade
+    private final InformacoesTrabalho dadosTrabalho;   // Agrupa cargo e departamento
+
+    public Funcionario(InformacoesPessoais dadosPessoais, InformacoesTrabalho dadosTrabalho) {
+        this.dadosPessoais = dadosPessoais;
+        this.dadosTrabalho = dadosTrabalho;
+    }
 }
 ```
 
@@ -280,8 +304,10 @@ public class Funcionario {
 
 ## Replace Magic Number with Symbolic Constant (regra de negocio)
 
-Qualquer literal numerico ou `String` com **significado de dominio** e proibido no meio de
-validacoes, formulas ou `switch`/`if`. Deve virar constante nomeada, `enum` ou value object.
+Literal numerico ou `String` com **significado de dominio** no meio de validacoes, formulas ou
+`switch`/`if` deve virar constante nomeada, `enum` ou value object (`QCJ-HEU-01`, RECOMENDADO,
+ajustavel; **Importante** se o mesmo valor de regra aparece diferente em dois lugares). Conjunto
+fechado de valores como `int tipo`/`String status` e tratado por `QCJ-ENM-01`.
 
 > **Quando NAO aplicar:** constantes matematicas universais triviais (`0`, `1`, `100` como
 > percentual, indices de array) podem permanecer. A regra se aplica a literais com semantica
@@ -289,6 +315,7 @@ validacoes, formulas ou `switch`/`if`. Deve virar constante nomeada, `enum` ou v
 
 **[Codigo Nao Aderente]:**
 ```java
+// ❌ QCJ-HEU-01 e QCJ-ENM-01: literais sem nome e `int tipo` para conjunto fechado
 public void validarTransacaoPix(Conta conta, BigDecimal valor, int tipo) {
     if (valor.compareTo(new BigDecimal("50000")) > 0) {           // 50000 = ?
         throw new BusinessException("valor excede limite");
@@ -349,15 +376,18 @@ private static final long INTERVALO_RETRY_MS = 1_000L;
 
 ## Guard Clauses & Don't Use Else (Object Calisthenics)
 
-O `else` e **proibido** neste repositório (regra "Don't Use Else" do Object Calisthenics). Assuma o
-fluxo padrao e faca validacoes atraves de Fail-Fast, Early Return ou Guard Clauses. Cada nivel
-de indentacao extra multiplica o custo cognitivo do LLM para rastrear o estado da execucao.
+Recomendacao do foundry (fora do registro; o que o registro cobra e o aninhamento, `QCJ-CPX-01`:
+**aninhamento <= 3**, RECOMENDADO, ajustavel): evite `else` quando o `if` ja retorna/lanca (regra "Don't
+Use Else" do Object Calisthenics). Assuma o fluxo padrao e faca validacoes atraves de Fail-Fast,
+Early Return ou Guard Clauses. Cada nivel de indentacao extra multiplica o custo cognitivo do LLM
+para rastrear o estado da execucao. Um `else` curto e claro e aceitavel.
 
 > **Excecao:** o `else` e tolerado em `switch` expressions (Java 14+) e em pattern matching
 > exaustivo de `sealed` types, que sao esgotamento, nao aninhamento.
 
 **[Codigo Nao Aderente]:**
 ```java
+// ❌ QCJ-CPX-01: aninhamento de 4 niveis e `else` apos throw
 public void processar(Pedido pedido) {
     if (pedido != null) {
         if (pedido.itens() != null) {
@@ -401,15 +431,19 @@ public void processar(Pedido pedido) {
 
 Regras vitais para quando o LLM interage e edita a base de codigo:
 
-1. **Only One Level Of Indentation Per Method & Manter Metodos Pequenos**: metodos curtos,
-   contendo 1 nivel de indentacao (4-20 linhas), cabem na mesma tool call do LLM, evitando
-   perda de contexto. Acima disso, **Extract Method** ate caber.
-2. **Tamanho de arquivo**: 300-500 linhas. Acima disso, dividir por responsabilidade (SRP).
-   Arquivos grandes sao truncados em diffs e forcam o agente a carregar contexto irrelevante.
-3. **SRP (Responsabilidade Unica)**: permite edicoes isoladas via AI sem efeito colateral
-   destrutivo. Uma classe com mais de uma razao para mudar gera conflitos de merge e
-   dificuldade do agente em raciocinar sobre impacto.
-4. **Comentarios de proveniencia**: embora comentarios obvios (`// incrementa i`,
+Cada item abaixo aponta a regra do registro que o cobra; o que nao tem ID e **recomendacao do foundry
+(fora do registro)**.
+
+1. **Metodos pequenos** (`QCJ-MET-01`, DEVERIA, ajustavel): metodos curtos (referencia de 4-20 linhas)
+   cabem na mesma tool call do LLM, evitando perda de contexto. Acima disso, **Extract Method** ate
+   caber. Um nivel de indentacao por metodo e a meta ideal do Object Calisthenics; o registro
+   limita o **aninhamento a 3** (`QCJ-CPX-01`).
+2. **Tamanho de arquivo** (`QCJ-CPX-01`): 300-500 linhas. Acima disso, dividir por responsabilidade
+   (SRP). Arquivos grandes sao truncados em diffs e forcam o agente a carregar contexto irrelevante.
+3. **SRP (Responsabilidade Unica)** (`QCJ-SRP-01`, DEVERIA, ajustavel): permite edicoes isoladas via AI
+   sem efeito colateral destrutivo. Uma classe com mais de uma razao para mudar gera conflitos de
+   merge e dificuldade do agente em raciocinar sobre impacto.
+4. **Comentarios de proveniencia** (`QCJ-COM-01`, RECOMENDADO): embora comentarios obvios (`// incrementa i`,
    `// verifica se o saldo e maior que zero`) consumam tokens de IA a toa e devam sumir,
    documentacoes que explicam o **motivo** da decisao de negocio sao cruciais. Regra pratica:
    se o `git blame` + nome do metodo ja respondem "o que", o comentario e redundante. Se a
@@ -470,7 +504,7 @@ Cada refactoring resolve um **cheiro** (code smell) especifico - nao aplique por
 
 > **Mapeamento smell -> refactoring:** Tell-Don't-Ask, Primitive Obsession, Magic Numbers e
 > Guard Clauses tem secoes dedicadas acima. Esta parte cobre os refactorings mecanicos
-> (Remove Parameter, Extract Method, Replace Conditional with Polymorphism, Introduce Parameter
+> (Remove Parameter, Extract Method, Replace Conditional with Polymorphism, Replace Flag Argument, Introduce Parameter
 > Object, Replace Loop with Pipeline) sem duplicar conteudo ja presente.
 
 ## Remove Parameter
@@ -510,42 +544,43 @@ public Backend selecionarBackend(long tableId, ConnectContext context) {
 
 ### Code Before / After
 
-**Antes:**
+**Antes** (❌ `isCloud` morto; 3 parametros, no limite de `QCJ-MET-01`; o tratamento de erro ja segue
+`ERR-CAU-01`/`ERR-CAT-01`: excecao especifica, causa preservada, contexto da operacao):
 
 ```java
 public Backend selectBackendForGroupCommit(long tableId, ConnectContext context, boolean isCloud)
         throws LoadException, DdlException {
-    if (!Env.getCurrentEnv().isMaster()) {
-        try {
-            long backendId = new MasterOpExecutor(context)
-                    .getGroupCommitLoadBeId(tableId, context.getCloudCluster(), isCloud);
-            return Env.getCurrentSystemInfo().getBackend(backendId);
-        } catch (Exception e) {
-            throw new LoadException(e.getMessage());
-        }
-    } else {
+    if (Env.getCurrentEnv().isMaster()) {
         return Env.getCurrentSystemInfo()
                 .getBackend(selectBackendForGroupCommitInternal(tableId, context.getCloudCluster(), isCloud));
+    }
+    try {
+        long backendId = new MasterOpExecutor(context)
+                .getGroupCommitLoadBeId(tableId, context.getCloudCluster(), isCloud);
+        return Env.getCurrentSystemInfo().getBackend(backendId);
+    } catch (MasterOpException e) {
+        // preserva a causa e diz o que estava sendo feito (ERR-CAU-01)
+        throw new LoadException("falha ao obter backend de group commit, tableId=" + tableId, e);
     }
 }
 ```
 
-**Depois:**
+**Depois** (✅):
 
 ```java
+// parametro removido: isCloud (nao era usado, so repassado a chamadas que tambem o ignoravam)
 public Backend selectBackendForGroupCommit(long tableId, ConnectContext context)
         throws LoadException, DdlException {
-    if (!Env.getCurrentEnv().isMaster()) {
-        try {
-            long backendId = new MasterOpExecutor(context)
-                    .getGroupCommitLoadBeId(tableId, context.getCloudCluster());
-            return Env.getCurrentSystemInfo().getBackend(backendId);
-        } catch (Exception e) {
-            throw new LoadException(e.getMessage());
-        }
-    } else {
+    if (Env.getCurrentEnv().isMaster()) {
         return Env.getCurrentSystemInfo()
                 .getBackend(selectBackendForGroupCommitInternal(tableId, context.getCloudCluster()));
+    }
+    try {
+        long backendId = new MasterOpExecutor(context)
+                .getGroupCommitLoadBeId(tableId, context.getCloudCluster());
+        return Env.getCurrentSystemInfo().getBackend(backendId);
+    } catch (MasterOpException e) {
+        throw new LoadException("falha ao obter backend de group commit, tableId=" + tableId, e);
     }
 }
 ```
@@ -592,6 +627,7 @@ sempre tem um `Extract Method` a oferecer.
 
 **[Codigo Nao Aderente]:**
 ```java
+// ❌ QCJ-MET-01: validar e executar no mesmo metodo (na pratica, dezenas de linhas)
 public void processar(Pedido pedido) {
     if (pedido.getValor() == null || pedido.getValor().signum() <= 0) {
         throw new BusinessException("Valor invalido");
@@ -625,14 +661,17 @@ private void validar(Pedido pedido) {
 
 ## Replace Conditional with Polymorphism
 
+Regra verificavel: `QCJ-OCP-01` (RECOMENDADO, ajustavel; **Importante** se a mesma decisao por tipo
+diverge entre lugares). Um unico `switch` exaustivo sobre `sealed`/`enum` nao e violacao (`QCJ-SWT-01`).
+
 **Quando:** um `switch`/`if` chain decide por **tipo** e cada ramo tem logica distinta.
 
 **[Codigo Nao Aderente]:**
 ```java
-// instanceof chain decide por tipo, com throw generico para tipo desconhecido
+// ❌ QCJ-OCP-01: instanceof chain decide por tipo, com throw generico para tipo desconhecido
 public BigDecimal calcularTaxa(Pagamento pagamento) {
     if (pagamento instanceof Pix) return BigDecimal.ZERO;
-    if (pagamento instanceof Cartao) return BigDecimal.valueOf(0.03);
+    if (pagamento instanceof Cartao) return new BigDecimal("0.03");
     throw new IllegalStateException("Tipo desconhecido");
 }
 ```
@@ -646,21 +685,23 @@ todos os tipos.
 // sealed type + switch exaustivo (ver java-moderno)
 public BigDecimal calcularTaxa(Pagamento pagamento) {
     return switch (pagamento) {
-        case Pix p     -> BigDecimal.ZERO;
-        case Cartao c  -> BigDecimal.valueOf(0.03);
-        // compilador exige todos os casos se Pagamento for sealed
+        case Pix _    -> BigDecimal.ZERO;
+        case Cartao _ -> new BigDecimal("0.03");
+        // compilador exige todos os casos se Pagamento for sealed, sem `default` (QCJ-SWT-01)
     };
 }
 ```
 
 ## Introduce Parameter Object
 
+Regra verificavel: `QCJ-MET-01` (ate 3 parametros; 4 ou mais pedem objeto de parametro).
+
 **Quando:** um grupo de parametros viaja junto em varios metodos (e o oposto de "Primitive
 Obsession" - aqui o grupo e heterogeneo, mas sempre os mesmos campos).
 
 **[Codigo Nao Aderente]:**
 ```java
-// grupo de 4 parametros viaja junto em varios metodos
+// ❌ QCJ-MET-01: 4 parametros, grupo que viaja junto em varios metodos; `String status` para conjunto fechado (QCJ-ENM-01)
 public void buscar(LocalDate inicio, LocalDate fim, String status, int pagina) { ... }
 public void exportar(LocalDate inicio, LocalDate fim, String status) { ... }
 ```
@@ -671,11 +712,52 @@ exige editar a assinatura de cada metodo e cada caller; propensao a erros de ord
 
 **[Exemplo de Refatoracao]:**
 ```java
-public record FiltroPedido(LocalDate inicio, LocalDate fim, String status) {}
+public enum StatusPedido { ABERTO, PAGO, CANCELADO } // conjunto fechado: enum (QCJ-ENM-01)
+
+public record FiltroPedido(LocalDate inicio, LocalDate fim, StatusPedido status) {}
 
 public void buscar(FiltroPedido filtro, int pagina) { ... }
 public void exportar(FiltroPedido filtro) { ... }
 ```
+
+## Replace Flag Argument
+
+Regra verificavel: `QCJ-MET-01` (sem argumento `boolean` que escolhe o comportamento).
+
+**Quando:** um parametro `boolean` seguido de `if (flag)` faz o metodo ter dois comportamentos; o
+ponto de chamada (`fechar(pedido, true)`) nao diz o que `true` significa. Separe em metodos com nome
+de intencao (ou use um `enum` quando houver mais de duas variantes).
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-MET-01: flag boolean escolhe o comportamento; o chamador le `fechar(p, true)` sem saber o que muda
+public void fechar(Pedido pedido, boolean urgente) {
+    if (urgente) {
+        notificador.avisarAgora(pedido);
+        fila.priorizar(pedido);
+    } else {
+        fila.enfileirar(pedido);
+    }
+}
+```
+
+**[Violacao e Explicacao]:** o metodo faz duas coisas; cada nova variante vira mais um `if`; testar
+exige cobrir as duas ramificacoes do mesmo metodo.
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ cada metodo tem um nome de intencao e uma unica responsabilidade
+public void fecharComUrgencia(Pedido pedido) {
+    notificador.avisarAgora(pedido);
+    fila.priorizar(pedido);
+}
+
+public void fecharNormalmente(Pedido pedido) {
+    fila.enfileirar(pedido);
+}
+```
+
+> Preserve o comportamento ao dividir: ordem das chamadas, transacao e liberacao de recursos nao mudam.
 
 ## Replace Loop with Pipeline
 
@@ -704,7 +786,100 @@ List<String> nomes = produtos.stream()
 ```
 
 > Ver `revisao-de-codigo-java` (item 4 - Streams) e `java-moderno` (secao Stream) para quando loop
-> e preferivel a pipeline (clareza > "tudo em stream").
+> e preferivel a pipeline (clareza > "tudo em stream"). Regra verificavel: `QCJ-STR-01`.
+
+---
+
+## Regras de correcao - antes/depois (`QCJ-IMU-02`, `QCJ-REC-01`, `QCJ-ENT-01`, `QCJ-SWT-01`)
+
+Quatro regras de correcao do registro (`checklist-correcao.md`) com o par antes/depois. Aplicam-se
+sempre que o sintoma aparece; nao sao heuristicas de estilo.
+
+### Record com componente mutavel faz copia defensiva (`QCJ-IMU-02`, DEVERIA, ajustavel)
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-IMU-02: o record guarda a lista do chamador; quem alterar a lista altera o "imutavel"
+public record Carrinho(String id, List<Item> itens) {}
+```
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ copia defensiva no construtor compacto: List.copyOf, Map.copyOf, Set.copyOf, array.clone(), Date -> Instant
+public record Carrinho(String id, List<Item> itens) {
+    public Carrinho {
+        itens = List.copyOf(itens); // imutavel; lanca NPE se houver null, o que tambem protege a invariante
+    }
+}
+```
+
+### Recurso `AutoCloseable` fechado com try-with-resources (`QCJ-REC-01`, DEVE, nao ajustavel)
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-REC-01: se `executar` lancar, a conexao vaza; o close() manual no fim nao roda
+Connection conexao = dataSource.getConnection();
+PreparedStatement stmt = conexao.prepareStatement(SQL);
+stmt.executeUpdate();
+stmt.close();
+conexao.close();
+```
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ try-with-resources fecha na ordem inversa, mesmo com excecao
+try (Connection conexao = dataSource.getConnection();
+     PreparedStatement stmt = conexao.prepareStatement(SQL)) {
+    stmt.executeUpdate();
+} catch (SQLException e) {
+    throw new PersistenciaException("falha ao gravar pedido, id=" + id, e); // preserva a causa (ERR-CAU-01)
+}
+```
+
+### Classe `@SpringBootApplication` mantem `public static void main(String[] args)` (`QCJ-ENT-01`, DEVE, nao ajustavel)
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-ENT-01: instance main do JDK 25 nao funciona com o repackage do spring-boot-maven-plugin
+@SpringBootApplication
+public class PedidosApplication {
+    void main() {
+        SpringApplication.run(PedidosApplication.class);
+    }
+}
+```
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ entrypoint classico, exigido pelo spring-boot-maven-plugin
+@SpringBootApplication
+public class PedidosApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(PedidosApplication.class, args);
+    }
+}
+```
+
+### `switch` sobre `sealed`/`enum` do dominio e exaustivo, sem `default` (`QCJ-SWT-01`, DEVERIA, ajustavel)
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-SWT-01: o `default` esconde o tipo novo; o compilador nao avisa que faltou tratar
+return switch (pagamento) {
+    case Pix p    -> taxaPix(p);
+    case Cartao c -> taxaCartao(c);
+    default       -> BigDecimal.ZERO;
+};
+```
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ sem `default`: ao acrescentar um subtipo de `Pagamento`, o build quebra ate o caso ser tratado
+return switch (pagamento) {
+    case Pix p    -> taxaPix(p);
+    case Cartao c -> taxaCartao(c);
+};
+```
 
 ---
 

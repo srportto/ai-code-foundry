@@ -67,6 +67,7 @@ try { atender(requisicao); } finally { limite.release(); }
 
 ```java
 // DEPOIS: capacidade 20 com 4 reservadas ao fluxo crítico; rejeita cedo se o deadline não cobre o custo mínimo
+// 20 requisições simultâneas POR INSTÂNCIA (4 reservadas ao crítico); com N réplicas o limite agregado é N × 20 (RES-LIM-01).
 var admissao = new AdmissaoPorPrioridade(20, 4, Duration.ofMillis(50));
 try (var permissao = admissao.admitir(Prioridade.NORMAL, orcamento.restante())) {
     atender(requisicao);

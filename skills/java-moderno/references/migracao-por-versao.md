@@ -14,16 +14,16 @@ Leia este arquivo quando o código vem do Java 8/11/17/21 e é preciso saber o q
 **Nota JDK 25 + Spring Boot:** nenhuma feature desta lista é obrigatória ao migrar do 21 para o 25 —
 o ponto de atenção é o entrypoint da aplicação. O JDK 25 introduz instance main methods (classe sem
 nome, `void main()` sem `args`), mas o **plugin do Spring Boot ainda não suporta `void main()` do
-JDK 25** — o `spring-boot-maven-plugin` (versão 4.0.7, fixa neste repositório) exige o entrypoint
+JDK 25** — o `spring-boot-maven-plugin` (versão 4.0.7, fixa na stack do foundry) exige o entrypoint
 clássico para gerar o jar executável: com `void main()` o goal `repackage` falha com "Unable to find main class"
 (verificado em 2026-10-06). Por isso a classe principal mantém `public static void main(String[] args)` dentro de
-`@SpringBootApplication` — não troque por `void main()` em aplicações Spring Boot deste repositório (`QCJ-ENT-01`).
+`@SpringBootApplication` — não troque por `void main()` em aplicações Spring Boot (`QCJ-ENT-01`, DEVE, não ajustável).
 
 
 ## Antes/depois: entrypoint Spring Boot no Java 25
 
 ```java
-// ERRADO neste repositório: instance main do JDK 25; o repackage do spring-boot-maven-plugin falha
+// ❌ QCJ-ENT-01: instance main do JDK 25; o repackage do spring-boot-maven-plugin falha
 // com "Unable to find main class"
 @SpringBootApplication
 class Aplicacao {

@@ -7,7 +7,10 @@ Réplicas de leitura têm atraso (segundos, às vezes minutos sob carga). Conseq
 - **Read-your-writes** quebra: o usuário cria o pedido (primário) e a listagem (réplica) não mostra. Leia do
   primário logo após escrever (por sessão/tempo), ou devolva o recurso criado na própria resposta.
 - Decisão de negócio (saldo, estoque, idempotência) **sempre** no primário.
-- Roteamento: `AbstractRoutingDataSource` com `@Transactional(readOnly = true)` → réplica é comum; meça o lag
+- **`readOnly` não basta como critério de roteamento** (`DAD-RPL-01`, NÃO DEVE, Crítico): `@Transactional(readOnly = true)` também
+  aparece em fluxos que decidem ou leem logo após gravar. Rotear só por `readOnly` manda essas leituras à réplica; use um
+  marcador explícito (ex.: `@LeituraEmReplica`, só em consulta tolerante a atraso) e mantenha o primário como padrão.
+- Roteamento: `AbstractRoutingDataSource` com marcador explícito de réplica → réplica é comum; meça o lag
   (`pg_stat_replication`, `Seconds_Behind_Source`) e tire a réplica do roteamento quando passar do tolerado.
 
 
@@ -20,12 +23,14 @@ public List<PedidoResumo> relatorio() { /* vai ao primário */ }
 ```
 
 ```java
-// DEPOIS - leitura somente-leitura vai à réplica; escrita e decisão de negócio ficam no primário
+// DEPOIS - só leitura que declara tolerar atraso vai à réplica; escrita, decisão e read-your-writes ficam no primário
 public class RoteadorLeituraEscrita extends AbstractRoutingDataSource {
 
     @Override
     protected Object determineCurrentLookupKey() {
-        return TransactionSynchronizationManager.isCurrentTransactionReadOnly() ? "replica" : "primario";
+        // padrão = primário; só vai à réplica quem declarou tolerar atraso (DAD-RPL-01): readOnly sozinho não decide
+        return ContextoLeitura.toleraAtraso() && TransactionSynchronizationManager.isCurrentTransactionReadOnly()
+                ? "replica" : "primario";
     }
 }
 

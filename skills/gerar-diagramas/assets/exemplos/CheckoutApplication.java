@@ -29,6 +29,23 @@ import java.util.Set;
  * Caso executável integrado (estudo de checkout): admissão limitada com 503 + Retry-After, deadline, idempotência
  * transacional com outbox, métricas de proteção e probes. Uma única aplicação; o desenho completo e as alternativas
  * estão em design-system-architecture → estudos de caso.
+ *
+ * <p><b>ESTUDO ILUSTRATIVO — não copie como padrão de produção.</b> O padrão está em {@code assets/esqueleto}. Onde este
+ * arquivo diverge das regras de time (registro {@code checklist-*.md}):
+ * <ul>
+ *   <li>o controller concentra orquestração e declara {@code @ExceptionHandler} locais, sem
+ *       {@code @RestControllerAdvice} central (EST-CAM-01, ERR-HTTP-02);</li>
+ *   <li>{@code pagamento.autorizar()} roda <b>antes</b> de gravar a idempotência: um reenvio com a mesma
+ *       {@code Idempotency-Key} reautoriza o pagamento (RES-IDP-01; o correto é registrar PENDENTE, chamar o provedor
+ *       e só então gravar o resultado);</li>
+ *   <li>o timeout do provedor não deriva do {@code DEADLINE} restante; o deadline só limita a admissão
+ *       (RES-ESP-01, RES-TMO-01);</li>
+ *   <li>{@code @RequestBody} sem {@code @Valid} nem Bean Validation (ERR-VAL-01);</li>
+ *   <li>{@code @Value} com default em {@code checkout.capacidade} e {@code checkout.pagamento.latencia}: aceitável só
+ *       neste laboratório (CFG-DEF-01, CFG-PRP-01);</li>
+ *   <li>{@code /disponibilidade} devolve {@code Map} com status literal (EST-DTO-01, QCJ-ENM-01) e não há handler 500
+ *       genérico; {@code IllegalArgumentException} vira 422 para qualquer origem (ERR-EXC-01, ERR-HTTP-01).</li>
+ * </ul>
  */
 @SpringBootApplication(proxyBeanMethods = false)
 public class CheckoutApplication {

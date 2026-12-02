@@ -43,8 +43,10 @@ associação sempre é necessária para o caso de uso da consulta.
 // infrastructure/persistence/PedidoRepository.java
 public interface PedidoRepository extends JpaRepository<Pedido, Long> {
 
-    @Query("SELECT p FROM Pedido p JOIN FETCH p.itens")
-    List<Pedido> buscarTodosComItens();
+    // JOIN FETCH de coleção + Pageable pagina em memória (DAD-PAG-01): para listagem, pagine os ids/raízes e
+    // carregue os itens em uma 2ª consulta, ou use projeção. Esta consulta serve para conjunto pequeno e limitado.
+    @Query("SELECT DISTINCT p FROM Pedido p JOIN FETCH p.itens WHERE p.id IN :ids")
+    List<Pedido> buscarComItensPorIds(@Param("ids") List<Long> ids);
 }
 ```
 
@@ -56,8 +58,10 @@ métodos `@EntityGraph` sobre o mesmo `findById`, por exemplo).
 // infrastructure/persistence/PedidoRepository.java
 public interface PedidoRepository extends JpaRepository<Pedido, Long> {
 
+    // com associação de coleção, pagine pelas raízes (Page<Pedido> findAll(Pageable)) e carregue os itens por ids,
+    // senão o Hibernate pagina em memória (DAD-PAG-01). Nunca findAll() sem Pageable (RES-PAG-01).
     @EntityGraph(attributePaths = "itens")
-    List<Pedido> findAll();
+    List<Pedido> findByIdIn(List<Long> ids);
 }
 ```
 

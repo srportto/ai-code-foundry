@@ -24,7 +24,7 @@ relay chama uma `port/out` cujo adapter em `infrastructure/messaging/` publica n
 `@Transactional` perde ou duplica o evento numa falha entre commit e publish.
 
 - **Atributo de mensagem com o tipo do evento** (`tipoEvento`): é o que a `filter_policy` do consumidor usa.
-- **Limite de 256 KB** por mensagem (corpo + atributos). Evento maior: grave o payload no S3 e publique a
+- **Limite de 256 KB** por mensagem (claim-check abaixo é recomendação do foundry, fora do registro) (corpo + atributos). Evento maior: grave o payload no S3 e publique a
   referência (claim-check); evento de domínio costuma caber se carregar ids, não o agregado inteiro.
 
 ```java
@@ -226,7 +226,13 @@ homologação quando o emulador não cobrir.
 E=http://localhost:4566
 TOPICO=$(aws --endpoint-url=$E sns create-topic --name pedido-eventos --query TopicArn --output text)
 aws --endpoint-url=$E sqs create-queue --queue-name faturamento-pedidos-assinatura-dlq
-aws --endpoint-url=$E sqs create-queue --queue-name faturamento-pedidos   # com RedrivePolicy, ver sqs-dlq-redrive.md
+# DLQ da fila e fila com RedrivePolicy (MSG-SQS-01: toda fila nasce com DLQ, inclusive local)
+aws --endpoint-url=$E sqs create-queue --queue-name faturamento-pedidos-dlq
+ARN_DLQ_FILA=$(aws --endpoint-url=$E sqs get-queue-attributes \
+  --queue-url $E/000000000000/faturamento-pedidos-dlq \
+  --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)
+aws --endpoint-url=$E sqs create-queue --queue-name faturamento-pedidos \
+  --attributes "{\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"$ARN_DLQ_FILA\\\",\\\"maxReceiveCount\\\":\\\"3\\\"}\"}"
 ARN_FILA=$(aws --endpoint-url=$E sqs get-queue-attributes \
   --queue-url $E/000000000000/faturamento-pedidos \
   --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)

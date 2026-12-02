@@ -8,10 +8,10 @@ construtor direto quando a criação não tem variação nem regra.
 **Problema:** objeto com muitos parâmetros opcionais; construtores telescópicos confundem a ordem.
 
 ```java
-// ANTES: qual argumento é qual?
+// ❌ ANTES: qual argumento é qual? (QCJ-MET-01: flags e 6 argumentos posicionais)
 var pedido = new Pedido("c-1", null, true, false, 3, null);
 
-// DEPOIS: record imutável + builder só onde há muitos opcionais
+// ✅ DEPOIS: record imutável + builder só onde há muitos opcionais (os campos não-final do Builder são exceção legítima de QCJ-IMU-01)
 public record Pedido(String cliente, String cupom, boolean expresso, int parcelas) {
     public static Builder para(String cliente) { return new Builder(cliente); }
 

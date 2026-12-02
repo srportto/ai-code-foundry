@@ -61,7 +61,8 @@ síncrono no listener (ack após retorno) ou `AckMode.MANUAL` quando houver hand
 | `maxReceiveCount` (RedrivePolicy) | Tentativas antes da DLQ | Cada recebimento conta, inclusive expirados |
 
 Reentrega com atraso: em vez de esperar o timeout inteiro, `ChangeMessageVisibility` com um atraso crescente
-(ex.: por `ApproximateReceiveCount`) devolve a mensagem para nova tentativa sem martelar a dependência.
+(ex.: por `ApproximateReceiveCount`) devolve a mensagem para nova tentativa sem martelar a dependência. Some **jitter**
+(`RES-RTY-01`): sem ele, mensagens que falharam juntas voltam juntas; o atraso fixo ou zero dos exemplos é só didático.
 
 Implementação: [ConsumidorSqsLimitado](../assets/exemplos/ConsumidorSqsLimitado.java).
 Provas:

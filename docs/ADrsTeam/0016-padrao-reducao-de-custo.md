@@ -1,6 +1,6 @@
-# ADR-0016: Padrão de engenharia — Redução de custo (CUS)
+# ADR-TIME-0016: Padrão de engenharia — Redução de custo (CUS)
 
-- **Status:** Proposta
+- **Status:** Aceita
 - **Tipo:** padrão
 - **Data:** 2026-12-02
 - **Responsáveis:** time de desenvolvimento (preencher nomes)
@@ -16,7 +16,7 @@ Custo cresce em silêncio: retenção sem fim, escala sem teto, tráfego via NAT
 
 ## Decisão
 
-O time adota as 7 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-0016) · arquivo:linha`.
+O time adota as 7 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0016) · arquivo:linha`.
 
 ### Regras verificáveis
 
@@ -53,15 +53,15 @@ resource "aws_cloudwatch_log_group" "app" { retention_in_days = 30 }
 ## Consequências
 
 - **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
-- **Custos aceitos:** disciplina para seguir as regras 0 obrigatórias (DEVE/NÃO DEVE) e registrar exceções com motivo.
+- **Custos aceitos:** disciplina para seguir as 0 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
 
 ## Ajustes do projeto
 
-Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**.
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
 
 | ID | Ajuste | Motivo |
 |---|---|---|
-| — | nenhum | defaults adotados sem ajustes em 2026-12-02 |
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0016)` |
 
 ## Evidência e verificação
 

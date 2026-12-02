@@ -84,28 +84,30 @@ fechado; MDC com `traceId`; regras de alerta com `for` e runbook; probes separad
 - Gauge no lugar de Counter (`OBS-MET-01`) quebra `rate()`; `traceId`/id de pedido como label derruba o Prometheus.
 - Liveness com dependência externa transforma queda do banco em reinício de todos os pods.
 
-### MUST DO
-- Use logs estruturados (JSON) (`OBS-LOG-04`) — texto livre é parseável, mas estruturado é **filtrável**.
-- Inclua `traceId` em logs e traces; em métricas, só via exemplars (nunca como label).
-- Defina SLI/SLO por operação e alerte por consumo do orçamento de erro (burn rate), com runbook (`OBS-ALR-01`).
-- Meça saturação (fila/idade, tarefas ativas, espera de pool, lag) e rejeições.
-- Configure alertas em caminhos críticos (latência, taxa de erro, saturação).
-- Monitore **métricas de negócio**, não só técnicas (`pedidos_criados_total` > `jvm_memory_used`).
-- Use o tipo de métrica correto (counter/gauge/histogram/timer).
-- Implemente endpoints de health check (liveness **e** readiness separados).
-- Propague `traceparent` entre microsserviços (W3C Trace Context) (`OBS-TRC-01`).
+### Regras e níveis
 
-### MUST NOT DO
-- Logar dados sensíveis (senhas, tokens, PII) — ver [logs-estruturados](references/logs-estruturados.md), "Regras de ouro".
-- Alertar em todo erro (alert fatigue) — defina threshold + `for` duration para evitar flapping.
-- Usar Gauge onde Counter é o correto (quebra `rate()` no PromQL).
-- Pular correlation ID em sistemas distribuídos.
-- Escolher taxa de sampling sem considerar volume, custo e necessidade de diagnóstico (prefira tail
-  sampling para manter erros e lentidão).
-- Usar id, path dinâmico, `traceId` ou mensagem de erro como label de métrica.
-- Acoplar liveness a dependências externas, readiness a métricas de carga ou a dependência compartilhada
-  por todas as réplicas (esvazia o Service; degrade na aplicação) (`JVM-PRB-02`).
-- Misturar dashboards RED e USE sem critério — defina por serviço qual faz sentido.
+Níveis do registro (`revisao-de-codigo-java/references/checklist-logs-arquitetura.md` e `checklist-observabilidade.md`): **NÃO DEVE** =
+Crítico; **DEVERIA/NÃO DEVERIA** = Importante; **RECOMENDADO** = Menor. Itens sem ID são recomendações do foundry.
+
+**Obrigatório (NÃO DEVE — Crítico)**
+- Não logar dado sensível (senhas, tokens, PII) em nenhum nível (`OBS-LOG-01`) — ver [logs-estruturados](references/logs-estruturados.md), "Regras de ouro".
+
+**Esperado (DEVERIA / NÃO DEVERIA — Importante)**
+- Log estruturado (JSON) com `traceId` e ids de negócio no MDC (`OBS-LOG-04`); contexto suficiente na falha (`OBS-LOG-02`).
+- Contagem cumulativa é Counter, não Gauge (`OBS-MET-01`); id, path dinâmico, `traceId` ou mensagem de erro não viram label (`OBS-CRD-01`).
+- Propagar `traceparent` (W3C Trace Context) entre serviços (`OBS-TRC-01`).
+- Alerta por consumo do orçamento de erro (burn rate), com `for` e `runbook_url` (`OBS-ALR-01`).
+- Amostragem de trace definida por ambiente; 100% só fora de produção ou em baixo volume declarado; prefira tail sampling para
+  manter erros e lentidão (`OBS-SMP-01`).
+- Liveness sem dependência externa; readiness sem dependência compartilhada por todas as réplicas nem métrica de carga (`JVM-PRB-01`, `JVM-PRB-02`).
+- Probes, `HEALTHCHECK` e scrape na mesma porta em que o Actuator expõe; porta de management separada só se tudo apontar para ela (`JVM-MGT-01`).
+
+**Recomendações do foundry (fora do registro)**
+- Defina SLI/SLO por operação; meça saturação (fila/idade, ativos, espera de pool, lag) e rejeições; alerte em caminhos críticos.
+- Monitore **métricas de negócio**, não só técnicas (`pedidos_criados_total` > `jvm_memory_used`).
+- Use o tipo de métrica correto (counter/gauge/histogram/timer); endpoints de health com liveness **e** readiness separados.
+- Não alerte em todo erro (alert fatigue): threshold + `for` para evitar flapping; não misture dashboards RED e USE sem critério.
+- Correlation ID em sistemas distribuídos; `traceId` em métricas só via exemplars, nunca como label.
 
 ## Guia de references
 

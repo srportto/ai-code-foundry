@@ -22,10 +22,10 @@ correspondente é sinal de que falta um GSI ou de que o padrão não cabe no Dyn
   (`CLIENTE#42`, `PEDIDO#2026-11-30#981`) deixam tipos diferentes conviverem e criam coleções de itens.
 - **GSI esparso:** só itens com o atributo da chave do índice entram nele. Grave `gsi1pk` enquanto o pedido está
   `PENDENTE` e remova o atributo ao concluir: o índice contém só o que o operador precisa listar.
-- **Tabela por agregado × single-table:** o repositório usa **tabela por agregado** por padrão (uma tabela por
+- **Tabela por agregado × single-table** (recomendação do foundry, fora do registro): o foundry usa **tabela por agregado** por padrão (uma tabela por
   bounded context/agregado, IAM e PITR por tabela, menos acoplamento entre serviços). Single-table só quando
   um mesmo padrão de acesso precisa ler tipos diferentes numa única `Query` e os tipos pertencem ao mesmo
-  serviço. Nunca compartilhe tabela entre serviços.
+  serviço. Evite compartilhar tabela entre serviços.
 
 ## Entidade do adapter (Enhanced Client)
 
@@ -91,7 +91,7 @@ Varredura legítima (relatório, migração, reprocessamento total) vai por **ex
 - `limit(n)` com `n` do contrato da API (teto declarado; ver [paginacao](../../api-rest-design/references/paginacao.md)).
 - `LastEvaluatedKey` vira **cursor opaco** (Base64 do JSON da chave); o cliente não monta chave.
 - Ausência de `LastEvaluatedKey` = fim. Página vazia **com** `LastEvaluatedKey` não é fim (filtro descartou itens).
-- Nunca `.items()` numa resposta de API: o iterável busca todas as páginas.
+- NÃO use `.items()` numa resposta de API (`DAD-DDB-02`): o iterável busca todas as páginas.
 
 ```java
 // Cursor opaco: o cliente devolve o que recebeu, sem conhecer a estrutura da chave

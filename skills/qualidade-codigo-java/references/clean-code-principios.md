@@ -10,8 +10,8 @@ Leia este arquivo ao escrever ou limpar codigo Java e suspeitar de duplicacao de
 > Exemplo de Refatoracao), mesmas terminologias (`Magic Number`, `Primitive Obsession`, `Guard
 > Clause`, `Tell Don't Ask`).
 
-> **Principio-mestre (Clean Code for AI):** alem de bom para humanos, todo codigo deste
-> repositório deve estar **otimizado para a janela de contexto do LLM** - nomes grepaveis,
+> **Principio-mestre (Clean Code for AI):** alem de bom para humanos, todo codigo gerado ou revisado pelo foundry
+> deve estar **otimizado para a janela de contexto do LLM** - nomes grepaveis,
 > metodos curtos, arquivos pequenos, tipos explicitos e comentarios "por que". Cada secao
 > abaixo reforca esse objetivo.
 
@@ -19,15 +19,15 @@ Leia este arquivo ao escrever ou limpar codigo Java e suspeitar de duplicacao de
 
 **[Codigo Nao Aderente]:**
 ```java
-// logica de validacao duplicada em dois metodos
+// ❌ QCJ-DRY-01: logica de validacao duplicada em dois metodos (a 3a ocorrencia confirma o padrao)
 public void criarUsuario(UsuarioRequest req) {
-    if (req.getEmail() == null || !req.getEmail().contains("@")) {
+    if (req.email() == null || !req.email().contains("@")) {
         throw new ValidationException("Email invalido");
     }
 }
 
 public void atualizarUsuario(UsuarioRequest req) {
-    if (req.getEmail() == null || !req.getEmail().contains("@")) {
+    if (req.email() == null || !req.email().contains("@")) {
         throw new ValidationException("Email invalido");
     }
 }
@@ -39,10 +39,10 @@ corrigir quando a regra mudar.
 
 **[Exemplo de Refatoracao]:**
 ```java
-// fonte unica: metodo privado resolve sem criar interface/factory para o futuro
+// ✅ fonte unica: metodo privado resolve sem criar interface/factory para o futuro
 public class UsuarioService {
-    public void criarUsuario(UsuarioRequest req)  { validarEmail(req.getEmail()); /* ... */ }
-    public void atualizarUsuario(UsuarioRequest req) { validarEmail(req.getEmail()); /* ... */ }
+    public void criarUsuario(UsuarioRequest req)  { validarEmail(req.email()); /* ... */ }
+    public void atualizarUsuario(UsuarioRequest req) { validarEmail(req.email()); /* ... */ }
 
     private void validarEmail(String email) {
         if (email == null || !email.contains("@")) {
@@ -61,7 +61,7 @@ public class UsuarioService {
 
 **[Codigo Nao Aderente]:**
 ```java
-// sobre-engenharia para 1 implementacao, sem segunda variacao a vista
+// ❌ QCJ-DRY-01 (abstracao especulativa): 1 implementacao, sem segunda variacao a vista
 public interface UserFactory {
     User createUser();
 }
@@ -76,8 +76,8 @@ nao traz beneficio enquanto houver 1 variante.
 
 **[Exemplo de Refatoracao]:**
 ```java
-// chamada direta; implemente a abstracao quando a segunda variacao aparecer de fato
+// ✅ chamada direta; implemente a abstracao quando a segunda variacao aparecer de fato
 public User createUser() { return new User(); }
 ```
 
-Regras verificáveis relacionadas: `QCJ-DRY-01` (DRY), `QCJ-COM-01` (comentário explica o porquê, sem código comentado) em [checklist-estilo](../../revisao-de-codigo-java/references/checklist-estilo.md).
+Regras verificaveis relacionadas: `QCJ-DRY-01` (DRY, RECOMENDADO, ajustavel), `QCJ-COM-01` (comentario explica o porque, sem codigo comentado, RECOMENDADO) e `QCJ-MET-01`/`QCJ-SRP-01` (metodo enxuto e classe com um unico motivo para mudar) em [checklist-estilo](../../revisao-de-codigo-java/references/checklist-estilo.md).

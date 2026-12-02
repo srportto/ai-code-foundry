@@ -13,6 +13,15 @@ erra (miss em massa), envelhece (staleness) ou some (queda) — sem transferir t
 | Falha | Some com a instância (aquecimento a cada deploy) | Queda afeta todas as réplicas ao mesmo tempo |
 | Uso típico | Dados pequenos e quentes, quase imutáveis (configuração, repositório) | Sessões, dados compartilhados, contadores, quotas |
 
+Caffeine com expiração (`CCH-TTL-01` vale também para cache local):
+
+```java
+Cache<UUID, ProdutoResponse> local = Caffeine.newBuilder()
+    .maximumSize(10_000)                       // limite de memória (RES-FIL-01 por instância)
+    .expireAfterWrite(Duration.ofMinutes(5))   // TTL; some jitter em expireAfter(Expiry) para chaves gravadas juntas
+    .build();
+```
+
 Dois níveis (L1 local com TTL curto + L2 distribuído) reduzem latência e carga no Redis; custam mais uma camada de
 staleness. **Redis × Memcached:** Memcached é cache chave-valor simples, multi-thread, sem persistência nem
 estruturas; Redis/Valkey oferece estruturas (hash, sorted set, stream), scripts Lua, replicação e persistência
@@ -42,11 +51,12 @@ opcional — por isso serve também para quotas e filas de trabalho.
   }
   ```
 
-- **Evicção** quando a memória enche: LRU (menos recentemente usado), LFU (menos frequentemente usado — melhor
+- Exceção a `CCH-TTL-01` (DEVERIA): chave de configuração com invalidação explícita pode ficar sem TTL, com o motivo registrado.
+- **Evicção** (recomendação do foundry, fora do registro) quando a memória enche: LRU (menos recentemente usado), LFU (menos frequentemente usado — melhor
   para popularidade estável), FIFO/aleatório. No Redis, `maxmemory` + `maxmemory-policy` (`allkeys-lfu` para cache
   puro; `volatile-*` quando o mesmo Redis guarda dados sem TTL que não podem ser expulsos — melhor separar
   instâncias). Sem `maxmemory`, o Redis cresce até o OOM do host.
-- **Negative caching:** chave inexistente consultada repetidamente (ou por ataque com ids aleatórios) bate sempre
+- **Negative caching** (recomendação do foundry, fora do registro): chave inexistente consultada repetidamente (ou por ataque com ids aleatórios) bate sempre
   na fonte; guarde um marcador "ausente" com TTL curto.
 
 ## Invalidação

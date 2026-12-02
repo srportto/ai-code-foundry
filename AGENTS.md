@@ -18,7 +18,7 @@ comandos, identificadores, termos técnicos consagrados e exemplos que são nati
 | `rules/*.md` | Rules com `trigger` (`always_on`, `glob`, `model_decision`, `manual`) |
 | `hooks.json` + `hooks/*.py` | Hooks portáveis (Python stdlib); testes em `hooks/teste_hooks.py` |
 | `docs/ADRs/` | ADRs do repo; `0000-template.md` é o template único |
-| `docs/ADrsTeam/` | ADRs de padrão do time (16 assuntos, derivadas do registro de regras); nascem `Proposta`, viram `Aceita` na aprovação |
+| `docs/ADrsTeam/` | ADRs de padrão do time (16 assuntos, `Aceita`, geradas por `scripts/gerar_adrs_time.py` a partir do registro); cópia embutida em `skills/revisao-de-codigo-java/assets/adrs-time/` |
 | `docs/devin-compat.md` | Tabela de compatibilidade com o Devin CLI e fontes |
 | `scripts/validar.py` | Validador (rode antes de qualquer commit) |
 | `openspec/` | Specs e changes do próprio repo (OpenSpec) |

@@ -6,7 +6,8 @@ WORKDIR /app
 COPY pom.xml .
 RUN mvn dependency:go-offline
 COPY src ./src
-# Os testes rodam no CI ANTES do build da imagem (gate); aqui só se empacota o que já passou.
+# -DskipTests SÓ vale aqui porque o gate de CI (mvn clean verify) já executou os testes antes do build da imagem;
+# é a exceção prevista em TST-EVD-01 (empacotamento após gate). Sem gate de CI, remova -DskipTests.
 RUN mvn clean package -DskipTests
 
 # Stage 2: runtime — -jre-alpine já traz wget (busybox), necessário ao HEALTHCHECK.

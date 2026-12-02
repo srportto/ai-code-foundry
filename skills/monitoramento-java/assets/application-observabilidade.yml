@@ -21,7 +21,8 @@ management:
       exposure:
         include: health, info, prometheus, metrics
   server:
-    port: 8081               # porta de management separada do tráfego (opcional)
+    # port: 8081             # opcional: porta de management separada. Se ativar, probes, HEALTHCHECK e scrape do Prometheus
+    #                        # devem apontar para ela (JVM-MGT-01); por padrão o Actuator usa a mesma porta da aplicação (8080)
 
   # 3) Probes e grupos de saúde (ver references/alertas-dashboards-probes.md).
   endpoint:
@@ -49,7 +50,8 @@ management:
   # 5) Tracing distribuído com OpenTelemetry (ver references/tracing-opentelemetry.md).
   tracing:
     sampling:
-      probability: 0.1       # decisão de volume/custo; serviço de baixo volume pode usar 1.0
+      probability: 0.1       # OBS-SMP-01: probabilidade definida por ambiente (1.0 só fora de produção ou baixo volume declarado);
+                             # para manter 100% dos traces com erro/lentidão use tail sampling no OpenTelemetry Collector
   otlp:
     tracing:
       endpoint: http://otel-collector:4318/v1/traces

@@ -9,6 +9,23 @@ Leia este arquivo quando for configurar produtor (chave, `acks`, idempotência),
 - **`acks=all`** (`MSG-KAF-02`) aguarda as réplicas **em sincronia (ISR)**, não "todas as réplicas". A durabilidade real depende de
   `min.insync.replicas` no tópico/broker: com `replication.factor=3` e `min.insync.replicas=2`, a escrita só é
   confirmada com ao menos 2 cópias; com `min.insync.replicas=1`, `acks=all` ainda pode perder dado se o líder cair.
+- **Tópico durável (`MSG-KAF-02`, DEVE, Crítico):** declare replicação e ISR no tópico, não só `acks`:
+
+  ```java
+  // Spring Kafka: tópico com RF 3 e min.insync.replicas 2 (em ambientes com 1 broker, use perfil local/test)
+  @Bean
+  NewTopic pedidosCriados() {
+      return TopicBuilder.name("pedidos-criados")
+          .partitions(6)
+          .replicas(3)
+          .config(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "2")
+          .build();
+  }
+  ```
+
+  ```yaml
+  spring.kafka.producer.acks: all          # com RF 1 / min.insync.replicas 1 (❌ só em teste local) ainda perde dado se o líder cair
+  ```
 - **Produtor idempotente** (`enable.idempotence=true`, default nos clientes atuais com `acks=all`) evita duplicatas
   causadas pelos **retries internos do próprio produtor**; não evita duplicatas de reenvio pela aplicação.
 - **Retries do produtor** são automáticos até `delivery.timeout.ms`; não acrescente retry de aplicação em cima sem

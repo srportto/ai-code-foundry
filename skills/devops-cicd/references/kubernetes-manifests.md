@@ -19,10 +19,10 @@ spec:
       labels:
         app: minha-app
     spec:
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 40     # > preStop (5 s) + timeout-per-shutdown-phase (25 s): JVM-SHD-01
       containers:
         - name: minha-app
-          image: minha-app:latest
+          image: minha-app:1.0.0        # tag fixa ou digest (JVM-TAG-01); nunca latest
           ports:
             - containerPort: 8080
           envFrom:
@@ -53,7 +53,7 @@ spec:
                 seconds: 5
           resources:
             requests:
-              memory: "512Mi"
+              memory: "768Mi"          # requests = limits na memória (QoS Guaranteed); heap = 75% disso
               cpu: "250m"
             limits:
               memory: "768Mi"
@@ -114,14 +114,14 @@ spec:
 ## Exemplo antes/depois: probes e shutdown
 
 ```yaml
-# ANTES — liveness depende de banco (queda do banco reinicia todos os pods), sem preStop, sem folga de shutdown
+# ❌ ANTES (JVM-PRB-01, JVM-SHD-01) — liveness depende de banco (queda do banco reinicia todos os pods), sem preStop, sem folga de shutdown
 livenessProbe:
   httpGet: { path: /actuator/health/readiness, port: 8080 }
-terminationGracePeriodSeconds: 30     # = timeout-per-shutdown-phase de 30s: SIGKILL antes de terminar
+terminationGracePeriodSeconds: 30     # = timeout-per-shutdown-phase de 30 s: o SIGKILL chega antes de terminar
 ```
 
 ```yaml
-# DEPOIS — liveness só do processo; readiness da réplica (sem dependência compartilhada); orçamento 5 s + 25 s < 40 s
+# ✅ DEPOIS — liveness só do processo; readiness da réplica (sem dependência compartilhada); orçamento 5 s + 25 s < 40 s
 livenessProbe:
   httpGet: { path: /actuator/health/liveness, port: 8080 }
 readinessProbe:

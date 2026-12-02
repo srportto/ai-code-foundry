@@ -36,6 +36,7 @@ Flux.interval(Duration.ofMillis(1)).onBackpressureBuffer().subscribe(this::proce
 
 ```java
 // DEPOIS: fila limitada com rejeição explícita e demanda controlada
+// 500 pedidos POR INSTÂNCIA (RES-FIL-01); memória e latência de drenagem crescem com o número de réplicas.
 var fila = new FilaLimitada<Pedido>(500);
 switch (fila.oferecer(pedido)) {
     case ACEITO -> metricas.aceito();
@@ -64,7 +65,7 @@ var controle = new ConsumoControlado<ConsumerRecord<String, Evento>>(
         erro -> erro instanceof EventoInvalidoException,      // falha permanente → quarentena
         (registro, causa) -> dlt.publicar(registro, causa));   // DLT durável antes do commit
 try (var consumo = new ConsumidorKafkaLimitado<>(kafkaConsumer, controle,
-        20, 3, Duration.ofMillis(200), System::nanoTime)) {  // 20 em voo no total; 3 tentativas; 200 ms entre elas
+        20, 3, Duration.ofMillis(200), System::nanoTime)) {  // 20 em voo POR INSTÂNCIA; 3 tentativas; 200 ms fixos entre elas (didático: RES-RTY-01 pede backoff com jitter)
     consumo.assinar("eventos");
     while (ativo) {
         consumo.ciclo(Duration.ofMillis(100));                // a thread do poll() nunca espera o processamento

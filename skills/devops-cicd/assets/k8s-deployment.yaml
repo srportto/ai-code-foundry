@@ -42,6 +42,8 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+          # Porta das probes = porta em que o Actuator expõe (8080, a mesma da aplicação). Se ativar management.server.port,
+          # troque as três probes, o HEALTHCHECK do Dockerfile e o scrape do Prometheus para ela (JVM-MGT-01).
           startupProbe:                   # protege a subida lenta da JVM sem afrouxar a liveness
             httpGet:
               path: /actuator/health/liveness

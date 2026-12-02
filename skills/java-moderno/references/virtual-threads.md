@@ -30,13 +30,14 @@ espera o I/O, sem esgotar um pool fixo de threads do SO.
   Milhares de virtual threads esperando o pool só deslocam a fila para dentro da JVM. Limite a admissão
   (`Semaphore`/bulkhead por recurso), dê timeout à aquisição de conexão e rejeite o excedente — ver
   `resiliencia-controle-fluxo-java` ([isolamento e degradação](../../resiliencia-controle-fluxo-java/references/isolamento-degradacao-java.md)).
-- **Não faça pool de virtual threads:** crie uma por tarefa (`Executors.newVirtualThreadPerTaskExecutor()`);
+- **Não faça pool de virtual threads** (recomendação do foundry, fora do registro): crie uma por tarefa (`Executors.newVirtualThreadPerTaskExecutor()`);
   para limitar concorrência use semáforo, não um pool de tamanho fixo.
 - **`ThreadLocal` com muitas threads** (`CON-TLS-01`)**:** caches por thread (ex.: buffers grandes) multiplicam memória quando
   há centenas de milhares de virtual threads; prefira objetos com escopo explícito.
 
 ```java
 // Limite real de concorrência com virtual threads: o semáforo, não o executor.
+// 10 permissões POR INSTÂNCIA: o total é 10 x réplicas e deve caber no orçamento de conexões do banco (RES-BLK-01).
 var conexoesDisponiveis = new Semaphore(10);
 try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
     for (var pedido : pedidos) {
@@ -55,26 +56,28 @@ try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
 }
 ```
 
-## `ScopedValue`: contexto imutável por escopo
+## `ScopedValue`: contexto imutável por escopo (`CON-TLS-01`)
+
+Regra verificável: `CON-TLS-01` (DEVERIA, ajustável): contexto por tarefa em `ScopedValue`, não em `ThreadLocal` mutável sem `remove()` em `finally`.
 
 `ScopedValue` (JEP 506) é a alternativa a `ThreadLocal` para passar contexto (usuário, `traceId`) a quem é chamado
 dentro de um escopo: o valor é imutável, visível só durante `run`/`call` e liberado ao sair, sem risco de vazar
 entre tarefas nem de multiplicar memória por thread. A API foi finalizada no JDK 25; se a versão do projeto for
 outra, consulte a JEP da versão (em releases anteriores era preview). Structured concurrency (`StructuredTaskScope`)
-segue preview no Java 25 e não faz parte do repositório.
+segue preview no Java 25 e não faz parte do foundry.
 
 ```java
-// Antes: ThreadLocal mutável; esquecer o remove() vaza contexto para a próxima tarefa
+// ❌ CON-TLS-01: ThreadLocal mutável; esquecer o remove() vaza contexto para a próxima tarefa
 private static final ThreadLocal<String> TRACE_ID = new ThreadLocal<>();
 TRACE_ID.set(traceId);
 try { atender(); } finally { TRACE_ID.remove(); }
 
-// Depois: ScopedValue - o vínculo acaba sozinho ao sair do escopo
+// ✅ ScopedValue - o vínculo acaba sozinho ao sair do escopo
 private static final ScopedValue<String> TRACE_ID = ScopedValue.newInstance();
 ScopedValue.where(TRACE_ID, traceId).run(() -> atender()); // TRACE_ID.get() dentro de atender()
 ```
 
-Em app Spring, o MDC do SLF4J continua sendo o mecanismo de log do repositório
+Em app Spring, o MDC do SLF4J continua sendo o mecanismo de log do projeto
 ([logs-mdc-correlacao](../../monitoramento-java/references/logs-mdc-correlacao.md)); `ScopedValue` serve ao código de
 aplicação que precisa propagar contexto sem `ThreadLocal`.
 

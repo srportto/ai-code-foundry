@@ -89,13 +89,13 @@ padrão; a variante `design` continua dona das ADRs de decisão arquitetural, us
 - **THEN** o agent usa a variante `design` com o template único
 
 ### Requirement: ADRs de padrão do time
-O repositório SHALL manter em `docs/ADrsTeam/` uma ADR de padrão por assunto (16, mesma numeração e prefixos do registro), um índice e um `checklist-pr.md` com as regras `DEVE`/`NÃO DEVE`. As ADRs MUST adotar nível, severidade e `Ajustável` do registro sem divergência, nascer com `Status: Proposta` e só valer como regra quando `Aceita`. Ajuste em regra `Ajustável: não` MUST ser rejeitado pelo validador.
+O repositório SHALL manter em `docs/ADrsTeam/` uma ADR de padrão por assunto (16, mesma numeração e prefixos do registro), um índice e um `checklist-pr.md` com as regras `DEVE`/`NÃO DEVE`. As ADRs MUST adotar nível, severidade e `Ajustável` do registro sem divergência e só valer como regra quando `Aceita`; uma cópia MUST ficar embutida em `skills/revisao-de-codigo-java/assets/adrs-time/`. Ajuste em regra `Ajustável: não` MUST ser rejeitado pelo validador.
 
 #### Scenario: Deriva do registro
 - **WHEN** uma ADR de time declara `MSG-ACK-01` como `DEVERIA`
 - **THEN** `python scripts/validar.py` falha apontando a divergência com o registro
 
-#### Scenario: ADR ainda proposta
-- **WHEN** a ADR-0005 de `docs/ADrsTeam` está `Proposta`
-- **THEN** o hook de sessão e o `java-revisor` não a tratam como regra
+#### Scenario: Cópia embutida divergente
+- **WHEN** `skills/revisao-de-codigo-java/assets/adrs-time` difere de `docs/ADrsTeam`
+- **THEN** `python scripts/validar.py` falha
 

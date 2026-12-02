@@ -4,11 +4,13 @@ Leia este arquivo ao ver raw types, assinaturas que exigem implementacao concret
 
 ## Genericos e type safety (tipos explicitos para IA)
 
-Regra verificável: `QCJ-RAW-01` (sem *raw types*).
+Regra verificavel: `QCJ-RAW-01` (sem *raw types*, DEVERIA, ajustavel). `@SuppressWarnings("unchecked")` so com
+justificativa em comentario (ex.: integracao com API legada ou reflexao que exige o tipo bruto); compile com
+`-Xlint:rawtypes,unchecked` sem avisos novos.
 
 **[Codigo Nao Aderente]:**
 ```java
-// raw type; agente precisa inferir
+// ❌ QCJ-RAW-01: raw type; agente precisa inferir
 public Map indexById(Collection items) { ... }   // sem type safety
 ```
 
@@ -18,7 +20,7 @@ codigos tipados.
 
 **[Exemplo de Refatoracao]:**
 ```java
-// generic explicito
+// ✅ generic explicito
 public <T extends Identifiable> Map<Long, T> indexById(Collection<T> items) { ... }
 ```
 
@@ -33,8 +35,8 @@ interna e permite trocar a implementacao sem quebrar callers.
 
 **[Codigo Nao Aderente]:**
 ```java
-// amarra o caller a ArrayList; List.of(...) (imutavel) ou LinkedList exigiriam copia so pra chamar
-public void processarClientes(ArrayList<String> customerNames) { ... }
+// ❌ QCJ-TIP-01: amarra o caller a ArrayList; List.of(...) (imutavel) ou LinkedList exigiriam copia so pra chamar
+public void processarClientes(ArrayList<String> nomesClientes) { ... }
 ```
 
 **[Violacao e Explicacao]:** o parametro exige especificamente `ArrayList`; o metodo nao deveria
@@ -43,8 +45,6 @@ se importar com a implementacao, so com o contrato (`List`). Um caller com `List
 
 **[Exemplo de Refatoracao]:**
 ```java
-// aceita qualquer List; caller escolhe a implementacao que fizer sentido
-public void processarClientes(List<String> customerNames) { ... }
+// ✅ aceita qualquer List; caller escolhe a implementacao que fizer sentido
+public void processarClientes(List<String> nomesClientes) { ... }
 ```
-
-

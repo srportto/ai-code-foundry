@@ -27,7 +27,7 @@ public final class Pedido {
 public record Pedido(String id, BigDecimal valor) {}
 ```
 
-Records executáveis neste repositório: `Pagamento.Pix`, `Pagamento.Cartao`, `ResultadoCobranca.Aprovada` (módulo
+Records executáveis (exemplos ilustrativos): `Pagamento.Pix`, `Pagamento.Cartao`, `ResultadoCobranca.Aprovada` (módulo
 [linguagem](../assets/exemplos/Pagamento.java)).
 
 **Quando usar:** DTO de request/response, value object, chave composta imutável.
@@ -58,3 +58,20 @@ exercita as validações dos records de [Pagamento](../assets/exemplos/Pagamento
 
 Atenção: o record é imutável só de forma rasa. Componente mutável (`List`, `Date`) exige cópia defensiva no
 construtor compacto (`itens = List.copyOf(itens);`) — regra `QCJ-IMU-02`.
+
+## Cópia defensiva em record (`QCJ-IMU-02`)
+
+Regra verificável: `QCJ-IMU-02` (DEVERIA, ajustável): record com componente mutável (`List`, `Map`, `Set`, array, `Date`) faz
+cópia defensiva no construtor compacto.
+
+```java
+// ❌ QCJ-IMU-02: o record guarda a lista do chamador; alterar a lista altera o "imutável"
+public record Carrinho(String id, List<Item> itens) {}
+
+// ✅ cópia defensiva no construtor compacto (List.copyOf / Map.copyOf / Set.copyOf / array.clone() / Date -> Instant)
+public record Carrinho(String id, List<Item> itens) {
+    public Carrinho {
+        itens = List.copyOf(itens);
+    }
+}
+```

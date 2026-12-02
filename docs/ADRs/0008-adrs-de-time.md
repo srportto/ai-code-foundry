@@ -13,7 +13,7 @@ O foundry tem um registro de regras verificáveis (`skills/revisao-de-codigo-jav
 
 - `docs/ADrsTeam/` guarda as ADRs de padrão do time: uma por assunto (16, mesma numeração e prefixos do registro), mais `README.md` (índice) e `checklist-pr.md` (só regras `DEVE`/`NÃO DEVE`).
 - As ADRs adotam os níveis, severidades e `Ajustável` do registro **sem ajustes**; trazem só ID, resumo e metadados (a definição completa fica no checklist de origem).
-- Nascem com `Status: Proposta`. O time as aprova mudando para `Aceita`; só então o `java-revisor` e o hook de sessão as tratam como regra.
+- Foram promovidas a `Status: Aceita` em 2026-12-02 por decisão do mantenedor (ver ADR-0010); o `java-revisor` e o hook de sessão só tratam como regra ADR `Aceita`.
 - Exceções do time entram em "Ajustes do projeto" de cada ADR, só para regras `Ajustável: sim`, com motivo e dono.
 - O validador (`scripts/validar.py`) detecta deriva entre as ADRs de time e o registro (ID inexistente, nível/severidade/ajustável divergentes, prefixo errado, ajuste em regra não ajustável).
 - `docs/ADRs/` continua sendo só das decisões do próprio repositório.
@@ -30,7 +30,7 @@ O foundry tem um registro de regras verificáveis (`skills/revisao-de-codigo-jav
 
 - **Ganhos:** combinados rastreáveis por ID, citáveis no review e no PR.
 - **Perdas aceitas:** mudança no registro exige regenerar/atualizar as ADRs afetadas (o validador avisa).
-- **Riscos:** ADR esquecida em `Proposta` não vale como regra.
+- **Riscos:** ADR de time desatualizada em relação ao registro (o validador falha se a cópia embutida ou o índice divergirem).
 
 ## Evidência e verificação
 

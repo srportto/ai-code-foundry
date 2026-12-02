@@ -4,7 +4,7 @@ Leia este arquivo quando implementar login, proteção contra brute force, sess�
 
 ## A07 — Falhas de autenticação
 
-- **Brute force:** rate limit em `/login` por **conta** (ex.: 10 tentativas / 15 min) **e** por origem — só por
+- **Brute force** (`SEG-RLM-01`, DEVERIA / Importante / ajustável — endpoints de login, token e recuperação de senha precisam de limite de tentativas; teste que excede o limite recebe 429 com `Retry-After`): rate limit em `/login` por **conta** (ex.: 10 tentativas / 15 min) **e** por origem — só por
   IP falha contra ataques distribuídos e pune usuários atrás de NAT; só por conta permite travar a conta de
   terceiros (aplique atraso progressivo/captcha em vez de bloqueio permanente).
 - **Sessão:** JWT de curta duração (15 min access token + refresh token) ou session cookie

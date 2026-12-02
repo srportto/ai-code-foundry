@@ -1,6 +1,6 @@
-# ADR-0009: Padrão de engenharia — Runtime JVM em container (JVM)
+# ADR-TIME-0009: Padrão de engenharia — Runtime JVM em container (JVM)
 
-- **Status:** Proposta
+- **Status:** Aceita
 - **Tipo:** padrão
 - **Data:** 2026-12-02
 - **Responsáveis:** time de desenvolvimento (preencher nomes)
@@ -16,7 +16,7 @@ A JVM em container precisa respeitar limites de CPU/memória e receber sinais. O
 
 ## Decisão
 
-O time adota as 15 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-0009) · arquivo:linha`.
+O time adota as 16 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0009) · arquivo:linha`.
 
 ### Regras verificáveis
 
@@ -35,8 +35,9 @@ O time adota as 15 regras abaixo. Em code review (pessoa ou IA), o achado cita o
 | `JVM-CPU-01` | CPU efetiva da JVM coerente com o container: `limits.cpu` ≥ 1 vCPU, ou sem limite de CPU com `-XX:ActiveProcessorCount` explícito | DEVERIA | Importante | sim |
 | `JVM-OOM-01` | JVM encerra em `OutOfMemoryError` (`-XX:+ExitOnOutOfMemoryError` ou `CrashOnOutOfMemoryError`) | DEVERIA | Importante | não |
 | `JVM-OOM-02` | Heap dump, quando habilitado, gravado em volume com espaço ≥ heap e permissão do usuário não-root | DEVERIA | Importante | sim |
-| `JVM-SIG-01` | `ENTRYPOINT` em exec form ou script com `exec java`, para o SIGTERM chegar à JVM | NÃO DEVE | Crítico | não |
+| `JVM-SIG-01` | `ENTRYPOINT` em shell form ou script sem `exec java` (o shell vira PID 1 e o SIGTERM não chega à JVM) | NÃO DEVE | Crítico | não |
 | `JVM-STA-01` | `startupProbe` (ou `startPeriod` no ECS) com orçamento maior ou igual à subida medida com o limite de CPU de produção | DEVERIA | Importante | não |
+| `JVM-MGT-01` | Porta de management coerente: probes, `HEALTHCHECK` e scrape apontam para a porta em que o Actuator realmente expõe | DEVERIA | Importante | não |
 
 Definição completa (como detectar, o que não é violação, prova): checklists acima.
 
@@ -61,15 +62,15 @@ ENTRYPOINT ["java", "-jar", "/app/app.jar"] # exec form
 ## Consequências
 
 - **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
-- **Custos aceitos:** disciplina para seguir as regras 2 obrigatórias (DEVE/NÃO DEVE) e registrar exceções com motivo.
+- **Custos aceitos:** disciplina para seguir as 2 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
 
 ## Ajustes do projeto
 
-Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**.
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
 
 | ID | Ajuste | Motivo |
 |---|---|---|
-| — | nenhum | defaults adotados sem ajustes em 2026-12-02 |
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0009)` |
 
 ## Evidência e verificação
 

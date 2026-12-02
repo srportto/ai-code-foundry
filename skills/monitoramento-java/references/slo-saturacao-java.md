@@ -35,7 +35,8 @@ permitida (0,001). Burn rate 1 consome o orçamento exatamente em 30 dias; 14,4 
 | Página | 6 h | 30 min | 6 | 5% |
 | Ticket | 3 dias | 6 h | 1 | 10% |
 
-A janela curta faz o alerta **parar** logo após a recuperação; a longa evita disparo por ruído.
+A janela curta faz o alerta **parar** logo após a recuperação; a longa evita disparo por ruído. As três linhas têm alerta no asset
+[alertas-prometheus.yml](../assets/alertas-prometheus.yml) (`for` + `runbook_url`, `OBS-ALR-01`).
 
 ```yaml
 groups:
@@ -51,6 +52,7 @@ groups:
                / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[1h])))
       - alert: CheckoutConsumoRapidoDoOrcamento
         expr: checkout:erro_ratio:rate1h > (14.4 * 0.001) and checkout:erro_ratio:rate5m > (14.4 * 0.001)
+        for: 2m                      # OBS-ALR-01: sem `for` o alerta dispara por pico curto
         labels:
           severity: page
         annotations:

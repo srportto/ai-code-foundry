@@ -17,13 +17,13 @@ Dependências Maven: `io.micrometer:micrometer-tracing-bridge-otel` +
 management:
   tracing:
     sampling:
-      probability: 0.1   # decisão de volume/custo/diagnóstico — ver abaixo
+      probability: 0.1   # OBS-SMP-01: definida por ambiente (1.0 só fora de produção); decisão de volume/custo/diagnóstico — ver abaixo
   otlp:
     tracing:
       endpoint: http://otel-collector:4318/v1/traces
 ```
 
-**Sampling é decisão, não número universal.** Considere volume de requisições, custo de armazenamento e o que
+**Sampling é decisão, não número universal (`OBS-SMP-01`: defina por ambiente, 100% só fora de produção).** Considere volume de requisições, custo de armazenamento e o que
 precisa ser diagnosticado: serviço de baixo volume pode manter 100%; alto volume costuma usar 1–10% de
 *head sampling* na aplicação. **Tail sampling** no OpenTelemetry Collector (guardar 100% dos traces com erro ou
 lentos e uma amostra dos demais) preserva justamente os casos que importam. O `traceId` continua em todos os

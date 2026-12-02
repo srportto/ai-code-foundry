@@ -23,7 +23,7 @@ Todo achado que corresponde a uma regra SHALL citar o ID; havendo ADR do projeto
 - **THEN** o relatório traz `MSG-SQS-01` sem número de ADR e informa que o projeto não tem ADRs
 
 ### Requirement: Descoberta e validade das ADRs
-O revisor SHALL procurar ADRs em `docs/ADRs/`, `docs/adr/` ou `adr/` (nesta ordem, mais `docs/ADrsTeam/` quando existir), ler o índice e considerar como regra somente ADRs `Aceita`. ADR `Substituída` MUST ser ignorada em favor da substituta; `Proposta` serve só de contexto.
+O revisor SHALL usar como fontes, em ordem de precedência, as ADRs do projeto (`docs/ADRs/`, `docs/ADrsTeam/`, `docs/adr/`, `adr/`), as ADRs de time embutidas na skill (`assets/adrs-time/`, citadas como `ADR-TIME-NNNN`) e o registro; SHALL ler o índice e considerar como regra somente ADRs `Aceita`. ADR `Substituída` MUST ser ignorada em favor da substituta; `Proposta` serve só de contexto.
 
 #### Scenario: ADR substituída
 - **WHEN** o código segue a ADR-0005, `Substituída por ADR-0009`
@@ -56,3 +56,14 @@ IDs e ADRs MUST NOT alterar os critérios do modo `auditoria`: APROVADO, REPROVA
 #### Scenario: Build com testes pulados
 - **WHEN** a única evidência é `mvn verify -DskipTests`
 - **THEN** o veredicto é PENDENTE e cita `TST-EVD-01`
+
+### Requirement: Gate de PR de time
+O relatório SHALL trazer o "Gate de PR (ADR de time)" com as linhas DEVE/NÃO DEVE de `checklist-pr.md` cujo prefixo o diff tocou e que se aplicam à stack. No modo `auditoria`, linha violada MUST reprovar o veredicto; no `tempestivo` é informativa. Regra de tecnologia ausente MUST NOT entrar.
+
+#### Scenario: Projeto sem ADRs
+- **WHEN** o diff cria fila SQS sem `RedrivePolicy` num projeto sem pasta de ADRs
+- **THEN** o achado cita `MSG-SQS-01 (ADR-TIME-0005)` e o gate marca a linha como ❌
+
+#### Scenario: Tecnologia ausente
+- **WHEN** o projeto não usa DynamoDB
+- **THEN** nenhuma regra `DAD-DDB-*` aparece no gate nem nos achados

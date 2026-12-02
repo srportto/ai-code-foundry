@@ -159,7 +159,7 @@ resource "aws_security_group" "this" {
   vpc_id = var.vpc_id
 
   dynamic "ingress" {
-    for_each = var.regras_ingress
+    for_each = var.regras_ingress # valide cidr_blocks na variável: sem 0.0.0.0/0 em serviço interno (AWS-NET-02)
     content {
       from_port   = ingress.value.from_port
       to_port     = ingress.value.to_port

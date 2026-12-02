@@ -37,6 +37,9 @@ if (resultado.decisao() == ConsumoControlado.Decisao.CONFIRMAR) {
 DefaultErrorHandler errorHandler(KafkaTemplate<String, String> kafkaTemplate) {
     var recuperador = new DeadLetterPublishingRecoverer(kafkaTemplate);
     // 1 tentativa inicial + 3 retentativas, com backoff exponencial (1 s, 2 s, 4 s, teto 10 s).
+    // RES-RTY-01 pede jitter: o backoff do spring-kafka é determinístico (varia só por partição); com muitas
+    // instâncias, some um atraso aleatório pequeno no recuperador ou use o backoff com jitter do cliente.
+    // Retentativa in-process do consumidor é caso cinzento da regra; a reentrega do broker (maxReceiveCount/DLT) está dentro dela.
     var backoff = new ExponentialBackOffWithMaxRetries(3);
     backoff.setInitialInterval(1_000L);
     backoff.setMultiplier(2.0);
@@ -55,7 +58,7 @@ offset — o registro é reprocessado (configure `DeadLetterPublishingRecoverer`
 nunca para ignorar). Com `@SqsListener` gerenciado, o equivalente é um `ErrorHandler`/`AcknowledgementResultCallback`
 central.
 
-**Reprova em revisão:** classificação duplicada; `try/catch` no listener decidindo ack inline; descarte genérico
+**Violações (`ERR-MSG-01`, `MSG-DSC-01`, `MSG-ACK-01`, todas DEVE/NÃO DEVE, Crítico):** classificação duplicada; `try/catch` no listener decidindo ack inline; descarte genérico
 (`return true` / ack) de mensagem com dado de negócio sem quarentena durável; ack antes do efeito.
 
 
@@ -79,7 +82,7 @@ void ouvir(Message<String> msg) {
 void ouvir(Message<String> msg) {
     var resultado = decisao.consumir(msg); // ConsumoControlado: transitória -> relança; permanente -> DLQ e então confirma
     if (resultado.decisao() == ConsumoControlado.Decisao.REENTREGAR) {
-        throw new FalhaTransitoriaException("reentregar " + msg.getHeaders().getId());
+        throw new FalhaTransitoriaException("reentregar " + msg.getHeaders().getId(), resultado.erro()); // causa preservada (ERR-CAU-01)
     }
 }
 ```

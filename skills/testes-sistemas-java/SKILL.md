@@ -73,11 +73,11 @@ mvn -Pcarga verify          # + *CargaIT (laboratório; relatório em target)
 
 ## Gotchas
 
-- `Thread.sleep` como sincronização torna o teste dependente da máquina; use latch/barreira e condição observável (`TST-SLP-01`).
+- `Thread.sleep` como sincronização (`TST-SLP-01`, NÃO DEVERIA, ajustável; exceção documentada: espera de TTL/ociosidade real sem relógio injetável, com margem declarada) torna o teste dependente da máquina; use latch/barreira e condição observável (`TST-SLP-01`).
 - Meça o máximo ativo com `AtomicInteger`; não infira o limite do tamanho do `Semaphore`.
 - Libere latches/executors em `finally`, inclusive quando a asserção falha.
 - H2 não comprova comportamento PostgreSQL; broker em memória não comprova ack/offset (`TST-INT-01`).
-- Perfil `integracao` sem Docker deve **falhar**; `disabledWithoutDocker` produz verde enganoso (`TST-EVD-03`).
+- Perfil `integracao` sem Docker deve **falhar**; `disabledWithoutDocker` produz verde enganoso (`TST-EVD-03`). `-DskipTests` no estágio de build de imagem após gate de CI que executou os testes não viola `TST-EVD-01`; como evidência de entrega segue sem valer (`TST-EVD-01`, DEVE, Crítico).
 - Carga em loop fechado causa coordinated omission; registre taxa oferecida, aceita, rejeitada e percentis (`CRG-GER-01`, `CRG-PCT-01`).
 - Número de laboratório prova invariante, não SLO de produção (`CRG-SLO-01`).
 - Não assert por frase exata de documentação nem teste que apenas repete estrutura de texto.

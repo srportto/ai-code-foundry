@@ -39,14 +39,14 @@ revisão de código completa, use `revisao-de-codigo-java`. Para um design patte
 ## Entradas
 
 - Código, classe ou diff em dúvida (ou descrição do requisito).
-- Estilo da aplicação: hexagonal (padrão do repositório) ou camadas clássicas.
+- Estilo da aplicação: hexagonal (padrão do foundry) ou camadas clássicas.
 - Se for decomposição: contextos candidatos, times e dados envolvidos.
 
 ## Decisão: hexagonal (padrão) × camadas clássicas
 
 | Situação | Estilo | Onde ler |
 |---|---|---|
-| App nova ou migração deste repositório | **Hexagonal** (`domain` / `application` / `infrastructure`) | este arquivo |
+| App nova ou migração para o padrão do foundry | **Hexagonal** (`domain` / `application` / `infrastructure`) | este arquivo |
 | App existente em `controller`/`service`/`repository` que não migrou | Camadas clássicas | [camadas-classicas](references/camadas-classicas.md) |
 | Escolha de módulo Spring (Web × WebFlux, JPA, Security, Redis) | Independe do estilo | [modulos-spring](references/modulos-spring.md) |
 | Dúvida é "como modelar" | DDD tático | [ddd-tatico](references/ddd-tatico.md) |
@@ -73,8 +73,9 @@ revisão de código completa, use `revisao-de-codigo-java`. Para um design patte
                      dependências apontam SEMPRE para dentro
 ```
 
-- **`domain`** — Java puro. Zero `org.springframework.*`, zero `jakarta.persistence.*`, zero Jackson.
-  Testável sem subir contexto Spring.
+- **`domain`** — Java puro. Zero `org.springframework.*` e zero `jakarta.persistence.*` (`EST-DEP-01`, DEVE, não
+  ajustável). Evitar Jackson no `domain` é **recomendação do foundry (fora do registro)**: o mapeamento JSON é
+  detalhe de `infrastructure/web`. Testável sem subir contexto Spring.
 - **`application`** — implementa as `port/in` orquestrando `domain` + `port/out`. Spring é permitido
   aqui (`@Service`, `@Transactional`), mas nada de HTTP, JPA ou SDK de broker.
 - **`infrastructure`** — todo detalhe de framework: controllers, listeners, entidades JPA, clientes
@@ -109,7 +110,7 @@ br.com.srportto.<app>/
 
 | Tipo de classe | Camada | Exemplo |
 |---|---|---|
-| Modelo de negócio, value object, agregado | `domain/model/` | `Pedido`, `PedidoId`, `Money` |
+| Modelo de negócio, value object, agregado | `domain/model/` | `Pedido`, `PedidoId`, `Dinheiro` |
 | Interface de use case + command | `domain/port/in/` | `CriarPedidoUseCase`, `CriarPedidoCommand` |
 | Interface de repositório/gateway/publisher | `domain/port/out/` | `PedidoRepository`, `EstoquePort` |
 | Regra pura entre agregados | `domain/service/` | `CalculadoraDeFrete` |
@@ -127,6 +128,20 @@ br.com.srportto.<app>/
 > em `infrastructure/persistence/`; `Pedido` (Java puro, com invariantes) vive em `domain/model/`. Um
 > mapper no adapter converte um no outro. É isso que mantém o `domain` livre de `jakarta.persistence`.
 
+## Regras do registro desta skill (prefixo `EST`)
+
+Definição verificável (como detectar, o que não é violação, prova) em `revisao-de-codigo-java/references/checklist-logs-arquitetura.md` e `checklist-contrato-http.md`.
+
+| ID | Regra em uma linha | Nível | Ajustável |
+|---|---|---|---|
+| `EST-DEP-01` | `domain` sem `org.springframework.*`/`jakarta.persistence.*`; `application` sem `jakarta.servlet`/JPA | DEVE | não |
+| `EST-CAM-01` | Cada classe na camada correta (regra em `domain`, orquestração em `application`, detalhe em `infrastructure`) | DEVERIA | sim |
+| `EST-PRT-01` | Recurso externo (banco, HTTP, broker, cache) acessado por `port/out` do `domain` | DEVERIA | sim |
+| `EST-PRT-02` | `port/in` = o que a app oferece; `port/out` = o que ela precisa | RECOMENDADO | sim |
+| `EST-TRX-01` | `@Transactional` no use case, não em controller, listener nem `domain` | DEVERIA | sim |
+| `EST-DTO-01` | DTO de borda imutável (`record`), sem setters | DEVERIA | sim |
+| `EST-DTO-02` | Entidade JPA nunca como corpo de request/response HTTP | NÃO DEVERIA | não |
+
 ## Exemplo mínimo (as quatro peças)
 
 ```java
@@ -143,7 +158,7 @@ public interface PedidoRepository {
 
 // application/usecase/CriarPedidoService.java — orquestra, sem conhecer JPA nem HTTP
 @Service
-@Transactional
+@Transactional // a transação é do use case (EST-TRX-01), nunca do controller, listener ou domain
 public class CriarPedidoService implements CriarPedidoUseCase {
     private final PedidoRepository repository;   // port/out
     private final EstoquePort estoque;           // port/out
@@ -179,6 +194,10 @@ O `@RestController` (driving adapter) injeta a **porta** `CriarPedidoUseCase`, n
 | `ApplicationException` | 500 | `application`/`infrastructure`, falha técnica inesperada |
 | `@Valid` / restrição em parâmetro (Bean Validation) | 422, com a lista de campos | **somente** nos DTOs e parâmetros de `infrastructure/web/` |
 | Sintaxe: JSON ilegível, header obrigatório ausente, tipo incompatível | 400 | tratado pelo Spring MVC no handler central |
+| Corpo acima do limite | 413 | filtro/servidor, antes de alocar (documente a exceção se o filtro monta o corpo) |
+| Quota do cliente excedida (`ERR-HTTP-03`) | 429 + `Retry-After` | filtro de entrada, após autenticação |
+| Saturação do serviço (`ERR-HTTP-03`) | 503 + `Retry-After` | admissão/load shedding na borda |
+| Qualquer exceção não prevista (`ERR-HTTP-01`) | 500 genérico em Problem Details, sem vazar causa | `ApiExceptionHandler`, com log da causa e `traceId` |
 
 O tratamento centralizado é o `ApiExceptionHandler` (`@RestControllerAdvice`) em
 `infrastructure/web/` — nenhuma outra classe monta `ResponseEntity` de erro.
@@ -192,7 +211,7 @@ O tratamento centralizado é o `ApiExceptionHandler` (`@RestControllerAdvice`) e
 
 1. Identifique o estilo da aplicação (tabela de decisão) — código novo nasce hexagonal.
 2. Classifique cada classe na tabela "Que classe vai em qual camada".
-3. Cheque a regra de dependência: `domain` sem Spring/JPA/Jackson; `application` sem HTTP/JPA/SDK de broker; `infrastructure` implementa `port/out`.
+3. Cheque a regra de dependência (`EST-DEP-01`): `domain` sem Spring/JPA (e, por recomendação, sem Jackson); `application` sem HTTP/JPA/SDK de broker; `infrastructure` implementa `port/out`.
 4. Confirme que entidade JPA e modelo de domínio são classes distintas, com mapper no adapter.
 5. Valide o mapa de erros: exceção de negócio no `domain`/`application`, tratamento só no `ApiExceptionHandler`.
 6. Para o que não cabe aqui (DDD, bounded contexts, anti-padrões, legado, camadas clássicas, módulos Spring), siga o Guia de references.
@@ -203,7 +222,7 @@ Veredicto por classe (camada correta ou movimento sugerido), violações da regr
 
 ## Validação
 
-- `domain/` não importa `org.springframework.*`, `jakarta.persistence.*` nem Jackson.
+- `domain/` não importa `org.springframework.*` nem `jakarta.persistence.*` (`EST-DEP-01`); prova: teste de arquitetura (`TST-ARQ-01`, [anti-padrões](references/anti-padroes-e-gotchas.md)).
 - Use case injeta `port/out`, nunca `JpaRepository` nem cliente HTTP.
 - Controller injeta `port/in` e não contém regra de negócio.
 - `./mvnw verify` da aplicação passa (compilação não é teste; teste pulado é pendência).

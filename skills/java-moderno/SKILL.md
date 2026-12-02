@@ -15,7 +15,7 @@ metadata:
 
 # Java Moderno
 
-Guia de decisão das features modernas do Java na stack fixa deste repositório — **Java 25 (sem preview) +
+Guia de decisão das features modernas do Java na stack fixa do foundry — **Java 25 (sem preview) +
 Spring Boot 4.0.7**. O corpo detalhado de cada feature fica em `references/`; os exemplos executáveis estão no
 módulo [linguagem](assets/exemplos/Pagamento.java).
 
@@ -24,7 +24,7 @@ módulo [linguagem](assets/exemplos/Pagamento.java).
 - **Usar:** escrever código que se beneficia de feature moderna; migrar código de Java 8/11/17/21; responder
   "qual o jeito moderno de fazer X".
 - **NÃO usar:** aplicar design pattern GoF (Strategy, Factory, Builder...) — use `padroes-de-projeto-java`; revisão
-  completa de código (não só modernização) — use `revisao-de-codigo-java`; feature em preview (não compila neste repositório).
+  completa de código (não só modernização) — use `revisao-de-codigo-java`; feature em preview (não compila na stack do foundry; `QCJ-PRV-01`).
 
 ## Entradas
 
@@ -74,7 +74,8 @@ compilação em memória dos erros de exaustividade e dominância) e
 - `default` num switch sobre tipo `sealed` ou enum **esconde** tipo novo; use só em domínio realmente aberto (`QCJ-SWT-01`).
 - `var` vale só para variável local; não existe em campo, parâmetro ou retorno — e não deve esconder o tipo (`QCJ-VAR-01`).
 - Record é imutável só de forma rasa: componente mutável exige cópia defensiva (`QCJ-IMU-02`).
-- Virtual threads não aumentam capacidade de recurso: 10 conexões no banco continuam 10; limite a admissão.
+- Virtual threads não aumentam capacidade de recurso: 10 conexões no banco continuam 10; limite a admissão com `Semaphore`/bulkhead e timeout (`CON-VTH-01`, DEVERIA, não ajustável).
+- `ThreadLocal` mutável sem `remove()` ou com buffer grande sob virtual threads: prefira `ScopedValue` (`CON-TLS-01`, DEVERIA, ajustável).
 - Em Spring Boot, mantenha `public static void main(String[] args)`: `void main()` do JDK 25 quebra o `repackage` (`QCJ-ENT-01`).
 - Padrões primitivos em `switch` (JEP 507) são preview no Java 25 — não usar (`QCJ-PRV-01`).
 

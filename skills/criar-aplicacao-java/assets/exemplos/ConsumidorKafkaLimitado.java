@@ -42,6 +42,7 @@ public final class ConsumidorKafkaLimitado<V> implements AutoCloseable {
     private final LongSupplier relogio;
     private final Duration prazoRevogacao;
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+    // RES-FIL-01: fila limitada na prática — só entra uma conclusão por registro em voo, e o voo é limitado por limiteEmVoo.
     private final LinkedBlockingQueue<Conclusao<V>> conclusoes = new LinkedBlockingQueue<>();
     private final Map<TopicPartition, Estado<V>> estados = new HashMap<>();
     private final Map<TopicPartition, OffsetAndMetadata> aCommitar = new HashMap<>();
@@ -74,6 +75,7 @@ public final class ConsumidorKafkaLimitado<V> implements AutoCloseable {
         this.controle = Objects.requireNonNull(controle);
         this.limiteEmVoo = limiteEmVoo;
         this.maxTentativas = maxTentativas;
+        // RES-RTY-01: pausa fixa é didática; em produção use backoff exponencial com jitter (ex.: ±20%).
         this.pausaEntreTentativasNanos = pausaEntreTentativas.toNanos();
         this.relogio = Objects.requireNonNull(relogio);
     }

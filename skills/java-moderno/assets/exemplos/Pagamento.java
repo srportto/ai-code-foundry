@@ -8,6 +8,9 @@ import java.util.Objects;
  * implícito por estarem no mesmo arquivo) e, sendo {@code final}, fecham a hierarquia aqui.
  */
 public sealed interface Pagamento {
+    /** Limite de parcelas do cartão (regra de negócio nomeada, QCJ-HEU-01). */
+    int MAXIMO_PARCELAS = 12;
+
     BigDecimal valor();
 
     record Pix(String chave, BigDecimal valor) implements Pagamento {
@@ -20,7 +23,9 @@ public sealed interface Pagamento {
     record Cartao(Bandeira bandeira, int parcelas, BigDecimal valor) implements Pagamento {
         public Cartao {
             Objects.requireNonNull(bandeira);
-            if (parcelas < 1 || parcelas > 12) throw new IllegalArgumentException("Parcelas fora de 1..12: " + parcelas);
+            if (parcelas < 1 || parcelas > MAXIMO_PARCELAS) {
+                throw new IllegalArgumentException("Parcelas fora de 1.." + MAXIMO_PARCELAS + ": " + parcelas);
+            }
             exigirPositivo(valor);
         }
     }

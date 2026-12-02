@@ -61,7 +61,7 @@ resultado e pendências (Secrets, Ingress, credenciais, valores assumidos).
 ## Validação
 
 ```bash
-mvn -B verify                                    # testes vermelhos derrubam o build
+mvn -B clean verify                              # testes vermelhos derrubam o build
 docker build -t minha-app:test . && docker run --rm -p 8080:8080 minha-app:test
 curl http://localhost:8080/actuator/health/readiness
 kubectl apply --dry-run=client -f k8s/
@@ -71,7 +71,7 @@ O que não puder rodar (sem Docker, sem cluster) fica **pendente** na entrega, n
 
 ## Gotchas
 
-- `-DskipTests` no `RUN mvn package` do Dockerfile só vale porque o CI já rodou os testes antes; nunca como aprovação.
+- `-DskipTests` no `RUN mvn package` do Dockerfile só vale porque o CI já rodou os testes antes (exceção de `TST-EVD-01`); nunca como aprovação.
 - A variante `-jre` (Debian/Ubuntu) não traz `wget`/`curl`: o HEALTHCHECK quebra só em runtime. Use `-jre-alpine`.
 - Em Kubernetes o HEALTHCHECK do Docker é ignorado; valem as probes.
 - Liveness nunca depende de banco/broker/API externa; `/disponibilidade` do esqueleto é smoke test, não probe.
@@ -93,29 +93,32 @@ Assets prontos: `assets/ci.yml`, `assets/Dockerfile`, `assets/.dockerignore`, `a
 
 ## Constraints
 
-### MUST DO
-- Use infrastructure as code (nunca mudanças manuais em produção).
-- Implemente health checks e readiness probes em **toda** aplicação.
-- Armazene segredos em secret manager (não em env files ou configmaps).
-- Habilite container scanning no CI (Trivy, Snyk).
-- Documente procedimentos de rollback.
-- Configure `terminationGracePeriodSeconds` + `server.shutdown: graceful` juntos.
-- Configure **liveness e readiness probes** separados.
-- Limite de memória do container sempre maior que o heap configurado via `MaxRAMPercentage` (`JVM-MEM-01`).
-- Declare o GC (`-XX:+UseG1GC` por padrão) em container com menos de 2 CPUs ou 1792 MB (`JVM-GC-01`).
-- CPU efetiva coerente: `limits.cpu` ≥ 1 vCPU ou `-XX:ActiveProcessorCount` sem limite de CPU (`JVM-CPU-01`).
-- `-XX:+ExitOnOutOfMemoryError` na JVM (`JVM-OOM-01`); heap dump só em volume gravável pelo não-root (`JVM-OOM-02`).
-- `ENTRYPOINT` em exec form ou script com `exec java` (`JVM-SIG-01`).
-- Orçamento da `startupProbe` (ou `startPeriod` no ECS) ≥ subida medida com a CPU de produção (`JVM-STA-01`).
+Níveis do registro (`revisao-de-codigo-java/references/checklist-runtime-cloud.md`): **DEVE/NÃO DEVE** = Crítico;
+**DEVERIA/NÃO DEVERIA** = Importante. A coluna Ajustável vem do registro. Itens sem ID são recomendações do foundry (fora do registro).
 
-### MUST NOT DO
-- Faça deploy em produção sem aprovação explícita.
-- Armazene segredos em código ou variáveis de CI/CD.
-- Pule testes em pipeline de CI (`-DskipTests`).
-- Ignore limites de recursos em containers (`JVM-RES-01`).
-- Use tag `latest` em produção (`JVM-TAG-01`).
-- Faça deploy na sexta sem monitoramento no fim de semana.
-- **Deployment sem probe de saúde** (`JVM-PRB-03`) — achado crítico.
+### Obrigatório (DEVE / NÃO DEVE — Crítico)
+- Deployment com `livenessProbe` e `readinessProbe` **separadas** (`JVM-PRB-03`, NÃO DEVE omitir).
+- `ENTRYPOINT` em exec form ou script com `exec java`: shell form não entrega o SIGTERM à JVM (`JVM-SIG-01`, NÃO DEVE).
+- Testes não são pulados como aprovação: `-DskipTests` só no estágio de imagem **depois** de gate de CI que executou os testes (`TST-EVD-01`).
+- Segredos em secret manager, nunca em código, env files ou configmaps (`SEG-SEC-01`, NÃO DEVE).
+
+### Esperado (DEVERIA / NÃO DEVERIA — Importante)
+- `terminationGracePeriodSeconds` maior que `preStop` + `timeout-per-shutdown-phase`, com `server.shutdown: graceful` (`JVM-SHD-01`).
+- Limite de memória acima do heap, dimensionado por `MaxRAMPercentage`, sem `-Xmx` acima do limite (`JVM-MEM-01`).
+- Declarar o GC (`-XX:+UseG1GC`) em container com menos de 2 CPUs ou 1792 MB (`JVM-GC-01`).
+- CPU efetiva coerente: `limits.cpu` ≥ 1 vCPU ou `-XX:ActiveProcessorCount` (`JVM-CPU-01`).
+- `-XX:+ExitOnOutOfMemoryError` (`JVM-OOM-01`); heap dump só em volume gravável pelo não-root (`JVM-OOM-02`).
+- `startupProbe` (ou `startPeriod` no ECS) com orçamento ≥ subida medida com a CPU de produção (`JVM-STA-01`).
+- Container com `resources.requests` e `limits` (`JVM-RES-01`); tag fixa ou digest, nunca `latest` (`JVM-TAG-01`).
+- Porta de management coerente: probes, `HEALTHCHECK` e scrape apontam para a porta em que o Actuator expõe (`JVM-MGT-01`).
+- Liveness sem banco/broker/API externa (`JVM-PRB-01`); readiness sem dependência compartilhada (`JVM-PRB-02`).
+- Varredura de CVE das dependências no CI com limiar de falha (`SEG-DEP-01`).
+
+### Recomendações do foundry (fora do registro)
+- Infrastructure as code; nada de mudança manual em produção.
+- Container scanning da imagem no CI (Trivy, Snyk).
+- Documente o procedimento de rollback; evite deploy na sexta sem monitoramento no fim de semana.
+- Deploy em produção só com aprovação explícita; segredos também fora de variáveis de CI/CD em texto puro.
 
 ## Quem aplica o quê
 

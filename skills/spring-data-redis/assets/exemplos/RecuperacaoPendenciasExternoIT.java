@@ -49,6 +49,7 @@ class RecuperacaoPendenciasExternoIT {
         // Antes de ficarem ociosas o suficiente, as pendências não são roubadas de um consumidor vivo.
         assertEquals(0, recuperacao.reivindicar("consumidor-b", mensagem -> efeitos.add(mensagem.get("id"))));
 
+        // TST-SLP-01 (exceção): aguarda a ociosidade mínima real da pendência (sem relógio injetável); margem documentada no teste.
         Thread.sleep(300);
         assertEquals(3, recuperacao.reivindicar("consumidor-b", mensagem -> efeitos.add(mensagem.get("id"))));
         assertEquals(Set.of("aut-0", "aut-1", "aut-2"), efeitos);

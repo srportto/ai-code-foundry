@@ -40,6 +40,7 @@ try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
 
 ```java
 // DEPOIS: um bulkhead por dependência/criticidade; espera limitada e liberação em finally
+// Valores POR INSTÂNCIA (unidade: conexões simultâneas). Com 4 réplicas o total é 4 × 20 = 80: confira contra o orçamento do banco (RES-BLK-01).
 private final Semaphore bulkheadRelatorios = new Semaphore(5);   // reserva própria; checkout tem outro
 private final Semaphore bulkheadCheckout = new Semaphore(15);
 

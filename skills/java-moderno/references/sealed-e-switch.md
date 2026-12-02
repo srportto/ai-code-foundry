@@ -72,7 +72,8 @@ Resultado de chamada remota como tipo selado obriga quem consome a tratar o caso
 ```java
 public sealed interface ResultadoCobranca {
     record Aprovada(String autorizacao) implements ResultadoCobranca {}
-    record Recusada(String motivo) implements ResultadoCobranca {}
+    record Recusada(MotivoRecusa motivo) implements ResultadoCobranca {}
+    enum MotivoRecusa { SALDO_INSUFICIENTE, CARTAO_VENCIDO, SUSPEITA_FRAUDE, OUTRO } // conjunto fechado: enum (QCJ-ENM-01)
     // Timeout ou queda sem resposta: a cobrança pode ter acontecido no provedor
     record Desconhecida(String chaveIdempotencia) implements ResultadoCobranca {}
 
@@ -81,7 +82,7 @@ public sealed interface ResultadoCobranca {
     static Acao proximaAcao(ResultadoCobranca resultado) {
         return switch (resultado) {
             case Aprovada _ -> Acao.CONCLUIR;
-            case Recusada(String motivo) when "SALDO_INSUFICIENTE".equals(motivo) -> Acao.OFERECER_OUTRO_MEIO;
+            case Recusada(MotivoRecusa motivo) when motivo == MotivoRecusa.SALDO_INSUFICIENTE -> Acao.OFERECER_OUTRO_MEIO;
             case Recusada _ -> Acao.INFORMAR_RECUSA;
             case Desconhecida _ -> Acao.RECONCILIAR;
         };
@@ -101,11 +102,11 @@ Fonte: [ResultadoCobranca](../assets/exemplos/ResultadoCobranca.java).
 | Switch expression exaustivo sobre enum, sem `default` | 14 | `prazoEstorno(Canal)` |
 | Padrão de tipo | 21 (JEP 441) | `case Pagamento.Pix p ->` |
 | Padrão de record (desestruturação) | 21 (JEP 440) | `case Pagamento.Cartao(_, int parcelas, BigDecimal valor) ->` |
-| Guarda `when` | 21 | `case Recusada(String motivo) when "SALDO_INSUFICIENTE".equals(motivo) ->` |
+| Guarda `when` | 21 | `case Recusada(MotivoRecusa motivo) when motivo == MotivoRecusa.SALDO_INSUFICIENTE ->` |
 | `case null` e `case null, default` | 21 | `case null -> throw new IllegalArgumentException(...)` |
 | Constante de enum qualificada no rótulo | 21 | `case Tarifacao.Canal.APP ->` |
 | Variável/padrão sem nome `_` | 22 (JEP 456) | `case Pagamento.Boleto _ ->`, `Cartao(_, _, BigDecimal valor)` |
-| Padrões primitivos em `switch`/`instanceof` | JEP 507 — **preview no Java 25** | não usar: o repositório compila sem `--enable-preview` |
+| Padrões primitivos em `switch`/`instanceof` | JEP 507 — **preview no Java 25** | não usar: o foundry compila sem `--enable-preview` (`QCJ-PRV-01`, NÃO DEVERIA) |
 
 Tudo junto, num só método:
 
@@ -163,7 +164,7 @@ e confere os dois erros acima.
   calcular a própria taxa e ninguém mais precisa decidir por tipo), um método polimórfico continua sendo o desenho
   mais simples.
 - Padrões primitivos (`case int i when i > 10`) ainda são preview no Java 25 (JEP 507) e não fazem parte do
-  repositório.
+  foundry.
 
 ## 6. Antes/depois (migrado do SKILL.md)
 

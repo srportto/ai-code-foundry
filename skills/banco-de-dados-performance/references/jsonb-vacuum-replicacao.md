@@ -3,6 +3,7 @@ Leia este arquivo quando houver consulta em JSONB (índice GIN), suspeita de blo
 ## JSONB — GIN index e query
 
 ```sql
+-- ❌ DAD-IDX-01: sem CONCURRENTLY, bloqueia escrita em tabela grande e em uso (ok só em tabela vazia, nova ou em janela offline)
 CREATE INDEX idx_events_payload ON events USING GIN (payload);
 
 -- Query de contenção eficiente (usa o GIN) e extração de valor aninhado

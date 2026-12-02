@@ -38,6 +38,8 @@ O Devin CLI não estava instalado ao montar o plugin; estes itens vêm de docume
 4. Matchers de hook para a ferramenta de edição (`edit`) e nomes dos campos de `tool_input` (`file_path`).
 5. Aliases de `model` (`opus`, `sonnet`) na versão corporativa e eventuais restrições de Team Settings.
 
+6. Hooks usam `python hooks/<script>.py` (caminho relativo): confirmar a resolução pela raiz do plugin; o hook de ADRs localiza as ADRs de time embutidas por `Path(__file__)`, mas só roda se o CLI conseguir executar o comando.
+
 Roteiro de verificação:
 
 ```bash

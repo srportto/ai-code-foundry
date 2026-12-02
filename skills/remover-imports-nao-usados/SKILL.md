@@ -66,7 +66,7 @@ Para cada arquivo:
 Cuidados por linguagem em **Armadilhas** abaixo. Nunca toque em imports com efeito colateral,
 wildcards, ou usados só em tipos/anotações sem confirmar o não uso.
 
-### 4. Verificar (obrigatório)
+### 4. Verificar (passo obrigatório desta skill)
 
 Após remover, rode a build/teste apropriada e confirme que nada quebrou:
 

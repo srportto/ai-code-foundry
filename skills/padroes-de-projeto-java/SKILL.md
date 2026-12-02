@@ -23,13 +23,13 @@ padrão específico.
 ## Quando NÃO usar
 
 Quando não há problema real a resolver: interface com uma única implementação, factory para `new` simples e
-Singleton manual onde a injeção do Spring resolve. Critérios e antes/depois em
+Singleton manual onde a injeção do Spring resolve (`QCJ-PAD-01`, RECOMENDADO, ajustável). Critérios e antes/depois em
 [references/quando-nao-aplicar.md](references/quando-nao-aplicar.md).
 
 ## Visão geral
 
 Catálogo de referência rápida dos 21 padrões de projeto GoF (criacionais, estruturais e
-comportamentais), com exemplos **ANTES/DEPOIS** resumidos em `references/` (material de estudo consolidado neste repositório).
+comportamentais), com exemplos **ANTES/DEPOIS** resumidos em `references/` (material de estudo do foundry).
 Use para decidir **qual** pattern resolve um problema concreto e
 para saber quando **não** aplicar nenhum pattern.
 
@@ -59,7 +59,7 @@ para saber quando **não** aplicar nenhum pattern.
 | Esqueleto de algoritmo com passos variáveis | Template Method | Comportamental |
 | Comunicação centralizada entre componentes | Mediator | Comportamental |
 
-> **Preferência do projeto:** para "escolher um serviço entre vários candidatos em runtime" em Spring, use
+> **Recomendação do foundry (fora do registro):** para "escolher um serviço entre vários candidatos em runtime" em Spring, use
 > Strategy por lista injetada, sem factory dedicada — ver
 > [references/strategy-lista-injetada.md](references/strategy-lista-injetada.md).
 

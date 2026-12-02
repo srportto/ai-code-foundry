@@ -11,7 +11,7 @@ Existiam dois templates de ADR (padrão e decisão) e o review só consultava AD
 
 ## Decisão
 
-ADRs deste repositório ficam em `docs/ADRs/` com `0000-template.md` único (campo `Tipo: decisão | padrão`); a cópia distribuída está em `skills/adr-padroes-java/assets/adr-template.md` e o validador exige que sejam idênticas. O code review (`revisao-de-codigo-java` + `java-revisor`) descobre ADRs do projeto em `docs/ADRs/`, `docs/adr/` ou `adr/`, usa só as `Aceita`, resolve conflitos por regra (ver `references/revisao-guiada-por-adr.md`), emite a seção "Conformidade com ADRs" e recomenda ADR quando há decisão arquitetural sem registro.
+ADRs deste repositório ficam em `docs/ADRs/` com `0000-template.md` único (campo `Tipo: decisão | padrão`); a cópia distribuída está em `skills/adr-padroes-java/assets/adr-template.md` e o validador exige que sejam idênticas. O code review (`revisao-de-codigo-java` + `java-revisor`) descobre ADRs do projeto em `docs/ADRs/`, `docs/ADrsTeam/`, `docs/adr/`, `adr/` ou `docs/architecture/decisions/`, usa também as ADRs de time embutidas (ADR-0010), só as `Aceita`, resolve conflitos por regra (ver `references/revisao-guiada-por-adr.md`), emite a seção "Conformidade com ADRs" e recomenda ADR quando há decisão arquitetural sem registro.
 
 ## Alternativas consideradas
 

@@ -12,7 +12,6 @@ metadata:
   output-format: code
   related-skills: cloud-architect, devops-cicd
 ---
----
 
 # Terraform Engineer
 
@@ -28,7 +27,7 @@ com foco em módulos reutilizáveis, state management seguro e padrões producti
 1. **Analise** — requisitos, código existente, plataformas cloud envolvidas.
 2. **Modele módulos** — crie módulos compostos com interfaces claras (`variables.tf`, `outputs.tf`).
 3. **Configure state** — backend remoto com locking e criptografia.
-4. **Aplique segurança** — least privilege, criptografia em repouso/transito, tags obrigatórias.
+4. **Aplique segurança** — least privilege (`AWS-IAM-01`), criptografia em repouso/trânsito (`AWS-ENC-01`), bucket sem acesso público (`AWS-S3-01`), tags `servico`/`time`/`ambiente` (`AWS-TAG-01`), retenção/lifecycle (`CUS-RET-01`, `CUS-LIF-01`).
 5. **Valide** — `terraform fmt` + `terraform validate` + `tflint`; corrija até limpar.
 6. **Planeje e aplique** — `terraform plan -out=tfplan`, revise, `terraform apply tfplan`.
 
@@ -52,16 +51,23 @@ com foco em módulos reutilizáveis, state management seguro e padrões producti
 
 ## Regras
 
-### FAÇA
+Regras de recurso AWS citam o registro (`revisao-de-codigo-java/references/checklist-runtime-cloud.md` e `checklist-custo.md`):
+**NÃO DEVE** = Crítico; **DEVERIA** = Importante. Itens sem ID são recomendações do foundry.
+
+### Faça
+- Bucket S3 com `aws_s3_bucket_public_access_block` e criptografia (`AWS-S3-01` NÃO DEVE; `AWS-ENC-01` DEVERIA).
+- Security group sem `0.0.0.0/0` em serviço interno; valide variáveis de CIDR (`AWS-NET-02` NÃO DEVE).
+- Tags `servico`, `time` e `ambiente` em todos os recursos, preferindo `default_tags` no provider (`AWS-TAG-01`); a variável de
+  tags **não tem default**, para forçar o preenchimento.
+- Lifecycle e retenção em bucket e log group (`CUS-LIF-01`, `CUS-RET-01`).
 - Versionamento semântico e pin de versões de provider (`~> 5.0`).
 - State remoto com locking e criptografia (S3 + DynamoDB, Azure Blob, GCS).
 - Blocos `validation` em todas as variáveis de entrada.
-- Naming consistente e tags em todos os recursos.
 - Documente interfaces de módulo (`description` em `variable` e `output`).
 - `terraform fmt` e `terraform validate` antes de qualquer commit.
 
-### NÃO FAÇA
-- Armazenar segredos em texto plano ou valores hardcoded por ambiente.
+### Não faça
+- Armazenar segredos em texto plano ou valores hardcoded por ambiente (`SEG-SEC-01`).
 - Usar state local em produção ou pular locking.
 - Misturar versões de provider sem constraints.
 - Criar dependência circular entre módulos ou pular validação de input.
@@ -69,13 +75,48 @@ com foco em módulos reutilizáveis, state management seguro e padrões producti
 
 ## Exemplos sucintos
 
-### Módulo mínimo
+### Módulo mínimo (S3 seguro)
 
 **`main.tf`**
 ```hcl
 resource "aws_s3_bucket" "this" {
   bucket = var.nome_bucket
   tags   = var.tags
+}
+
+# AWS-S3-01: nunca público
+resource "aws_s3_bucket_public_access_block" "this" {
+  bucket                  = aws_s3_bucket.this.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# AWS-ENC-01: criptografia em repouso
+resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
+  bucket = aws_s3_bucket.this.id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "aws:kms"
+    }
+  }
+}
+
+# CUS-LIF-01: lifecycle (expira versões antigas e uploads incompletos)
+resource "aws_s3_bucket_lifecycle_configuration" "this" {
+  bucket = aws_s3_bucket.this.id
+  rule {
+    id     = "expirar-versoes-antigas"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
 }
 ```
 
@@ -91,10 +132,26 @@ variable "nome_bucket" {
   }
 }
 
+# AWS-TAG-01: sem default — quem chama o módulo precisa informar servico, time e ambiente
 variable "tags" {
-  description = "Tags aplicadas a todos os recursos"
+  description = "Tags de alocação de custo: servico, time e ambiente"
   type        = map(string)
-  default     = {}
+
+  validation {
+    condition     = alltrue([for k in ["servico", "time", "ambiente"] : contains(keys(var.tags), k)])
+    error_message = "tags deve conter servico, time e ambiente."
+  }
+}
+
+# AWS-NET-02: bloqueia 0.0.0.0/0 em regra de entrada
+variable "cidrs_permitidos" {
+  description = "CIDRs com acesso de entrada ao serviço"
+  type        = list(string)
+
+  validation {
+    condition     = !contains(var.cidrs_permitidos, "0.0.0.0/0")
+    error_message = "0.0.0.0/0 não é permitido: use o security group do balanceador ou CIDRs específicos."
+  }
 }
 ```
 

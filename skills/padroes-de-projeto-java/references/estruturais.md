@@ -7,7 +7,7 @@ Cada entrada: problema, exemplo resumido (Java 25) e quando usar/evitar.
 **Problema:** um cliente externo expõe interface incompatível com a porta do domínio.
 
 ```java
-// Porta do domínio (application) e adapter de saída (infrastructure)
+// Porta de saída do domínio (domain/port/out, EST-PRT-01) e adapter (infrastructure)
 public interface ConsultaCredito { Score consultar(Cpf cpf); }
 
 final class ConsultaCreditoBureauAdapter implements ConsultaCredito {
@@ -69,13 +69,13 @@ final class ConsultaCreditoComLimite implements ConsultaCredito {
     }
 
     @Override public Score consultar(Cpf cpf) {
-        if (!permissoes.tryAcquire()) throw new RejectedExecutionException("Bureau saturado");
+        if (!permissoes.tryAcquire()) throw new RejectedExecutionException("Bureau saturado"); // na borda HTTP vira 503 + Retry-After (ERR-HTTP-03)
         try { return alvo.consultar(cpf); } finally { permissoes.release(); }
     }
 }
 ```
 
-**Use** para preocupações transversais compostas. A ordem dos decorators altera semântica (ver
+**Use** para preocupações transversais compostas. O limite `new Semaphore(limite)` é **por instância**: o total é limite × réplicas e deve caber no orçamento da dependência (`RES-BLK-01`). A ordem dos decorators altera semântica (ver
 `resiliencia-controle-fluxo-java`). **Evite** pilhas longas sem teste da composição.
 
 ## Facade

@@ -62,24 +62,24 @@ Carregue a skill pelo nome (invocação de skill do Devin) e abra só a referenc
 ## Entradas
 
 Escopo (arquivos/diff), intenção da mudança, saída de build/testes já executados e requisitos/limites
-declarados. Não peça de novo o que veio no pedido. Se o projeto alvo tem ADRs (`docs/ADRs/`, `docs/adr/` ou `adr/`, mais `docs/ADrsTeam/` com os padrões do time) — padrão (geradas por `adr-padroes-java`) ou
-decisão —, elas também são entrada: só as `Aceita` valem como regra.
+declarados. Não peça de novo o que veio no pedido. Fontes de regra, nesta ordem de precedência: (1) ADRs do projeto alvo (`docs/ADRs/`, `docs/ADrsTeam/`, `docs/adr/`, `adr/`) com `Status: Aceita`; (2) as **ADRs de time embutidas** em `revisao-de-codigo-java/assets/adrs-time/` (16 ADRs `Aceita`, índice e `checklist-pr.md`); (3) o registro `checklist-*.md`. As ADRs de time valem mesmo se o projeto não tiver pasta de ADRs.
 
 ## Regras identificadas e ADRs do projeto
 
 Cada item cobrável do checklist é uma regra com ID estável na tabela "Regras verificáveis" de
 `revisao-de-codigo-java/references/checklist-*.md`. Todo achado que corresponde a uma regra cita o ID; havendo
-ADR do projeto que a contenha, cita também a ADR: `🚨 Crítico · MSG-SQS-01 (ADR-0012) · infra/sqs.tf:12`.
+ADR que a contenha, cita também a ADR: `🚨 Crítico · MSG-SQS-01 (ADR-TIME-0005) · infra/sqs.tf:12` (ADR de time) ou `(ADR-0012)` (ADR do projeto).
 
-- **Precedência:** a ADR do projeto vale sobre o default do foundry **só** em regra `Ajustável: sim`; cite o
-  ajuste no achado ("ajustado pela ADR-NNNN").
-- **Ajuste proibido:** ajuste em regra `Ajustável: não` é ignorado — aplique a severidade do foundry e reporte
-  a ADR como achado **Importante** de inconsistência.
+- **Precedência:** ADR do projeto > ADR de time > registro. A ADR do projeto só ajusta a ADR de time em regra
+  `Ajustável: sim`; cite o ajuste no achado ("ajustado pela ADR-NNNN"). Cite ADR de time como `ADR-TIME-NNNN`.
+- **Ajuste proibido:** ajuste em regra `Ajustável: não` é ignorado — aplique a severidade da ADR de time/registro e
+  reporte a ADR do projeto como achado **Importante** de inconsistência.
 - **Sem regra registrada:** o achado pode ser reportado, marcado como "sem regra registrada".
 - **ADR guia a revisão:** siga `revisao-de-codigo-java/references/revisao-guiada-por-adr.md` — matriz diff → ADR,
   ADR `Substituída` ignorada (siga a substituta), código que contradiz ADR aceita é achado, e decisão
   arquitetural **sem** ADR vira achado Importante recomendando registrar a ADR (agent `arquiteto-sistemas`, template em `adr-padroes-java/assets/adr-template.md`). Todo relatório traz a seção
-  "Conformidade com ADRs".
+  "Conformidade com ADRs" e o "Gate de PR (ADR de time)" (linhas DEVE/NÃO DEVE do `checklist-pr.md` tocadas pelo diff e
+  aplicáveis à stack; no `auditoria`, linha ❌ é Crítico e reprova).
 - Os IDs não mudam o veredicto: APROVADO / REPROVADO / PENDENTE seguem as regras abaixo.
 
 ## O que verificar além do checklist base
@@ -102,18 +102,19 @@ ADR do projeto que a contenha, cita também a ADR: `🚨 Crítico · MSG-SQS-01 
 
 ## Fluxo
 
-1. Entenda a intenção; no `tempestivo`, revise só o que mudou. Descubra e leia as ADRs do projeto (índice,
-   "Regras verificáveis", "Ajustes do projeto", "Gatilhos de revisão") e monte a matriz diff → ADR.
+1. Entenda a intenção; no `tempestivo`, revise só o que mudou. Descubra as ADRs do projeto, leia
+   `revisao-de-codigo-java/assets/adrs-time/README.md` e monte a matriz diff → ADR com o filtro de tecnologia
+   (regra de tecnologia ausente não se aplica).
 2. Aplique o checklist e os itens acima.
 3. No `auditoria`: leia **todos** os arquivos listados; rode `mvn clean verify` (e o perfil `integracao` quando
    a mudança tocar broker, banco ou cache e houver Docker). Não rode com `-DskipTests` para aprovar.
-4. Reporte por severidade com ID da regra (e ADR do projeto), arquivo:linha, risco, cenário concreto que quebra
+4. Reporte por severidade com ID da regra (e ADR: `ADR-NNNN` do projeto ou `ADR-TIME-NNNN`), arquivo:linha, risco, cenário concreto que quebra
    e correção esperada.
 
 ## Entregas e evidências
 
 - Achados Crítico / Importante / Menor, cada um com ID da regra (e ADR do projeto, quando houver), + pontos
-  positivos + seção "Conformidade com ADRs" (formato de `revisao-de-codigo-java`).
+  positivos + seção "Conformidade com ADRs" + "Gate de PR (ADR de time)" (formato de `revisao-de-codigo-java`).
 - Tabela de evidência: compilação, unitários, integração, carga — executado (com contagem) ou **pendente**.
 - **Veredicto (auditoria):** APROVADO; REPROVADO (1+ Crítico); **PENDENTE** quando faltar evidência executada
   para um risco relevante (ex.: build passou com testes pulados → PENDENTE, nunca APROVADO).

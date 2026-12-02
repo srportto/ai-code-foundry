@@ -297,13 +297,16 @@ Internet Egress: $0.09/GB (first 10TB)
 
 **VPC Endpoints (Avoid NAT Gateway)**
 ```hcl
-# Gateway endpoint (free for S3, DynamoDB)
+# Gateway endpoint (gratuito para S3 e DynamoDB; CUS-NAT-01), anexado às route tables privadas
 resource "aws_vpc_endpoint" "s3" {
-  vpc_id       = aws_vpc.main.id
-  service_name = "com.amazonaws.us-east-1.s3"
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.us-east-1.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = aws_route_table.private[*].id
 }
 
-# Interface endpoint (cheaper than NAT for specific services)
+# Interface endpoint: custo fixo por hora e por AZ; só compensa quando o volume que passaria pelo NAT é maior
+# que esse custo (ver custo-por-servico.md, seção "NAT × endpoint")
 resource "aws_vpc_endpoint" "ecr" {
   vpc_id            = aws_vpc.main.id
   service_name      = "com.amazonaws.us-east-1.ecr.api"
@@ -402,15 +405,14 @@ resources:
 
 **Required Tags**
 ```yaml
-# Terraform - enforce tags
+# Terraform - tags de alocação de custo (AWS-TAG-01: servico, time, ambiente; sem default para forçar o preenchimento)
 variable "required_tags" {
-  default = {
-    environment  = "prod"
-    cost-center  = "engineering"
-    owner        = "platform-team"
-    project      = "api-gateway"
-    managed-by   = "terraform"
-  }
+  type = object({
+    servico  = string
+    time     = string
+    ambiente = string
+  })
+  # centro-de-custo e managed-by são tags opcionais do foundry (fora do registro)
 }
 
 resource "aws_instance" "example" {

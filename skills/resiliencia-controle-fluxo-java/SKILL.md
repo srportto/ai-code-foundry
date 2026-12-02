@@ -111,17 +111,21 @@ espera, mas não aumentam CPU, conexões nem quotas. Reatividade vale quando tod
 há streaming com demanda; nesse caso, conheça `request(n)`, prefetch e concorrência de `flatMap`.
 Detalhes: [backpressure](references/backpressure-java.md) e `java-moderno` (virtual threads no Java 25).
 
-## Critérios de revisão (reprovar no fluxo relevante)
+## Critérios de revisão (ADR-TIME-0007; severidade e `Ajustável` por ID no registro)
 
-- Fila, buffer ou espera **sem limite** (inclui `onBackpressureBuffer()` sem capacidade, executor com fila
-  ilimitada, `acquire()` sem timeout).
-- Retry infinito, sem jitter, sem orçamento ou multiplicado entre camadas; retry de erro permanente ou de
-  efeito não idempotente.
-- Ack/commit antes do efeito durável; descarte silencioso de dado de negócio.
-- Permissão liberada antes de o trabalho assíncrono terminar.
-- Fallback que **inventa sucesso** (pagamento aprovado, estoque reservado) ou que transfere toda a carga a
-  outro recurso (cache down → banco irrestrito).
-- Limite sem unidade, escopo ou motivo; rejeição sem resposta/destino/métrica.
+**DEVE / NÃO DEVE (Crítico, não ajustáveis):**
+
+- `RES-FIL-01` — fila, buffer ou espera **sem limite** (inclui `onBackpressureBuffer()` sem capacidade, executor com fila ilimitada).
+- `RES-ESP-01` — espera remota sem timeout (`acquire()`/chamada sem prazo).
+- `RES-RTY-01` — retry infinito, sem jitter, sem orçamento ou multiplicado entre camadas; retry de erro permanente ou de efeito não idempotente.
+- `RES-IDP-01` — efeito repetível sem idempotência persistida (ack/commit antes do efeito durável: `MSG-ACK-01`).
+- `RES-FBK-01` — fallback que **inventa sucesso** (pagamento aprovado, estoque reservado) ou transfere toda a carga a outro recurso (cache down → banco irrestrito).
+- `RES-QTA-01` — quota distribuída sem operação atômica no coordenador, sem identidade confiável ou sem comportamento definido quando o limitador falha.
+- `CON-PRM-01` — permissão liberada antes de o trabalho assíncrono terminar.
+
+**DEVERIA (Importante):** `RES-LIM-01` (limite com unidade, escopo e motivo; ajustável), `RES-DLN-01`, `RES-INT-01`,
+`RES-TMO-01`, `RES-CBK-01`, `RES-BLK-01` (ajustáveis `sim`: `LIM`, `TMO`, `CBK`, `BLK`).
+Paginação de listagem (`RES-PAG-01`) é documentada em `api-rest-design` (`references/paginacao.md`); aqui ela aparece como limite de resposta.
 
 ## Saída
 

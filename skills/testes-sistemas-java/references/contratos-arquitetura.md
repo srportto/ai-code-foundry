@@ -17,7 +17,7 @@ Testes de arquitetura e de contrato não exigem containers.
 
 ### Regra de arquitetura hexagonal com ArchUnit
 
-Prova de `EST-DEP-01` exigida por `TST-ARQ-01`.
+`TST-ARQ-01` (DEVERIA, ajustável) é a prova de `EST-DEP-01` (DEVE, Crítico, não ajustável): app hexagonal sem teste ArchUnit que falhe com o import proibido recebe achado Importante `TST-ARQ-01`, e a violação em si continua Crítica.
 
 Dependência de teste: `com.tngtech.archunit:archunit-junit5` (escopo `test`; use a versão corrente no `pom.xml` do
 projeto). O domínio não pode depender de infraestrutura nem de Spring/JPA; a aplicação não pode depender de adapters.

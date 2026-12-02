@@ -46,7 +46,7 @@ try {
 long prazo = System.nanoTime() + Duration.ofSeconds(10).toNanos();
 while (limite.avaliar("tenant") != Decisao.PERMITIDO) {
     if (System.nanoTime() > prazo) fail("Não recuperou em 10 s");
-    Thread.sleep(100);
+    Thread.sleep(100);                            // polling curto com prazo; não é espera fixa por efeito (TST-SLP-01)
 }
 ```
 

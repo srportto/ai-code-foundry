@@ -83,7 +83,7 @@ management:
         operacional:
           include: backlog                      # saturação: alerta/dashboard, fora das probes
   server:
-    port: 8081                              # porta de management separada do tráfego (opcional)
+    # port: 8081                            # opcional; se usar, probes/HEALTHCHECK/scrape apontam para ela (JVM-MGT-01)
 ```
 
 ```java

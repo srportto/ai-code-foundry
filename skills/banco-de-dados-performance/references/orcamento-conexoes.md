@@ -1,6 +1,6 @@
 Leia este arquivo quando for dimensionar pool de conexões (HikariCP), somar réplicas contra o limite do banco, definir timeouts de aquisição/consulta, separar pools por carga (bulkhead) ou decidir sobre proxy de conexões. **Fonte única** do orçamento de conexões: outras skills (ex.: `persistencia-jpa`) apontam para cá.
 
-## Orçamento de conexões (obrigatório em produção)
+## Orçamento de conexões (`DAD-POL-01`, DEVERIA, não ajustável, em produção)
 
 O pool é dimensionado pelo **banco**, não pela aplicação: o banco tem um número de conexões ativas que consegue
 servir bem (a heurística do HikariCP parte de `núcleos do servidor de banco × 2 + discos`), e esse número é

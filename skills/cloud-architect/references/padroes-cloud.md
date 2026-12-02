@@ -59,9 +59,11 @@ resource "aws_iam_role_policy" "app_policy" {
 resource "aws_vpc" "main" {
   cidr_block           = "10.0.0.0/16"
   enable_dns_hostnames = true
-  tags = { Name = "main", CostCenter = var.cost_center }
+  tags = { Name = "main" } # servico/time/ambiente herdados de default_tags no provider (AWS-TAG-01)
 }
 
+# Subnets privadas acessam S3/DynamoDB por gateway endpoint (CUS-NAT-01) e demais serviços por NAT ou interface endpoint
+# conforme o volume; veja custo-por-servico.md.
 resource "aws_subnet" "private" {
   count             = 2
   vpc_id            = aws_vpc.main.id
@@ -84,7 +86,7 @@ resource "aws_subnet" "public" {
 resource "aws_autoscaling_group" "app" {
   desired_capacity    = 2
   min_size            = 1
-  max_size            = 10
+  max_size            = 10 # teto (CUS-ESC-01): max_size x conexões por instância deve caber no limite do downstream (banco, broker)
   vpc_zone_identifier = aws_subnet.private[*].id
 
   launch_template {
@@ -93,8 +95,8 @@ resource "aws_autoscaling_group" "app" {
   }
 
   tag {
-    key                 = "CostCenter"
-    value               = var.cost_center
+    key                 = "servico" # AWS-TAG-01; repita para time e ambiente (ou use default_tags)
+    value               = var.servico
     propagate_at_launch = true
   }
 }

@@ -1,6 +1,6 @@
-# ADR-0001: Padrão de engenharia — Qualidade de código (QCJ)
+# ADR-TIME-0001: Padrão de engenharia — Qualidade de código (QCJ)
 
-- **Status:** Proposta
+- **Status:** Aceita
 - **Tipo:** padrão
 - **Data:** 2026-12-02
 - **Responsáveis:** time de desenvolvimento (preencher nomes)
@@ -16,7 +16,7 @@ Código legível, imutável e simples reduz o custo de revisão e de manutençã
 
 ## Decisão
 
-O time adota as 22 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-0001) · arquivo:linha`.
+O time adota as 22 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0001) · arquivo:linha`.
 
 ### Regras verificáveis
 
@@ -98,15 +98,15 @@ void fechar(Pedido p, OpcoesFechamento opcoes) { // cada etapa é um método peq
 ## Consequências
 
 - **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
-- **Custos aceitos:** disciplina para seguir as regras 3 obrigatórias (DEVE/NÃO DEVE) e registrar exceções com motivo.
+- **Custos aceitos:** disciplina para seguir as 3 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
 
 ## Ajustes do projeto
 
-Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**.
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
 
 | ID | Ajuste | Motivo |
 |---|---|---|
-| — | nenhum | defaults adotados sem ajustes em 2026-12-02 |
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0001)` |
 
 ## Evidência e verificação
 
@@ -115,4 +115,4 @@ Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revi
 
 ## Gatilhos de revisão
 
-Equipe adotar nova versão do Java (feature final nova) ou três ajustes pedidos para a mesma regra RECOMENDADO em um trimestre. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `QCJ`.
+Equipe adotar nova versão do Java (feature final nova) mudança relevante no registro de regras de qualidade. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `QCJ`.

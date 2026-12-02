@@ -4,6 +4,10 @@ Leia este arquivo quando configurar headers de segurança (CSP, HSTS, X-Frame-Op
 
 ## Headers de segurança
 
+Headers (`SEG-HDR-01`) são **DEVERIA / Importante / ajustável**: configure CSP, HSTS e `frame-ancestors`/`X-Frame-Options` na `SecurityFilterChain`.
+Tráfego externo só por HTTPS (`SEG-TLS-01`, DEVERIA / Importante / ajustável): TLS terminado no LB/gateway ou na aplicação, sem endpoint HTTP aberto
+à internet; HTTP só redireciona para HTTPS, e o HSTS acima só vale sobre HTTPS.
+
 Não existem propriedades `spring.security.headers.*` no Spring Boot; configure os headers via `SecurityFilterChain`.
 
 ```java
@@ -55,7 +59,8 @@ CorsConfigurationSource corsConfig() {
 
 ## Error handling
 
-**Error handling — não exponha stack trace em produção:**
+**Error handling — não exponha stack trace, mensagem de exceção nem detalhe de SQL/infra na resposta (`SEG-TRC-01`, NÃO DEVE — Crítico);
+os detalhes ficam só no log, com `traceId`:**
 
 ```yaml
 server:

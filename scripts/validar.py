@@ -320,6 +320,32 @@ def validar_adrs_time():
         for rid in re.findall(r"`(" + ID_RE + r")`", ajustes):
             if rid in reg and reg[rid][2].lower() != "sim":
                 erro(f"{rel(f)}: ajuste em regra não ajustável: {rid}")
+    # índice: total de regras
+    mt = re.search(r"Total: (\d+) regras", indice)
+    if not mt or int(mt.group(1)) != len(reg):
+        erro(f"docs/ADrsTeam/README.md: Total {mt.group(1) if mt else '?'} difere do registro ({len(reg)}); rode scripts/gerar_adrs_time.py")
+    # checklist-pr: exatamente as regras DEVE / NÃO DEVE
+    cpr = pasta / "checklist-pr.md"
+    if cpr.exists():
+        no_pr = set(re.findall(r"`(" + ID_RE + r")`", ler(cpr)))
+        criticas = {i for i, v in reg.items() if v[0] in ("DEVE", "NÃO DEVE")}
+        if no_pr != criticas:
+            erro(f"docs/ADrsTeam/checklist-pr.md diverge das regras DEVE/NÃO DEVE: {sorted(no_pr ^ criticas)[:5]}")
+    # exemplos ❌/✅ citam ID do prefixo da própria ADR e ADR de time usa a citação ADR-TIME
+    for f in sorted(pasta.glob("[0-9][0-9][0-9][0-9]-*.md")):
+        t = ler(f)
+        pref = re.search(r"\*\*Assunto/prefixo:\*\*.*`([A-Z]{2,4})`", t)
+        for ex in re.findall(r"\*\*[❌✅] (" + ID_RE + r")\*\*", t):
+            if pref and ex.split("-")[0] != pref.group(1):
+                erro(f"{rel(f)}: exemplo com ID de outro prefixo: {ex}")
+        if re.search(r"\(ADR-\d{4}\)", t):
+            erro(f"{rel(f)}: citação ambígua (use ADR-TIME-NNNN para ADR de time)")
+    # cópia embutida na skill de review deve ser idêntica
+    emb = RAIZ / "skills" / "revisao-de-codigo-java" / "assets" / "adrs-time"
+    nomes_orig = sorted(x.name for x in pasta.glob("*.md"))
+    nomes_emb = sorted(x.name for x in emb.glob("*.md")) if emb.is_dir() else []
+    if nomes_orig != nomes_emb or any(ler(pasta / n) != ler(emb / n) for n in nomes_orig if (emb / n).exists()):
+        erro("skills/revisao-de-codigo-java/assets/adrs-time difere de docs/ADrsTeam (rode scripts/gerar_adrs_time.py)")
     # todo ID do registro deve estar coberto por alguma ADR de time (escopo: 16 assuntos)
     if vistos:
         faltam = sorted(set(reg) - vistos)

@@ -31,12 +31,13 @@ public final class ConsumidorSqsLimitado implements AutoCloseable {
     private final IntFunction<Duration> atrasoReentrega;
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final ScheduledExecutorService renovador = Executors.newSingleThreadScheduledExecutor();
+    // RES-FIL-01: fila limitada na prática — só entra uma conclusão por mensagem em voo, e o voo é limitado por limiteEmVoo.
     private final LinkedBlockingQueue<Conclusao> conclusoes = new LinkedBlockingQueue<>();
     private int emVoo;
 
     private record Conclusao(Message mensagem, ConsumoControlado.Resultado resultado) {}
 
-    /** Reentrega imediata (atraso zero); prefira o construtor com atraso por número de recebimentos. */
+    /** Reentrega imediata (atraso zero, didático); prefira o construtor com atraso por número de recebimentos, com backoff e jitter (RES-RTY-01). */
     public ConsumidorSqsLimitado(SqsClient sqs, String filaUrl, ConsumoControlado<Message> controle,
                                  int limiteEmVoo, Duration visibilidade, Duration esperaLongPoll) {
         this(sqs, filaUrl, controle, limiteEmVoo, visibilidade, esperaLongPoll, recebimentos -> Duration.ZERO);

@@ -59,7 +59,13 @@ sequenceDiagram
   ordem por agregado exige particionar o trabalho (ex.: `FOR UPDATE SKIP LOCKED` por agregado ou um relay por
   partição) — ou aceitar e documentar a desordem.
 - **Conexão** (`MSG-OUT-02`)**:** não segure conexão do banco durante a publicação (I/O externo); selecione, solte, publique, marque.
-- **Limpeza:** apague/arquive publicados após retenção definida; a tabela não cresce sem limite.
+- **Limpeza** (`MSG-OUT-02`)**:** apague/arquive publicados após retenção definida; a tabela não cresce sem limite.
+
+  ```sql
+  -- job diário: remove eventos publicados há mais de 7 dias, em lotes para não segurar lock longo
+  DELETE FROM outbox WHERE id IN (
+      SELECT id FROM outbox WHERE publicado_em < now() - interval '7 days' LIMIT 1000);
+  ```
 - **CDC** (Debezium lendo o WAL) é alternativa ao relay por polling, com operação própria.
 
 Implementação: [PublicadorOutbox](../assets/exemplos/PublicadorOutbox.java).
@@ -75,7 +81,7 @@ idempotência). Reentrega, rebalance e replay passam a ser seguros. Prova integr
 — falhas depois do efeito e antes do commit geram reprocessamento, mas o número de pedidos permanece igual ao de
 eventos.
 
-## Saga e compensação
+## Saga e compensação (recomendação do foundry, fora do registro)
 
 Quando o efeito atravessa serviços, cada passo é local + evento; falhas disparam **compensações** (que também
 podem falhar e precisam ser idempotentes). Compensação não é rollback ACID: estados intermediários ficam visíveis
@@ -87,12 +93,21 @@ e precisam de nome, timeout e reconciliação.
 |---|---|
 | O que vai para a quarentena | Falha permanente e tentativas esgotadas — com causa, origem, horário e tentativa |
 | Retenção | Maior que a da fila/tópico de origem; dono definido |
-| Acesso | Dados de negócio/PII: acesso restrito e auditado |
+| Acesso (recomendação do foundry, fora do registro) | Dados de negócio/PII: acesso restrito e auditado |
 | Quarentena indisponível | Não confirmar a mensagem original |
 | Replay (`MSG-RPL-01`) | Depois da correção da causa, **em taxa limitada**, com o destino saudável e idempotência garantida |
 | Ordem no replay | Mensagens de um agregado podem ter sido ultrapassadas; o consumidor precisa tolerar (versão/sequência) |
 
-Replay sem limite de taxa é um novo pico: o sistema recém-recuperado volta a cair. Implementação:
+Replay sem limite de taxa é um novo pico: o sistema recém-recuperado volta a cair. No SQS, o redrive nativo já
+aceita limite de taxa (`MSG-RPL-01`):
+
+```bash
+# devolve da DLQ para a fila de origem a no máximo 50 mensagens/s, depois de corrigir a causa
+aws sqs start-message-move-task --source-arn "$ARN_DLQ" --destination-arn "$ARN_FILA" \
+  --max-number-of-messages-per-second 50
+```
+
+Implementação:
 [ReplayControlado](../assets/exemplos/ReplayControlado.java)
 com [ReplayControladoTest](../assets/exemplos/ReplayControladoTest.java)
 (respeita a taxa do destino; falha do destino não perde o item).

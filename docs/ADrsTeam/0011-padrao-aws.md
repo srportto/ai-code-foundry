@@ -1,6 +1,6 @@
-# ADR-0011: Padrão de engenharia — AWS (AWS)
+# ADR-TIME-0011: Padrão de engenharia — AWS (AWS)
 
-- **Status:** Proposta
+- **Status:** Aceita
 - **Tipo:** padrão
 - **Data:** 2026-12-02
 - **Responsáveis:** time de desenvolvimento (preencher nomes)
@@ -16,7 +16,7 @@ Exposição de rede e identidade na AWS têm alto raio de impacto. Os combinados
 
 ## Decisão
 
-O time adota as 11 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-0011) · arquivo:linha`.
+O time adota as 11 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0011) · arquivo:linha`.
 
 ### Regras verificáveis
 
@@ -30,7 +30,7 @@ O time adota as 11 regras abaixo. Em code review (pessoa ou IA), o achado cita o
 | `AWS-NET-02` | Security group do serviço aceitando entrada de `0.0.0.0/0` (ou `::/0`) | NÃO DEVE | Crítico | não |
 | `AWS-NET-03` | Timeout de integração do gateway maior que o deadline do serviço e menor que o timeout do cliente | DEVERIA | Importante | não |
 | `AWS-NET-04` | Health check do target group em HTTP na readiness da aplicação | DEVERIA | Importante | não |
-| `AWS-NET-05` | `deregistration_delay` do target group maior ou igual ao tempo de encerramento da aplicação | DEVERIA | Importante | não |
+| `AWS-NET-05` | `deregistration_delay` do target group menor que o tempo de encerramento da aplicação, ou default de 300 s acima do `terminationGracePeriodSeconds` | DEVERIA | Importante | não |
 | `AWS-NET-06` | Stage do API Gateway com throttling e access log | DEVERIA | Importante | sim |
 | `AWS-OWN-01` | Fila SQS ponto a ponto e sua DLQ declaradas no repositório do consumidor; produtor só com `sqs:SendMessage` no ARN recebido | DEVERIA | Importante | sim |
 
@@ -40,12 +40,12 @@ Definição completa (como detectar, o que não é violação, prova): checklist
 
 **❌ AWS-NET-01**
 ```
-ingress { cidr_blocks = ["0.0.0.0/0"] from_port = 8080 } # serviço interno exposto
+resource "aws_lb" "pagamentos" { internal = false } # LB público: contorna o API Gateway
 ```
 
 **✅ AWS-NET-01**
 ```
-ingress { security_groups = [aws_security_group.alb.id] from_port = 8080 }
+resource "aws_lb" "pagamentos" { internal = true } # só o API Gateway (VPC Link) alcança o serviço
 ```
 
 ## Alternativas consideradas
@@ -57,15 +57,15 @@ ingress { security_groups = [aws_security_group.alb.id] from_port = 8080 }
 ## Consequências
 
 - **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
-- **Custos aceitos:** disciplina para seguir as regras 4 obrigatórias (DEVE/NÃO DEVE) e registrar exceções com motivo.
+- **Custos aceitos:** disciplina para seguir as 4 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
 
 ## Ajustes do projeto
 
-Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**.
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
 
 | ID | Ajuste | Motivo |
 |---|---|---|
-| — | nenhum | defaults adotados sem ajustes em 2026-12-02 |
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0011)` |
 
 ## Evidência e verificação
 

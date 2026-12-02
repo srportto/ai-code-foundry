@@ -50,6 +50,14 @@ class TesteHooks(unittest.TestCase):
         self.assertIn("ADR-0001", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
 
 
+    def test_sessao_lista_adrs_de_time_embutidas_sem_pasta_no_projeto(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            r = rodar("contexto_adrs.py", {}, {"DEVIN_PROJECT_DIR": d})
+            ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("ADR-TIME", ctx)
+            self.assertIn("ADR-TIME-0005", ctx)
+
     def test_sessao_inclui_adrs_de_time_somente_aceitas(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

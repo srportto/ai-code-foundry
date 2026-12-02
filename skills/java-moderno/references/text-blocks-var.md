@@ -67,4 +67,4 @@ String json = """
 ```
 
 Use `\` no fim da linha para continuar sem quebra e `\s` para preservar espaço final. Interpolar dado de usuário em
-SQL continua proibido: text block não substitui query parametrizada.
+SQL continua sendo `NÃO DEVE` (`SEG-SQL-01`, Crítico, não ajustável): text block não substitui query parametrizada.

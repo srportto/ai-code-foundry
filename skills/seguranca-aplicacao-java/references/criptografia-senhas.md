@@ -2,8 +2,9 @@
 
 Leia este arquivo quando for armazenar senha, escolher algoritmo de hash, proteger dado sensível em repouso (CPF, cartão) ou decidir onde guardar segredos.
 
-**Regra de ouro:** hash de senha com **bcrypt** (cost ≥ 10) ou **argon2id** — nunca MD5/SHA-1/
-SHA-256 unsalted, nunca reversível ("encrypt" simétrico de senha).
+**Regra de ouro (`SEG-SEN-01`, NÃO DEVE — Crítico):** hash de senha com **bcrypt** (strength/cost ≥ 10) ou **argon2id** — nunca
+MD5/SHA-1, nem SHA-256 sem salt e sem fator de custo (rápido demais e idêntico para senhas iguais), nunca reversível
+("encrypt" simétrico de senha).
 
 ```java
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;

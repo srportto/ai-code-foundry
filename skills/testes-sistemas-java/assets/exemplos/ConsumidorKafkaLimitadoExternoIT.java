@@ -154,6 +154,7 @@ class ConsumidorKafkaLimitadoExternoIT {
         long limite = System.nanoTime() + Duration.ofSeconds(90).toNanos();
         while (!condicao.getAsBoolean()) {
             if (System.nanoTime() > limite) throw new AssertionError("Condição não atingida em 90 s; pedidos=" + pedidos());
+            // poll com prazo (não é sincronização por sleep fixo: TST-SLP-01 não se aplica)
             Thread.sleep(100);
         }
     }

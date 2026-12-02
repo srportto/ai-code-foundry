@@ -96,29 +96,26 @@ Exemplos Java relacionados (`assets/exemplos/`, ilustrativos):
 [`ControleConcorrencia`](assets/exemplos/ControleConcorrencia.java)
 (limite de concorrência sobre recurso escasso, como o pool).
 
-## Regras obrigatórias (constraints)
+## Regras e recomendações
 
-## MUST DO
-- Capture `EXPLAIN (ANALYZE, BUFFERS)` **antes** de otimizar — essa é a baseline.
-- Meça performance antes e depois de cada mudança.
-- Crie índices com `CONCURRENTLY` (PostgreSQL) para evitar table locks.
-- Teste em não-produção; reverta se write performance ou replication lag piorar.
-- Documente toda decisão de otimização com métricas antes/depois.
+Níveis do registro (ADR-TIME-0010, `DAD-*`): **DEVE / NÃO DEVE** (Crítico, não ajustáveis) — `DAD-RPL-01` (nunca decidir ou ler-o-que-gravou
+em réplica), `DAD-DDL-01` (schema só por migration em produção); **DEVERIA / NÃO DEVERIA** (Importante) — `DAD-IDX-01`
+(índice sem `CONCURRENTLY` em tabela grande e em uso é NÃO DEVERIA; exceções: tabela vazia/pequena, tabela-pai particionada,
+migration offline), `DAD-POL-01` (orçamento de conexões, não ajustável), `DAD-MIG-01`, `DAD-TRX-01`.
+
+### Boas práticas do foundry (fora do registro, recomendação)
+- Capture `EXPLAIN (ANALYZE, BUFFERS)` **antes** de otimizar — essa é a baseline; meça antes e depois de cada mudança.
+- Prefira `CREATE INDEX CONCURRENTLY` (PostgreSQL) para evitar table locks (`DAD-IDX-01`; veja as exceções acima).
+- Teste em não-produção; reverta se write performance ou replication lag piorar. Documente decisões com métricas antes/depois.
 - Rode `ANALYZE` após mudanças em massa para atualizar estatísticas.
-- Use connection pooling e some o pool de **todas** as réplicas contra o orçamento do banco.
-- Defina timeouts de aquisição de conexão, consulta e transação ociosa.
+- Use connection pooling e some o pool de **todas** as réplicas contra o orçamento do banco (`DAD-POL-01`); defina timeouts de aquisição, consulta e transação ociosa.
 - Separe orientações de PostgreSQL e MySQL; não aplique sintaxe/recurso de um ao outro.
-- Use prepared statements para prevenir SQL injection.
+- Use prepared statements (`SEG-SQL-01`: nunca concatene entrada em SQL).
 
-## MUST NOT DO
-- Aplique otimizações sem baseline medida.
-- Crie índices redundantes ou não usados.
-- Faça múltiplas mudanças simultâneas (impossível atribuir impacto).
-- Ignore write amplification causado por índices novos.
-- Negligence VACUUM / manutenção de estatísticas.
-- Use `SELECT *` em produção.
-- Use `cursor` quando set-based operations funcionam.
-- Desabilite autovacuum globalmente.
+### Evite (recomendação do foundry)
+- Otimizar sem baseline medida; criar índices redundantes ou não usados; fazer várias mudanças simultâneas (impossível atribuir impacto).
+- Ignorar write amplification de índices novos; negligenciar VACUUM/estatísticas; desabilitar autovacuum globalmente.
+- `SELECT *` em produção; `cursor` quando operações em conjunto resolvem.
 
 ## Quem aplica o quê
 

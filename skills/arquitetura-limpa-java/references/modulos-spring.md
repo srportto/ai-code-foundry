@@ -56,7 +56,7 @@ Onde cada proteção mora numa aplicação Spring em camadas (detalhes em `resil
 | Proteção | Onde | Observação |
 |---|---|---|
 | Limite de payload e paginação | borda HTTP (controller/config do servidor) | Rejeitar antes de alocar |
-| Admissão/load shedding | filtro ou interceptor de entrada | Rejeita com 503 cedo, por requisição lógica |
+| Admissão/load shedding | filtro ou interceptor de entrada | Rejeita com 503 + `Retry-After` cedo, por requisição lógica (`ERR-HTTP-03`) |
 | Quota por cliente/tenant | filtro de entrada, após autenticação | Identidade confiável; 429 + `Retry-After` |
 | Deadline, timeout, retry, breaker, bulkhead | adapter/cliente da dependência | Uma camada dona do retry; timeout no cliente HTTP/JDBC |
 | Idempotência de efeito | caso de uso + persistência na mesma transação | Restrição única arbitra corridas |

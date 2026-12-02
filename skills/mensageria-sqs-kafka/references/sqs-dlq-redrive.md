@@ -39,8 +39,8 @@ aws --endpoint-url=http://localhost:4566 sqs create-queue --queue-name fila-pedi
 ```
 
 `maxReceiveCount=3` é um default razoável, não universal: conte que **cada recebimento é uma tentativa** (inclusive
-os que expiraram por visibility timeout). A retenção da DLQ deve ser **maior** que a da fila principal, senão a
-mensagem pode expirar antes da investigação. O `java-revisor` (modo `auditoria`) reprova fila nova sem DLQ.
+os que expiraram por visibility timeout). A retenção da DLQ deve ser **maior** (recomendação do foundry, fora do registro) que a da fila principal, senão a
+mensagem pode expirar antes da investigação. Fila nova sem DLQ viola `MSG-SQS-01` (DEVE, Crítico) e reprova a `auditoria` do `java-revisor`.
 
 ### Visibility timeout e renovação
 
@@ -60,7 +60,7 @@ O backlog deve ficar **no broker**, não em fila em memória. Com `@SqsListener`
 ## Antes/depois: criação de fila em Java (AWS SDK v2, Floci local)
 
 ```java
-// ANTES: fila sem DLQ -> mensagem venenosa reentrega para sempre (reprovado: Crítico)
+// ANTES: fila sem DLQ -> mensagem venenosa reentrega para sempre (❌ viola MSG-SQS-01: Crítico)
 sqs.createQueue(r -> r.queueName("fila-pedidos"));
 ```
 

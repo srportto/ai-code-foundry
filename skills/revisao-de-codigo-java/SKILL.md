@@ -66,13 +66,13 @@ fonte de verdade usada tanto para autorrevisão quanto pelos agents `java-reviso
 
 ### Decisão: tabela-resumo dos 10 grupos
 
-Cada linha resume o item, a severidade usual e os IDs das regras; a definição verificável (como detectar, o que
+A severidade vale **por ID** (coluna Severidade do registro); a "usual" do grupo é só um guia. Cada linha resume o item, a severidade usual e os IDs das regras; a definição verificável (como detectar, o que
 não é violação, prova) está na tabela "Regras verificáveis" da reference ligada.
 
 | # | Grupo | O que verificar (uma linha) | Severidade usual | Regras | Detalhe |
 |---|---|---|---|---|---|
-| 1 | Correção | `Optional.get()` sem checagem, exceção sem causa/contexto, recurso sem try-with-resources; `switch` com `default` sobre tipo fechado, record sem cópia defensiva, preview, entrypoint; exceção genérica, `catch` amplo | Crítico | `QCJ-OPT-01`, `ERR-CAU-01`, `QCJ-REC-01`, `QCJ-SWT-01`, `QCJ-IMU-02`, `QCJ-PRV-01`, `QCJ-ENT-01`, `ERR-EXC-01`, `ERR-CAT-01` | [checklist-correcao](references/checklist-correcao.md) |
-| 2 | Contrato HTTP | 400 sintaxe / 422 validação de campo e negócio / 500 técnico; erro só no handler central; DTO de borda imutável; `@Valid` no record; 429/503 com `Retry-After`; entidade fora do contrato; paginação com teto | Crítico | `ERR-HTTP-01`, `ERR-HTTP-02`, `ERR-HTTP-03`, `EST-DTO-01`, `EST-DTO-02`, `ERR-VAL-01`, `RES-PAG-01` | [checklist-contrato-http](references/checklist-contrato-http.md) |
+| 1 | Correção | `Optional.get()` sem checagem, exceção sem causa/contexto, recurso sem try-with-resources; `switch` com `default` sobre tipo fechado, record sem cópia defensiva, preview, entrypoint; exceção genérica, `catch` amplo | Crítico: `QCJ-OPT-01`, `ERR-CAU-01`, `QCJ-REC-01`, `QCJ-ENT-01`; Importante: `QCJ-SWT-01`, `QCJ-IMU-02`, `QCJ-PRV-01`, `ERR-EXC-01`, `ERR-CAT-01` (Crítico se engole a falha) | `QCJ-OPT-01`, `ERR-CAU-01`, `QCJ-REC-01`, `QCJ-SWT-01`, `QCJ-IMU-02`, `QCJ-PRV-01`, `QCJ-ENT-01`, `ERR-EXC-01`, `ERR-CAT-01` | [checklist-correcao](references/checklist-correcao.md) |
+| 2 | Contrato HTTP | 400 sintaxe / 422 validação de campo e negócio / 500 técnico; erro só no handler central; DTO de borda imutável; `@Valid` no record; 429/503 com `Retry-After`; entidade fora do contrato; paginação com teto | Crítico: `ERR-HTTP-01`; Importante: `ERR-HTTP-02`, `ERR-HTTP-03`, `EST-DTO-01`, `EST-DTO-02`, `ERR-VAL-01`, `RES-PAG-01` | `ERR-HTTP-01`, `ERR-HTTP-02`, `ERR-HTTP-03`, `EST-DTO-01`, `EST-DTO-02`, `ERR-VAL-01`, `RES-PAG-01` | [checklist-contrato-http](references/checklist-contrato-http.md) |
 | 3 | Imutabilidade | records para dados, `final`, sem setters desnecessários | Menor (Importante se quebra invariante) | `QCJ-IMU-01` | [checklist-estilo](references/checklist-estilo.md) |
 | 4 | Streams | pipeline curto, sem efeito colateral; loop quando for mais claro | Menor | `QCJ-STR-01` | [checklist-estilo](references/checklist-estilo.md) |
 | 5 | Nomenclatura | nomes grepáveis, sem `Handler`/`Util`/`Manager` genéricos, unidade no parâmetro | Menor | `QCJ-NOM-01`, `QCJ-VAR-01` | [checklist-estilo](references/checklist-estilo.md) |
@@ -89,10 +89,10 @@ não é violação, prova) está na tabela "Regras verificáveis" da reference l
 | 8.3 | Cache | queda do cache no banco, TTL, serialização, entidade no cache, stampede, cache como fonte de decisão, `@EnableCaching` | Crítico / Importante | `CCH-*` | [checklist-cache](references/checklist-cache.md) |
 | 9 | Logs | sem dado sensível (Crítico), com contexto, nível coerente | Crítico / Importante | `OBS-LOG-01`, `OBS-LOG-02`, `OBS-LOG-03`, `OBS-LOG-04` | [checklist-logs-arquitetura](references/checklist-logs-arquitetura.md) |
 | 10 | Arquitetura | camada correta, dependência para dentro, recurso externo via `port/out`, `@Transactional` no use case, papel das portas | Importante / Crítico | `EST-CAM-01`, `EST-DEP-01`, `EST-PRT-01`, `EST-TRX-01`, `EST-PRT-02` | [checklist-logs-arquitetura](references/checklist-logs-arquitetura.md) |
-| 11 | Dados | N+1, `EAGER`, paginação em memória, auto-invocação transacional, unicidade por constraint, concorrência, réplica, migrations, orçamento de conexões, índice; DynamoDB (`Scan`, cursor, escrita condicional, batch, GSI, partição quente, PITR/TTL) | Crítico / Importante | `DAD-*` | [checklist-dados](references/checklist-dados.md) |
-| 12 | Segurança | injeção, senha, segredo, CORS, CSRF, headers, JWT, SSRF, IDOR, desserialização, CVEs | Crítico | `SEG-*` | [checklist-seguranca](references/checklist-seguranca.md) |
-| 13 | Observabilidade | cardinalidade, tipo de métrica, `traceparent`, alerta por burn rate | Importante | `OBS-CRD-01`, `OBS-MET-01`, `OBS-TRC-01`, `OBS-ALR-01` | [checklist-observabilidade](references/checklist-observabilidade.md) |
-| 14 | Runtime e AWS | probes, memória × heap, imagem, tag, shutdown, recursos; IAM, criptografia, S3, tags | Crítico / Importante | `JVM-*`, `AWS-*` | [checklist-runtime-cloud](references/checklist-runtime-cloud.md) |
+| 11 | Dados | N+1, `EAGER`, paginação em memória, auto-invocação transacional, unicidade por constraint, concorrência, réplica, migrations, `ddl-auto: update` em produção (`DAD-DDL-01`, Crítico), orçamento de conexões, índice; DynamoDB (`Scan`, cursor, escrita condicional, batch, GSI, partição quente, PITR/TTL) | Crítico / Importante | `DAD-*` | [checklist-dados](references/checklist-dados.md) |
+| 12 | Segurança | injeção, senha, segredo, CORS, CSRF, JWT, SSRF, IDOR, desserialização, stack trace em erro (Crítico); headers, rate limit de autenticação, HTTPS, CVEs (Importante) | Crítico / Importante (por ID) | `SEG-SQL-01`, `SEG-SEN-01`, `SEG-SEC-01`, `SEG-COR-01`, `SEG-CSR-01`, `SEG-JWT-01`, `SEG-SSR-01`, `SEG-ACL-01`, `SEG-DSR-01`, `SEG-TRC-01`; `SEG-HDR-01`, `SEG-RLM-01`, `SEG-TLS-01`, `SEG-DEP-01` | [checklist-seguranca](references/checklist-seguranca.md) |
+| 13 | Observabilidade | cardinalidade, tipo de métrica, `traceparent`, alerta por burn rate, amostragem de trace por ambiente | Importante | `OBS-CRD-01`, `OBS-MET-01`, `OBS-TRC-01`, `OBS-ALR-01`, `OBS-SMP-01` | [checklist-observabilidade](references/checklist-observabilidade.md) |
+| 14 | Runtime e AWS | probes, porta de management (`JVM-MGT-01`), memória × heap, imagem, tag, shutdown, recursos; IAM, criptografia, S3, tags | Crítico / Importante (por ID) | `JVM-*`, `AWS-*` | [checklist-runtime-cloud](references/checklist-runtime-cloud.md) |
 | 15 | Configuração | default em placeholder de produção, `SPRING_PROFILES_ACTIVE` no deploy, valor local fora de perfil local/test, `@Value` espalhado, `optional:` em import remoto, Actuator exposto | Crítico / Importante | `CFG-*` | [checklist-configuracao](references/checklist-configuracao.md) |
 | 16 | Carga e performance | capacidade concluída com loop fechado, relatório só com média, aquecimento na medição, aceite sem SLO, só fase constante, limite de entrada sem teste no limite e limite + 1, caminho quente sem baseline | Importante / Menor | `CRG-*` | [checklist-carga](references/checklist-carga.md) |
 | 17 | Redução de custo | log group sem retenção, S3/ECR sem lifecycle, autoscaling sem teto, S3/DynamoDB via NAT sem gateway endpoint, `requests` sem medição, `gp2`, ambiente não produtivo 24x7 | Importante / Menor | `CUS-*` | [checklist-custo](references/checklist-custo.md) |
@@ -101,18 +101,22 @@ não é violação, prova) está na tabela "Regras verificáveis" da reference l
 
 Toda regra cobrável tem ID estável (`PREFIXO-AREA-NN`), nível normativo derivado da severidade (Crítico →
 DEVE/NÃO DEVE, Importante → DEVERIA/NÃO DEVERIA, Menor → RECOMENDADO) e a coluna `Ajustável`. Anatomia e
-prefixos: [anatomia da regra](../adr-padroes-java/references/anatomia-regra.md). Quando o projeto alvo tem ADR de
-padrão em `docs/ADRs/` (ou `docs/adr/`; gerada por `adr-padroes-java`), o achado cita `ID (ADR-NNNN)` e respeita os "Ajustes do
-projeto" **só** de regras `Ajustável: sim`; ajuste de regra `não` é ignorado e vira achado Importante sobre a
-ADR. Achado sem regra registrada pode ser reportado, marcado como "sem regra registrada".
+prefixos: [anatomia da regra](../adr-padroes-java/references/anatomia-regra.md).
+
+A revisão segue as **ADRs**: primeiro as do projeto alvo (`docs/ADRs/`, `docs/ADrsTeam/`, `docs/adr/`, `adr/`), depois as
+**ADRs de time embutidas** em `assets/adrs-time/` (16 ADRs `Aceita`, índice e `checklist-pr.md`), depois o registro.
+O achado cita `ID (ADR-NNNN)` (ADR do projeto) ou `ID (ADR-TIME-NNNN)` (ADR de time); ajuste do projeto só vale em regra
+`Ajustável: sim` e é feito por ADR do projeto; ajuste de regra `não` é ignorado e vira achado Importante. Achado sem regra
+registrada pode ser reportado, marcado como "sem regra registrada". Detalhes (precedência, mapa prefixo → ADR,
+gate de PR): [revisao-guiada-por-adr](references/revisao-guiada-por-adr.md).
 
 ## Passo a passo
 
 - [ ] Entender a intenção da mudança (Fluxo, passo 1).
 - [ ] Passar os 10 grupos da tabela, abrindo só a reference do grupo que o diff toca.
-- [ ] Descobrir e ler as ADRs do projeto alvo (`docs/ADRs/`, `docs/adr/`, `adr/`): só `Aceita`; montar a matriz diff → ADR ([revisao-guiada-por-adr](references/revisao-guiada-por-adr.md)).
-- [ ] Classificar cada achado por severidade, com ID da regra, `arquivo:linha` e o porquê (formato `Severidade · ID (ADR-NNNN) · arquivo:linha`).
-- [ ] Preencher a seção "Conformidade com ADRs" e apontar decisão arquitetural sem ADR (recomendar registrar a ADR com `arquiteto-sistemas`).
+- [ ] Descobrir as ADRs do projeto alvo e ler o `assets/adrs-time/README.md`: só `Aceita`; montar a matriz diff → ADR com o filtro de tecnologia ([revisao-guiada-por-adr](references/revisao-guiada-por-adr.md)).
+- [ ] Classificar cada achado por severidade, com ID da regra, `arquivo:linha` e o porquê (formato `Severidade · ID (ADR-NNNN | ADR-TIME-NNNN) · arquivo:linha`).
+- [ ] Preencher "Conformidade com ADRs" e o "Gate de PR (ADR de time)" (linhas DEVE/NÃO DEVE tocadas pelo diff); apontar decisão arquitetural sem ADR (recomendar registrar com `arquiteto-sistemas`).
 - [ ] Conferir a evidência executada (compilação, unitários, integração, carga) — teste não executado é pendência.
 - [ ] Montar o relatório no formato de [assets/relatorio-revisao.md](assets/relatorio-revisao.md).
 

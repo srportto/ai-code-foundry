@@ -130,7 +130,7 @@ resource "aws_vpc_endpoint" "dynamodb" {
 
 ## Right-sizing
 
-`CUS-RSZ-01`. `requests` de CPU e memória definem a reserva paga no nó. Dimensione pelo p95 medido mais uma margem (por exemplo 20%), com Container Insights ou Prometheus, e revise depois de um ensaio de carga (`CRG-GER-01` e `CRG-PCT-01` dizem como medir). A coerência entre `requests`, `limits` e a memória da JVM é `JVM-RES-01`. Serviço novo pode começar com valor declarado, desde que a revisão fique marcada.
+`CUS-RSZ-01`. `requests` de CPU e memória definem a reserva paga no nó. Dimensione pelo p95 medido mais uma margem (por exemplo 20%), com Container Insights ou Prometheus, e revise depois de um ensaio de carga (`CRG-GER-01` e `CRG-PCT-01` dizem como medir). A presença de `requests` e `limits` é `JVM-RES-01`; a coerência entre o limite de memória e o heap da JVM é `JVM-MEM-01`. Serviço novo pode começar com valor declarado, desde que a revisão fique marcada.
 
 ```yaml
 # Antes: valor "de segurança" sem medição

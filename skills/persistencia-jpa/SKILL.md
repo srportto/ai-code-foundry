@@ -81,9 +81,9 @@ de revisão apontando o anti-padrão, a severidade e a correção da reference c
 - `try/catch` em volta de `save(...)` (`DAD-LCK-01`) não pega `OptimisticLockingFailureException`: o flush acontece no
   commit; use `saveAndFlush` ou trate no handler central (409).
 - `existsBy...` seguido de `save(...)` (`DAD-UNQ-01`) é check-then-act: quem arbitra é a unique constraint criada na migration.
-- `@Data` em entidade, `FetchType.EAGER` em coleção (`DAD-EAG-01`) e `findAll()` sem `Pageable` são os três vilões clássicos.
+- `@Data` em entidade e `FetchType.EAGER` em coleção (`DAD-EAG-01`) e `findAll()` sem `Pageable` (`RES-PAG-01`, ADR-TIME-0007) são os três vilões clássicos.
 - `JOIN FETCH` de coleção com `Pageable` (`DAD-PAG-01`) pagina em memória.
-- Leitura de réplica (`DAD-RPL-01`) não serve para decisão de negócio nem para read-your-writes.
+- Leitura de réplica (`DAD-RPL-01`, NÃO DEVE, Crítico) não serve para decisão de negócio nem para read-your-writes; `readOnly = true` sozinho não decide o roteamento.
 - Pool de conexões e timeouts de aquisição: fonte única em
   [orcamento-conexoes](../banco-de-dados-performance/references/orcamento-conexoes.md).
 

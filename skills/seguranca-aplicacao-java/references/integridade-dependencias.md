@@ -5,8 +5,8 @@ Leia este arquivo quando tratar desserialização, migração de schema em produ
 ## A08 — Integridade
 
 - **Dependências:** escanear CVEs conhecidos — ver seção "Dependências vulneráveis (CVEs)" abaixo.
-- **Updates de schema:** Flyway/Liquibase com checksum verificado, nunca `ddl-auto: update` em
-  produção.
+- **Updates de schema** (`DAD-DDL-01`, NÃO DEVE — Crítico): Flyway/Liquibase com checksum verificado; `ddl-auto` `update`/`create`/`create-drop`
+  nunca em produção (`validate` ou `none`; `create-drop` só em perfil de teste).
 - **Deserialização** (`SEG-DSR-01`): nunca `ObjectInputStream`/`readObject` com dados do client; prefira JSON com
   Jackson (`@JsonIgnoreProperties(ignoreUnknown = true)`).
 
@@ -24,10 +24,10 @@ ResponseEntity<Void> criar(@Valid @RequestBody PedidoRequest req) { /* ... */ re
 ```
 
 ```yaml
-# ANTES - Hibernate altera o schema sozinho em producao (sem revisao, sem rollback)
+# ❌ ANTES (DAD-DDL-01) - Hibernate altera o schema sozinho em producao (sem revisao, sem rollback)
 spring.jpa.hibernate.ddl-auto: update
 
-# DEPOIS - schema so muda por migration versionada e validada
+# ✅ DEPOIS - schema so muda por migration versionada e validada
 spring:
   jpa:
     hibernate:
