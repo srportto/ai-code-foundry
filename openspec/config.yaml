@@ -1,0 +1,21 @@
+schema: spec-driven
+
+# Contexto injetado nos artefatos de cada change.
+context: |
+  Repositório: ai-code-foundry — plugin "foundry" do Devin CLI (skills, subagents, rules, hooks).
+  Idioma: português (PT-BR); termos técnicos, nomes de campos e exemplos nativamente em inglês ficam em inglês.
+  Estrutura: skills/<nome>/SKILL.md, agents/<nome>.md (formato Devin), rules/, hooks.json + hooks/, docs/ADRs/,
+  scripts/validar.py (validador), .devin-plugin/plugin.json.
+  Decisões: docs/ADRs/ (template único em 0000-template.md).
+  Verificação: python scripts/validar.py e python -m unittest discover -s hooks -p "teste_*.py".
+
+rules:
+  proposal:
+    - Diga o impacto sobre skills, agents, hooks e compatibilidade com o Devin CLI.
+    - Se houver decisão difícil de reverter, planeje uma ADR em docs/ADRs/.
+  specs:
+    - Requisitos verificáveis por scripts/validar.py ou por teste de hook, quando possível.
+  design:
+    - Cite a página da documentação do Devin que sustenta a escolha (https://docs.devin.ai/cli).
+  tasks:
+    - A última tarefa sempre roda scripts/validar.py e os testes de hooks.

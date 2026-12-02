@@ -1,0 +1,12 @@
+{
+  "name": "foundry",
+  "version": "1.0.0",
+  "description": "Skills, subagents, rules e hooks (Java/Spring, arquitetura, resiliência, code review guiado por ADR) para o Devin CLI.",
+  "author": "srportto",
+  "homepage": "https://github.com/srportto/ai-code-foundry",
+  "repository": "https://github.com/srportto/ai-code-foundry",
+  "license": "MIT",
+  "keywords": ["java", "spring-boot", "code-review", "adr", "arquitetura", "resiliencia", "devin"],
+  "platforms": ["local"],
+  "skills": ["skills"]
+}

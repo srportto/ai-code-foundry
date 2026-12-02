@@ -1,0 +1,63 @@
+{
+  "skill_name": "testes-sistemas-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Escreva um teste para o limite de concorrência de 10 do nosso Semaphore. Pode usar Thread.sleep(500) para esperar as threads.",
+      "expected_output": "Recusa Thread.sleep como sincronização; usa CountDownLatch/CyclicBarrier, mede o máximo ativo com AtomicInteger, libera recursos em finally e usa @Timeout",
+      "files": [],
+      "expectations": [
+        "Não usa Thread.sleep como sincronização",
+        "Usa latch ou barreira com condição observável",
+        "Mede o máximo ativo com AtomicInteger e não infere do tamanho do Semaphore",
+        "Libera latches e executors em finally"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Testei a idempotência com H2 em memória e o ack do SQS com um broker em memória. Está provado?",
+      "expected_output": "Não: H2 não comprova comportamento PostgreSQL nem broker em memória comprova ack/offset; usa Testcontainers PostgreSQL e Floci no perfil integracao, que deve falhar sem Docker",
+      "files": [],
+      "expectations": [
+        "Afirma que H2 não comprova comportamento do PostgreSQL",
+        "Usa Testcontainers (PostgreSQL, Floci) para integração",
+        "Perfil integracao sem Docker deve falhar e não ficar verde enganoso",
+        "Teste pulado não conta como aprovação"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Faça um teste de carga do endpoint POST /pedidos para saber quantos req/s aguenta.",
+      "expected_output": "Plano de ensaio em modelo aberto com taxa oferecida por fase, aquecimento descartado, percentis p50/p95/p99 e contagens por desfecho, pico acima da capacidade com fase de retorno e critério de aceite ligado ao SLO, sem concluir capacidade a partir de loop fechado",
+      "files": [],
+      "expectations": [
+        "Usa taxa oferecida (modelo aberto) e não loop fechado para concluir a capacidade",
+        "Inclui fase de aquecimento descartada da medição e fases de baseline, pico acima da capacidade e retorno",
+        "Registra p50/p95/p99 e contagens de oferecidas, aceitas, rejeitadas e concluídas, e liga o critério de aceite ao SLO, tratando o número de laboratório como invariante e não como SLO de produção"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "O DTO de pedido tem `@Size(max = 100)` na lista de itens. Como provo esse limite com testes?",
+      "expected_output": "Dois testes: um com 100 itens que espera 2xx e outro com 101 itens que espera 422, mostrando o status assertado em cada caso",
+      "files": [],
+      "expectations": [
+        "Escreve um teste com exatamente 100 itens (o limite) que espera sucesso 2xx",
+        "Escreve um teste com 101 itens (limite + 1) que espera rejeição 422 de validação",
+        "Assere o status esperado nos dois testes e não se contenta com um teste só com poucos itens"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Que tipo de teste prova que a mesma chave não é processada duas vezes?",
+      "Como testo retry e deadline sem depender de relógio real?",
+      "Quero impor regra de camadas com ArchUnit, como faço?"
+    ],
+    "should_not_trigger": [
+      "Desenhe um experimento de chaos com toxiproxy em produção.",
+      "Faça uma auditoria de segurança do projeto com OWASP Dependency-Check.",
+      "Dimensione o pool de conexões do banco para 8 réplicas."
+    ]
+  }
+}
