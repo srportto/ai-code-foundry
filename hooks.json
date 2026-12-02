@@ -1,0 +1,12 @@
+{
+  "SessionStart": [
+    { "hooks": [ { "type": "command", "command": "python hooks/contexto_adrs.py", "timeout": 10 } ] }
+  ],
+  "PreToolUse": [
+    { "matcher": "exec", "hooks": [ { "type": "command", "command": "python hooks/guarda_exec.py", "timeout": 10 } ] }
+  ],
+  "PostToolUse": [
+    { "matcher": "exec", "hooks": [ { "type": "command", "command": "python hooks/evidencia_build.py", "timeout": 10 } ] },
+    { "matcher": "edit", "hooks": [ { "type": "command", "command": "python hooks/lembrete_revisao.py", "timeout": 10 } ] }
+  ]
+}

@@ -1,0 +1,122 @@
+# Regras de alerta Prometheus: RED (taxa, erros, duração) e saturação.
+# Ajuste limiares, janelas e o rótulo "application" ao serviço.
+# Explicação, burn rate e runbook: references/slo-saturacao-java.md.
+# Regra de cardinalidade: nenhum rótulo de traceId, id de pedido/usuário ou mensagem de erro.
+groups:
+  - name: app-red.rules
+    rules:
+      # Erros: razão de respostas 5xx por endpoint (uri é o template, conjunto fechado).
+      - alert: HighErrorRate
+        expr: |
+          sum by (uri) (rate(http_server_requests_seconds_count{application="pedidos", status=~"5.."}[5m]))
+          / sum by (uri) (rate(http_server_requests_seconds_count{application="pedidos"}[5m])) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Taxa de erro acima de 5% em {{ $labels.uri }} por 2 minutos"
+          runbook_url: "https://runbooks.exemplo.com/pedidos/taxa-de-erro"
+      # Duração: p99 por endpoint (exige percentiles-histogram habilitado).
+      - alert: HighP99Latency
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le, uri) (rate(http_server_requests_seconds_bucket{application="pedidos"}[5m]))
+          ) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 acima de 1s em {{ $labels.uri }}"
+      # Taxa: queda abrupta de tráfego costuma indicar falha a montante.
+      - alert: QuedaDeTrafego
+        expr: |
+          sum(rate(http_server_requests_seconds_count{application="pedidos"}[5m]))
+          < 0.2 * sum(rate(http_server_requests_seconds_count{application="pedidos"}[5m] offset 1h))
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tráfego caiu mais de 80% em relação a 1 hora atrás"
+
+  - name: app-slo.rules
+    rules:
+      # Razões de erro pré-calculadas (SLO 99,9%: orçamento de 0,001).
+      - record: checkout:erro_ratio:rate5m
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[5m]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[5m])))
+      - record: checkout:erro_ratio:rate1h
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[1h]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[1h])))
+      - record: checkout:erro_ratio:rate30m
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[30m]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[30m])))
+      - record: checkout:erro_ratio:rate6h
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[6h]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[6h])))
+      - record: checkout:erro_ratio:rate3d
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[3d]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[3d])))
+      # Burn rate por janela longa e curta (tabela de references/slo-saturacao-java.md); `for` evita disparo por pico curto (OBS-ALR-01).
+      - alert: CheckoutConsumoRapidoDoOrcamento      # 14,4x: 1h e 5min (2% do orçamento)
+        expr: checkout:erro_ratio:rate1h > (14.4 * 0.001) and checkout:erro_ratio:rate5m > (14.4 * 0.001)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Checkout consumindo o orçamento de erro 14x mais rápido que o sustentável"
+          runbook_url: "https://runbooks.exemplo.com/checkout/orcamento-de-erro"
+      - alert: CheckoutConsumoAceleradoDoOrcamento   # 6x: 6h e 30min (5% do orçamento)
+        expr: checkout:erro_ratio:rate6h > (6 * 0.001) and checkout:erro_ratio:rate30m > (6 * 0.001)
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          summary: "Checkout consumindo o orçamento de erro 6x mais rápido que o sustentável"
+          runbook_url: "https://runbooks.exemplo.com/checkout/orcamento-de-erro"
+      - alert: CheckoutConsumoLentoDoOrcamento       # 1x: 3d e 6h (10% do orçamento), vira ticket
+        expr: checkout:erro_ratio:rate3d > (1 * 0.001) and checkout:erro_ratio:rate6h > (1 * 0.001)
+        for: 1h
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Checkout consumindo o orçamento de erro no ritmo sustentável ou acima há 3 dias"
+          runbook_url: "https://runbooks.exemplo.com/checkout/orcamento-de-erro"
+
+  - name: app-saturacao.rules
+    rules:
+      # Rejeição por saturação (429/503) entra como resultado, não como ausência.
+      - alert: RejeicoesCrescentes
+        expr: |
+          sum by (operacao) (rate(app_requisicoes_seconds_count{resultado="rejeitada"}[5m]))
+          / sum by (operacao) (rate(app_requisicoes_seconds_count[5m])) > 0.02
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mais de 2% das requisições de {{ $labels.operacao }} rejeitadas por saturação"
+          runbook_url: "https://runbooks.exemplo.com/pedidos/saturacao"
+      # Pool de conexões: requisições esperando conexão.
+      - alert: PoolDeConexoesSaturado
+        expr: sum by (pool) (hikaricp_connections_pending) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Threads esperando conexão no pool {{ $labels.pool }} há 5 minutos"
+          runbook_url: "https://runbooks.exemplo.com/pedidos/pool-de-conexoes"
+      # Heap após GC alto antecede OutOfMemory e pausas longas.
+      - alert: HeapPosGcAlto
+        expr: |
+          sum by (application) (jvm_memory_used_bytes{area="heap"})
+          / sum by (application) (jvm_memory_max_bytes{area="heap"}) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Heap acima de 85% do máximo há 10 minutos"
+          runbook_url: "https://runbooks.exemplo.com/pedidos/heap"
