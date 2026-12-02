@@ -23,7 +23,8 @@ têm fonte única em [mensageria-sqs-kafka](../../mensageria-sqs-kafka/SKILL.md)
 `infrastructure/messaging/<Evento>KafkaListener` e `infrastructure/config/KafkaConsumerConfig` (o
 `DefaultErrorHandler` central mora aqui).
 
-**`application.yml`** (acrescente):
+**`application.yml`** (acrescente; propriedades da aplicação em `@ConfigurationProperties` + `@Validated`, `CFG-PRP-01`;
+sem placeholder com default, `CFG-DEF-01`; o broker local só em `application-local.yml`):
 
 ```yaml
 spring:
@@ -47,14 +48,14 @@ spring:
 
 ## Proteções e provas
 
-| Variante | Proteções obrigatórias | Prova mínima gerada |
+| Variante | Proteções (registro: `MSG-KAF-01`, `MSG-VOO-01`, `ERR-MSG-01`, `RES-RTY-01`, `RES-IDP-01` DEVE) | Prova mínima gerada |
 |---|---|---|
-| kafka-consumer | `max.poll.records` dimensionado, commit após efeito, `DefaultErrorHandler` com tentativas limitadas + DLT, idempotência | Reentrega não duplica efeito; DLT indisponível não commita |
+| kafka-consumer | `max.poll.records` dimensionado, commit após efeito, `DefaultErrorHandler` com tentativas limitadas, backoff com jitter + DLT, idempotência persistida | Reentrega não duplica efeito; DLT indisponível não commita |
 
 ## Antes / depois: erro tratado em um ponto, DLT, tentativas limitadas
 
 ```java
-// ANTES: catch dentro do listener engole a falha e o offset avança (mensagem perdida)
+// ❌ ANTES (ERR-MSG-01, ERR-CAT-01, MSG-DSC-01): catch dentro do listener engole a falha e o offset avança (mensagem perdida)
 @KafkaListener(topics = "pedidos")
 void consumir(String payload) {
     try {
@@ -66,7 +67,7 @@ void consumir(String payload) {
 ```
 
 ```java
-// DEPOIS: o listener só chama o caso de uso; a decisão de erro é do DefaultErrorHandler central
+// ✅ DEPOIS: o listener só chama o caso de uso; a decisão de erro é do DefaultErrorHandler central
 @KafkaListener(topics = "pedidos")
 void consumir(PedidoEvento evento) {
     useCase.processar(evento.paraComando());   // falha propaga ao handler central
@@ -76,7 +77,11 @@ void consumir(PedidoEvento evento) {
 @Bean
 DefaultErrorHandler errorHandler(KafkaTemplate<Object, Object> template) {
     var recoverer = new DeadLetterPublishingRecoverer(template);                 // vai para <topico>.DLT
-    var handler = new DefaultErrorHandler(recoverer, new FixedBackOff(1_000L, 3)); // 3 retentativas, depois DLT
+    var backoff = new ExponentialBackOffWithMaxRetries(3);                       // 3 retentativas, depois DLT
+    backoff.setInitialInterval(500L);
+    backoff.setMultiplier(2.0);
+    backoff.setJitter(200L);                                                     // jitter: retries não sincronizam (RES-RTY-01)
+    var handler = new DefaultErrorHandler(recoverer, backoff);
     handler.addNotRetryableExceptions(BusinessException.class);                  // falha permanente: DLT direto
     return handler;
 }

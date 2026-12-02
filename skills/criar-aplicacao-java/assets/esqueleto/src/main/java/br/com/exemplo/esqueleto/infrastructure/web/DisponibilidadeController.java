@@ -1,6 +1,5 @@
 package br.com.exemplo.esqueleto.infrastructure.web;
 
-import br.com.exemplo.esqueleto.domain.model.Disponibilidade;
 import br.com.exemplo.esqueleto.domain.port.in.ConsultarDisponibilidadeUseCase;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -16,7 +15,7 @@ public class DisponibilidadeController {
     }
 
     @GetMapping("/disponibilidade")
-    public Disponibilidade disponibilidade() {
-        return useCase.consultar();
+    public DisponibilidadeResponse disponibilidade() {
+        return DisponibilidadeResponse.de(useCase.consultar());
     }
 }

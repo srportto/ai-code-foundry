@@ -1,0 +1,6 @@
+# Perfil local (spring.profiles.default): único lugar para valores de desenvolvimento (CFG-LOC-01).
+# Não repita aqui o que o application.yml base já define; o que for específico de produção vem de variável de ambiente
+# no manifest, sem placeholder com default (CFG-DEF-01).
+logging:
+  level:
+    br.com.exemplo: DEBUG

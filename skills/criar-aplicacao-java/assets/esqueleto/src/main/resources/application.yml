@@ -3,6 +3,8 @@ spring:
   application:
     name: esqueleto-aplicacao   # RENOMEIE ao copiar; aparece no corpo de /disponibilidade
   profiles:
+    # Sem SPRING_PROFILES_ACTIVE o Spring usa 'local' (application-local.yml). Todo manifest de produção DEVE definir
+    # SPRING_PROFILES_ACTIVE explicitamente (CFG-PRF-01); valor de desenvolvimento só em application-local.yml (CFG-LOC-01).
     default: local
   lifecycle:
     timeout-per-shutdown-phase: 30s   # graceful shutdown: termina requisições em voo antes de encerrar
@@ -16,7 +18,7 @@ server:
 
 app:
   http:
-    limite-corpo: 1MB                 # limite real do corpo (JSON incluso): LimiteCorpoRequisicaoFilter → 413
+    limite-corpo: 1MB                 # HttpProperties (@ConfigurationProperties + @Validated, sem default no código); LimiteCorpoRequisicaoFilter → 413
 
 # Logs estruturados (JSON, uma linha por evento) — ver monitoramento-java/assets/application-observabilidade.yml
 logging:

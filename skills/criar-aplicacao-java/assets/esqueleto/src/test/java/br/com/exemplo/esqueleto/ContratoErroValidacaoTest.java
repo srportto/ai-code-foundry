@@ -61,6 +61,12 @@ class ContratoErroValidacaoTest {
             throw new BusinessException("estoque insuficiente");
         }
 
+        /** Falha não prevista: deve virar 500 em Problem Details, sem vazar a mensagem da causa. */
+        @GetMapping("/itens/inesperado")
+        String inesperado() {
+            throw new IllegalStateException("segredo-interno-123");
+        }
+
         /** Valor de retorno inválido é falha do servidor, não do cliente. */
         @GetMapping("/itens/retorno")
         @NotBlank
@@ -135,6 +141,25 @@ class ContratoErroValidacaoTest {
         var resposta = enviar(em("/itens/retorno").GET());
         assertEquals(500, resposta.statusCode(), resposta::body);
         assertFalse(resposta.body().contains("\"campos\""), resposta::body);
+    }
+
+    @Test
+    @DisplayName("exceção não prevista responde 500 em Problem Details sem vazar a causa")
+    void excecaoInesperada() throws Exception {
+        var resposta = enviar(em("/itens/inesperado").GET());
+        assertEquals(500, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+        assertFalse(resposta.body().contains("segredo-interno-123"), resposta::body);
+        assertFalse(resposta.body().contains("IllegalStateException"), resposta::body);
+        assertTrue(resposta.body().contains("Erro interno"), resposta::body);
+    }
+
+    @Test
+    @DisplayName("rota inexistente continua 404 (a rede de segurança 500 não engole erros do Spring MVC)")
+    void rotaInexistente() throws Exception {
+        var resposta = enviar(em("/nao-existe").GET());
+        assertEquals(404, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
     }
 
     @Test

@@ -15,7 +15,7 @@ metadata:
 
 # API REST Design (Java/Spring Boot)
 
-Guia de design de APIs REST aplicadas ao stack Java/Spring Boot deste repositório. Cobre desde
+Guia de design de APIs REST aplicadas ao stack Java/Spring Boot do foundry. Cobre desde
 modelagem de recursos e versionamento até o contrato HTTP concreto (status, Problem Details RFC 9457,
 paginação, HATEOAS, validação de borda).
 
@@ -45,7 +45,7 @@ serviços), use `arquitetura-limpa-java` (seção DDD) — esta skill é só o *
 |---|---|---|
 | Qual status devolver (400/422/409/429/503)? | Tabela de status e distinção de sobrecarga | [convencoes-rest](references/convencoes-rest.md) |
 | POST com repetição (pagamento/pedido)? | `Idempotency-Key` + 422/409 definido | [idempotencia-quotas-http](references/idempotencia-quotas-http.md) |
-| Lista grande ou feed? | Cursor em vez de offset; teto de página | [paginacao](references/paginacao.md) |
+| Lista grande ou feed? | Cursor em vez de offset; teto de página (`RES-PAG-01`, dona: esta skill) | [paginacao](references/paginacao.md) |
 | Formato de erro? | Problem Details (RFC 9457), não envelope próprio | [problem-details-rfc9457](references/problem-details-rfc9457.md) |
 | Cliente precisa descobrir transições? | HATEOAS (só API pública de longa duração) | [hateoas](references/hateoas.md) |
 | Começar um contrato? | Partir de `assets/openapi-base.yaml` | [openapi-31](references/openapi-31.md) |
@@ -72,12 +72,14 @@ serviços), use `arquitetura-limpa-java` (seção DDD) — esta skill é só o *
 ## Validação
 
 - `npx @redocly/cli lint openapi.yaml` sem erros; mock com Prism responde os exemplos.
-- Todo endpoint documenta 400/401/403/404/422 aplicáveis e, quando exposto sob carga, 429/503 com `Retry-After`.
+- Todo endpoint documenta 400/401/403/404/413/422/500 aplicáveis (500 e demais erros em `application/problem+json`) e,
+  quando exposto sob carga, 429/503 com `Retry-After` (`ERR-HTTP-03`).
 - POST sujeito a repetição declara `Idempotency-Key` e o status de payload divergente (422 ou 409).
 
 ## Gotchas
 
-- Misturar envelope customizado e Problem Details causa inconsistência: escolha **um**.
+- Não use envelope próprio de resposta/erro (`{success, data, error}`): erro é sempre Problem Details, montado só no handler
+  central (`ERR-HTTP-02`).
 - 400 é sintaxe (JSON ilegível, header ausente, tipo incompatível); 422 é validação de campo e regra de negócio
   (regra `ERR-HTTP-01`, distinção pelo corpo); não use 500 para validação.
 - 429 é culpa do cliente (quota); 503 é saturação do serviço e conta no SLO; ambos com `Retry-After` (`ERR-HTTP-03`).
@@ -88,7 +90,7 @@ serviços), use `arquitetura-limpa-java` (seção DDD) — esta skill é só o *
 
 | Arquivo | Quando ler |
 |---|---|
-| [references/convencoes-rest.md](references/convencoes-rest.md) | Envelope, mapeamento de status, sobrecarga/quotas, URL e versionamento nativo Boot 4 |
+| [references/convencoes-rest.md](references/convencoes-rest.md) | Formato de resposta/erro (sem envelope), mapeamento de status, sobrecarga/quotas, URL e versionamento nativo Boot 4 |
 | [references/idempotencia-quotas-http.md](references/idempotencia-quotas-http.md) | `Idempotency-Key`, 429 + `Retry-After`, 503 por admissão, deadline; aponta para [resiliencia-controle-fluxo-java](../resiliencia-controle-fluxo-java/references/capacidade-e-limites.md) e [cache-protecao-java](../spring-data-redis/references/cache-protecao-java.md) |
 | [references/paginacao.md](references/paginacao.md) | Payload de página, limite de tamanho, offset vs cursor |
 | [references/problem-details-rfc9457.md](references/problem-details-rfc9457.md) | Payload de erro RFC 9457 e handler global |
@@ -107,7 +109,6 @@ Exemplos Java relacionados (`assets/exemplos/`, ilustrativos):
 
 | Decisão | Opção A | Opção B | Quando escolher A | Quando escolher B |
 |---|---|---|---|---|
-| Envelope de resposta | Customizado (`{success, data, error, ...}`) | Problem Details (RFC 9457) | API interna, cliente único, quer timestamp em toda resposta | API pública/padrão IETF, múltiplos clientes, evolução a longo prazo |
 | Versionamento | Em path (`/api/v1`) | Em header (`Accept-Version`) | Cacheable, fácil de debugar (`curl /api/v1`) | "URLs limpas", múltiplas versões ativas simultaneamente |
 | Paginação | Offset (`page`/`size`) | Cursor (`?cursor=`) | UI com páginas numeradas, dataset pequeno | Feed infinito, dataset grande, inserts concorrentes |
 | Identificador | UUID | Long auto-incremento | Distribuído, sem enumeração | Humano-legível, debugging fácil |

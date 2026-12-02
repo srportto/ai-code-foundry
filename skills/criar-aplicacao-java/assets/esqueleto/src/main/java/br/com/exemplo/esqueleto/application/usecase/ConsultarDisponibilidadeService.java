@@ -2,18 +2,19 @@ package br.com.exemplo.esqueleto.application.usecase;
 
 import br.com.exemplo.esqueleto.domain.model.Disponibilidade;
 import br.com.exemplo.esqueleto.domain.port.in.ConsultarDisponibilidadeUseCase;
+import br.com.exemplo.esqueleto.domain.port.out.IdentidadeAplicacaoPort;
 
 /** Caso de uso sem anotação de framework; o bean é declarado em {@code infrastructure/config}. */
 public class ConsultarDisponibilidadeService implements ConsultarDisponibilidadeUseCase {
 
-    private final String nomeAplicacao;
+    private final IdentidadeAplicacaoPort identidade;
 
-    public ConsultarDisponibilidadeService(String nomeAplicacao) {
-        this.nomeAplicacao = nomeAplicacao;
+    public ConsultarDisponibilidadeService(IdentidadeAplicacaoPort identidade) {
+        this.identidade = identidade;
     }
 
     @Override
     public Disponibilidade consultar() {
-        return Disponibilidade.disponivel(nomeAplicacao);
+        return Disponibilidade.disponivel(identidade.nome());
     }
 }

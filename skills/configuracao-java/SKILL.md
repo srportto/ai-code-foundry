@@ -42,9 +42,12 @@ e como recebe variáveis; se há AWS (Parameter Store, Secrets Manager); quais e
 | É valor de desenvolvimento ou teste | `application-local.yml` / `application-test.yml` | `localhost`, emulador, credencial de teste |
 | É segredo (senha, token, chave) | Secret manager, importado por `spring.config.import` | `aws-secretsmanager:app/db` |
 
-Regras de bolso: nenhum valor de desenvolvimento no base (`CFG-LOC-01`); nenhum default em placeholder que vale
-em produção (`CFG-DEF-01`); segredo literal no código é `SEG-SEC-01` de `seguranca-aplicacao-java` (cite, não
-repita aqui).
+Regras de bolso: nenhum valor de desenvolvimento no base (`CFG-LOC-01`, DEVERIA; Crítico se credencial); nenhum default
+em placeholder que vale em produção, **inclusive no manifest** (variável de ConfigMap/Deployment/task definition com
+`${X:default}`; `CFG-DEF-01`, NÃO DEVE, Crítico); segredo literal no código é `SEG-SEC-01` de `seguranca-aplicacao-java`
+(cite, não repita aqui). Configuração **própria da aplicação** (`app.*`) vai em record `@ConfigurationProperties` +
+`@Validated` (`CFG-PRP-01`, DEVERIA, ajustável); o `@Value` fica restrito a propriedade única do framework, como
+`spring.application.name`. Propriedades do próprio Spring (`spring.*`) ficam no YAML sem record.
 
 ## Passo a passo
 
@@ -53,7 +56,8 @@ repita aqui).
 - [ ] Agrupe a configuração da aplicação em `@ConfigurationProperties` (record) com `@Validated` — `references/propriedades-tipadas.md`.
 - [ ] Segredos e parâmetros remotos por `spring.config.import`, sem `optional:` em produção — `references/segredos-aws.md`.
 - [ ] Declare `SPRING_PROFILES_ACTIVE` no manifest de produção (`CFG-PRF-01`).
-- [ ] Restrinja o Actuator a `health`/`info` (e métricas) — `references/segredos-aws.md`, seção Actuator (`CFG-ACT-01`).
+- [ ] Nunca exponha `env`, `configprops`, `heapdump` nem `*` sem proteção (`CFG-ACT-01`, NÃO DEVE); expor só `health`/`info`/métricas é a
+      recomendação do foundry (fora do registro) — `references/segredos-aws.md`, seção Actuator.
 - [ ] Prove: teste de contexto que sobe sem a variável e falha; `curl /actuator/env` responde 404.
 
 ## Saída
@@ -64,16 +68,17 @@ propriedades validados, `spring.config.import` e IAM mínimo quando há AWS, e a
 
 ## Perfis em uma linha
 
-O repositório mantém `spring.profiles.default: local` (decisão do time): o dev sobe sem configurar nada. Em troca,
-todo manifest de produção declara `SPRING_PROFILES_ACTIVE` (`CFG-PRF-01`); sem isso, produção carregaria
-`application-local.yml` em silêncio. Detalhes e antes/depois em `references/perfis-placeholders.md`.
+O esqueleto de `criar-aplicacao-java` mantém `spring.profiles.default: local` (convenção do foundry, pressuposto de
+`CFG-PRF-01`, não uma regra): o dev sobe sem configurar nada. Em troca, todo manifest de produção declara
+`SPRING_PROFILES_ACTIVE` (`CFG-PRF-01`, NÃO DEVE omitir); sem isso, produção carregaria `application-local.yml` em
+silêncio. O perfil de produção se chama `prod`. Detalhes e antes/depois em `references/perfis-placeholders.md`.
 
 ## Validação
 
 - Teste de contexto sem a variável obrigatória falha com mensagem do binder (`CFG-DEF-01`, `CFG-PRP-01`).
 - `kubectl get deploy -o yaml` mostra `SPRING_PROFILES_ACTIVE` (`CFG-PRF-01`).
 - `curl -i /actuator/env` responde 404 ou 401 (`CFG-ACT-01`).
-- Busca por `\$\{[^}]+:[^}]*\}` fora de `application-local.yml`/`-test.yml` não retorna nada.
+- Busca por `\$\{[^}]+:[^}]*\}` fora de `application-local.yml`/`-test.yml` **e nos manifests** (`k8s/`, task definition) não retorna nada.
 
 ## Gotchas (armadilhas)
 

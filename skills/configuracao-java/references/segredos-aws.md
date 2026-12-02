@@ -13,12 +13,12 @@ número de versão de exemplos.
 ## Importar parâmetros e segredos
 
 ```yaml
-# application-producao.yml (ou base, se só houver produção): sem optional:
+# application-prod.yml (ou base, se só houver produção): sem optional:
 spring:
   config:
     import:
-      - aws-parameterstore:/minha-app/producao/
-      - aws-secretsmanager:minha-app/producao/db
+      - aws-parameterstore:/minha-app/prod/
+      - aws-secretsmanager:minha-app/prod/db
 ```
 
 - `aws-parameterstore:/<prefixo>/` carrega todos os parâmetros sob o prefixo (nomes viram propriedades).
@@ -39,7 +39,7 @@ No local use o emulador Floci (porta 4566, credenciais `test`/`test`); veja [per
 
 | Permissão | Recurso |
 |---|---|
-| `ssm:GetParametersByPath` | `arn:aws:ssm:<região>:<conta>:parameter/minha-app/producao/*` (só o prefixo) |
+| `ssm:GetParametersByPath` | `arn:aws:ssm:<região>:<conta>:parameter/minha-app/prod/*` (só o prefixo) |
 | `secretsmanager:GetSecretValue` | ARN do segredo, não `*` |
 | `kms:Decrypt` | ARN da chave que cifra o parâmetro `SecureString`/segredo |
 

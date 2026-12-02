@@ -52,14 +52,14 @@ antiga para um payload diferente. Reserve `409` (com `Retry-After`) para "mesma 
 Antes: sem chave, sem `Retry-After`, status genérico.
 
 ```java
-// ERRADO: reexecuta o pagamento a cada retry e devolve 500 quando o limite estoura
+// ❌ ERRADO (RES-IDP-01, ERR-HTTP-03): reexecuta o pagamento a cada retry e devolve 500 quando o limite estoura
 @PostMapping("/api/v1/payments")
 public PagamentoResponse pagar(@RequestBody @Valid PagarRequest request) {
     return PagamentoResponse.de(service.pagar(request));
 }
 ```
 
-Depois: chave obrigatória, repetição segura, 429/503 com `Retry-After` e `ProblemDetail`.
+Depois: chave obrigatória, repetição segura, erros montados só no `@RestControllerAdvice` central (429/503 com `Retry-After`, `ProblemDetail`).
 
 ```java
 @RestController
@@ -74,21 +74,34 @@ class PagamentoController {
         this.registro = registro;
     }
 
+    // O controller só devolve o caminho feliz; todo erro vira exceção e é montado no handler central.
     @PostMapping
-    ResponseEntity<?> pagar(@RequestHeader("Idempotency-Key") String chave,
-                            @RequestBody @Valid PagarRequest request) {
+    ResponseEntity<PagamentoResponse> pagar(@RequestHeader("Idempotency-Key") String chave,
+                                            @RequestBody @Valid PagarRequest request) {
         return switch (registro.executarUmaVez(chave, request.hash(), () -> service.pagar(request))) {
             case Resultado.Novo n ->
                 ResponseEntity.status(HttpStatus.CREATED).body(n.resposta());
             case Resultado.Repetido r ->
                 ResponseEntity.status(r.statusOriginal()).body(r.resposta());   // mesma resposta da 1ª
-            case Resultado.PayloadDiferente d ->
-                ResponseEntity.unprocessableEntity().body(problema(HttpStatus.UNPROCESSABLE_ENTITY,
-                    "idempotency-key-reutilizada", "A chave já foi usada com outro payload."));
-            case Resultado.EmProcessamento p ->
-                ResponseEntity.status(HttpStatus.CONFLICT).header(HttpHeaders.RETRY_AFTER, "1")
-                    .body(problema(HttpStatus.CONFLICT, "requisicao-em-andamento", "Aguarde e repita."));
+            case Resultado.PayloadDiferente d -> throw new ChaveReutilizadaException(chave);        // → 422
+            case Resultado.EmProcessamento p -> throw new RequisicaoEmAndamentoException(chave);    // → 409 + Retry-After
         };
+    }
+}
+
+// ✅ Handler central (ERR-HTTP-02): único lugar que monta erro HTTP; o controller acima não conhece ResponseEntity de erro
+@RestControllerAdvice
+class ApiExceptionHandler extends ResponseEntityExceptionHandler {
+
+    @ExceptionHandler(ChaveReutilizadaException.class)
+    ProblemDetail chaveReutilizada(ChaveReutilizadaException e) {
+        return problema(HttpStatus.UNPROCESSABLE_ENTITY, "idempotency-key-reutilizada", "A chave já foi usada com outro payload.");
+    }
+
+    @ExceptionHandler(RequisicaoEmAndamentoException.class)
+    ResponseEntity<ProblemDetail> emAndamento(RequisicaoEmAndamentoException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).header(HttpHeaders.RETRY_AFTER, "1")
+            .body(problema(HttpStatus.CONFLICT, "requisicao-em-andamento", "Aguarde e repita."));
     }
 
     // 429: a quota do cliente estourou (o limiter em si vem de resiliencia-controle-fluxo-java)
@@ -123,7 +136,7 @@ sealed interface Resultado {
 }
 ```
 
-`RegistroIdempotencia`, `QuotaExcedida` e `AdmissaoRejeitada` são portas/exceções ilustrativas do seu projeto
+`RegistroIdempotencia`, `QuotaExcedida`, `AdmissaoRejeitada`, `ChaveReutilizadaException` e `RequisicaoEmAndamentoException` são portas/exceções ilustrativas do seu projeto
 (a persistência da chave segue a idempotência de `mensageria-sqs-kafka`). Mecanismos executáveis:
 [`ProcessadorIdempotente`](../assets/exemplos/ProcessadorIdempotente.java),
 [`TokenBucket`](../assets/exemplos/TokenBucket.java),

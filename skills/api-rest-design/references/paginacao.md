@@ -4,20 +4,19 @@ Leia este arquivo quando for definir payload de paginação, limite de página o
 
 ### Padrão de payload
 
-> **Formato recomendado (alinhado a `assets/openapi-base.yaml`, schema `OrderPage`):** página **plana**, sem
-> envelope, com erros em Problem Details: `{ "content": [...], "page": 0, "size": 20, "totalElements": 150, "totalPages": 8, "last": false }`.
-> O formato com envelope `{success, data}` abaixo é a opção **customizada/legada** do tradeoff "Envelope de
-> resposta" (SKILL.md); use-o só se o projeto já adotou o envelope em todas as respostas. Não misture os dois.
+Página **plana**, sem envelope (alinhada a `assets/openapi-base.yaml`, schema `OrderPage`), com erros em Problem
+Details:
 
 ```json
-{ "success": true, "data": { "content": [...], "page": 0, "size": 20, "totalElements": 150, "totalPages": 8, "last": false } }
+{ "content": [...], "page": 0, "size": 20, "totalElements": 150, "totalPages": 8, "last": false }
 ```
 
 Query params: `?page=0&size=20&sort=createdAt,desc`
 
 ### Limite o tamanho da página
 
-Regra verificável: `RES-PAG-01`.
+Regra verificável: `RES-PAG-01` (DEVERIA, Importante, ajustável). **Esta skill é a dona do mecanismo**: toda listagem REST
+tem tamanho padrão e teto de página; feed ou export grande usa cursor.
 
 ```yaml
 spring:
@@ -42,7 +41,7 @@ spring:
 Antes: `size` livre permite `?size=1000000` e derruba o banco.
 
 ```java
-// ERRADO: o cliente decide o tamanho da página
+// ❌ ERRADO (RES-PAG-01): o cliente decide o tamanho da página
 @GetMapping("/api/v1/orders")
 public Page<OrderResponse> listar(@RequestParam int page, @RequestParam int size) {
     return service.listar(PageRequest.of(page, size)).map(OrderResponse::de);
@@ -52,7 +51,7 @@ public Page<OrderResponse> listar(@RequestParam int page, @RequestParam int size
 Depois: `Pageable` com teto configurado (`max-page-size: 100`) e ordenação padrão.
 
 ```java
-// CERTO: Pageable resolvido pelo Spring respeita default-page-size e max-page-size
+// ✅ CERTO (RES-PAG-01): Pageable resolvido pelo Spring respeita default-page-size e max-page-size
 @GetMapping("/api/v1/orders")
 public Page<OrderResponse> listar(
         @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {

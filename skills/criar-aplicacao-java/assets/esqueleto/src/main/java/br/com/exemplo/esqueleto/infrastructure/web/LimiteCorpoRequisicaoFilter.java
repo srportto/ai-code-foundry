@@ -29,6 +29,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *   <li>corpo sem tamanho declarado (chunked) → bytes contados na leitura; ao passar do limite,
  *       {@link CorpoExcedidoException} vira 413 no {@link ApiExceptionHandler}.</li>
  * </ul>
+ * <p><b>Exceção deliberada a ERR-HTTP-02</b> (erro HTTP só no handler central): o filtro roda antes do Spring MVC, onde
+ * o {@code @RestControllerAdvice} não alcança, então o 413 por {@code Content-Length} é montado aqui, com o mesmo
+ * formato Problem Details do {@link ApiExceptionHandler}. O 413 por leitura (chunked) passa pelo handler central.
+ *
  * Upload {@code multipart/*} não passa por aqui: tem limite próprio em {@code spring.servlet.multipart.max-file-size}
  * e {@code max-request-size}, que pode ser maior que o limite de JSON.
  */

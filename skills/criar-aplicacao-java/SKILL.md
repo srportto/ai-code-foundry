@@ -54,8 +54,14 @@ Tabela completa de parâmetros (pasta destino, porta, profile, container web Tom
 - As três camadas já materializadas (ver "Layout gerado" abaixo), com o health check passando por
   uma porta — é o exemplo vivo do padrão dentro do próprio esqueleto
 - Rota `GET /disponibilidade` → `200 OK`, corpo `{"aplicacao":"<nome>","status":"DISPONIVEL"}`
-- Tratamento de erros (`BusinessException` → 422, validação de bean → 422 com `campos`, sintaxe → 400,
-  `ApplicationException` → 500; regra `ERR-HTTP-01`)
+- Tratamento de erros no handler central `@RestControllerAdvice` (Problem Details, `ERR-HTTP-01`/`ERR-HTTP-02`):
+  `BusinessException` → 422, validação de bean → 422 com `campos`, sintaxe → 400, `NaoEncontradoException` → 404,
+  `DependenciaIndisponivelException` → 503 + `Retry-After` (`ERR-HTTP-03`), `ApplicationException` e qualquer exceção
+  inesperada → 500 genérico com a causa só no log (`SEG-TRC-01`); o 413 do filtro de corpo é a única exceção
+  documentada (o filtro roda antes do MVC)
+- Configuração da aplicação em record `@ConfigurationProperties` + `@Validated` (`HttpProperties`, `CFG-PRP-01`), sem
+  default em placeholder (`CFG-DEF-01`); valores de desenvolvimento só em `application-local.yml` (`CFG-LOC-01`) e todo
+  manifest de produção declara `SPRING_PROFILES_ACTIVE` (`CFG-PRF-01`)
 - Actuator com probes: `/actuator/health/liveness` (só o processo) e `/actuator/health/readiness` (estado
   desta réplica; dependência compartilhada fica fora) — semântica em `monitoramento-java`; `/disponibilidade` é smoke test
 - Limites básicos de borda: corpo da requisição (JSON incluso) limitado por `LimiteCorpoRequisicaoFilter`
@@ -68,15 +74,15 @@ Tabela completa de parâmetros (pasta destino, porta, profile, container web Tom
 ```
 br.com.srportto.<nome>/
 ├── domain/
-│   ├── model/                 ← modelo puro (ex.: Disponibilidade)
+│   ├── model/                 ← modelo puro (ex.: Disponibilidade, enum StatusDisponibilidade)
 │   ├── port/in/               ← ConsultarDisponibilidadeUseCase
-│   ├── port/out/              ← portas de saída (vazio na base pura)
-│   └── exception/             ← BusinessException, ApplicationException
+│   ├── port/out/              ← portas de saída (ex.: IdentidadeAplicacaoPort; banco/fila/broker entram aqui)
+│   └── exception/             ← BusinessException, NaoEncontradoException, DependenciaIndisponivelException, ApplicationException
 ├── application/
 │   └── usecase/               ← ConsultarDisponibilidadeService (implementa a port/in; bean em infrastructure/config)
 └── infrastructure/
-    ├── web/                   ← DisponibilidadeController, DTOs, ApiExceptionHandler, LimiteCorpoRequisicaoFilter
-    └── config/                ← @Configuration
+    ├── web/                   ← DisponibilidadeController, DTO de resposta (record), ApiExceptionHandler, LimiteCorpoRequisicaoFilter
+    └── config/                ← @Configuration, HttpProperties (@ConfigurationProperties), adapters de saída da base
 ```
 
 > **Nunca** gere aplicação nova no layout legado `entrypoint`/`application`/`domain`/`shared` (legado em que
@@ -95,8 +101,9 @@ br.com.srportto.<nome>/
 > Em toda variante, o adaptador **nunca** conversa com outro adaptador: a entrada chama uma `port/in`
 > e a saída é sempre uma `port/out` declarada no `domain`.
 
-**Toda variante que envolva SQS SHALL nascer com DLQ na fila e com o interceptor central de erro de
-consumo** — não é opcional, é parte da definição da variante (regras duras em `mensageria-sqs-kafka`).
+**Toda variante que envolva SQS DEVE nascer com DLQ na fila e com o interceptor central de erro de consumo**
+(`MSG-SQS-01` e `ERR-MSG-01`: DEVE, Crítico, não ajustáveis) — não é opcional, é parte da definição da variante
+(regras e níveis em `mensageria-sqs-kafka`).
 
 Proporcional ao risco: a base não ganha broker, cache, WebFlux nem Resilience4j sem necessidade. Variantes com
 dependência remota ou mensageria nascem com a proteção pertinente **e** o teste que a prova (tabela
@@ -157,9 +164,11 @@ separada por tipo (compilação, unitários, integração executada ou pendente 
 - [ ] Proteções e provas da variante (tabela "Proteções e provas" da reference) presentes
 - [ ] Probes `/actuator/health/liveness` e `/readiness` com a semântica de `monitoramento-java`
 - [ ] Rota `GET /disponibilidade` responde com o nome correto da aplicação
+- [ ] `application-local.yml` existe e o `application.yml` base não tem valor de desenvolvimento nem `${x:default}`
 - [ ] Estrutura hexagonal clássica (`domain` com `model`/`port/in`/`port/out`, `application/usecase`,
       `infrastructure` com os adapters) presente e completa
-- [ ] `domain` sem nenhum import de `org.springframework.*`, `jakarta.persistence.*` ou Jackson
+- [ ] `domain` sem nenhum import de `org.springframework.*` ou `jakarta.persistence.*` (`EST-DEP-01`); Jackson fora do
+      domínio é recomendação do foundry (fora do registro): o domínio não precisa de anotação de serialização
 - [ ] Todo adapter de saída implementa uma `port/out`; nenhum use case injeta `JpaRepository`,
       `RestClient` ou SDK de broker diretamente
 - [ ] Se a variante envolve SQS: fila tem DLQ + `RedrivePolicy`, e existe interceptor central de erro

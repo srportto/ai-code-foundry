@@ -12,6 +12,11 @@ quando o valor é inválido.
 
 ## Padrão
 
+Escopo: configuração **própria da aplicação** (prefixo `app.*`). Propriedades do próprio Spring (`spring.*`,
+`server.*`, `management.*`) continuam no YAML sem record. Exemplo testado: `HttpProperties` no esqueleto de
+[criar-aplicacao-java](../../criar-aplicacao-java/SKILL.md) (`app.http.limite-corpo`, registrado com
+`@EnableConfigurationProperties` e injetado por construtor; sem default no código).
+
 ```java
 // Propriedades da aplicação: imutáveis (record) e validadas no startup
 @Validated
@@ -27,10 +32,12 @@ public record PagamentosProperties(
 ```
 
 ```java
-// Registro: varre os records anotados do pacote
+// Registro: varre os records anotados do pacote (ou @EnableConfigurationProperties(PagamentosProperties.class) em @Configuration)
 @SpringBootApplication
 @ConfigurationPropertiesScan
-public class Aplicacao { }
+public class Aplicacao {
+    public static void main(String[] args) { SpringApplication.run(Aplicacao.class, args); }   // QCJ-ENT-01
+}
 ```
 
 ```yaml
@@ -50,19 +57,19 @@ aninhado. Valor ausente ou inválido derruba o startup com mensagem do binder.
 ## Troca de `@Value` disperso
 
 ```java
-// Antes: @Value espalhado, sem validação
+// ❌ Antes (CFG-PRP-01): @Value espalhado, sem validação
 @Value("${app.pagamentos.limite-concorrencia}") private int limite;
 ```
 
 ```java
-// Depois: injeção por construtor do record validado
+// ✅ Depois: injeção por construtor do record validado
 public ClientePagamentos(PagamentosProperties props) { this.limite = props.limiteConcorrencia(); }
 ```
 
 ## Não é violação
 
-Propriedade única do framework lida uma vez numa `@Configuration` (ex.: `@Value("${spring.application.name}")`
-para um nome de métrica) não exige record.
+O `@Value` é aceito **somente** para propriedade única do framework lida uma vez numa `@Configuration` (ex.:
+`@Value("${spring.application.name}")` para um nome de métrica); configuração `app.*` sempre em record.
 
 ## Prova
 

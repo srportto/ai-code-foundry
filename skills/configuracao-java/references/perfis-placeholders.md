@@ -5,16 +5,16 @@ escolhe o perfil. Regras: `CFG-DEF-01`, `CFG-PRF-01`, `CFG-LOC-01`.
 
 ## Perfil default e perfil explícito
 
-O repositório mantém `spring.profiles.default: local` no esqueleto (`criar-aplicacao-java`): quem clona o projeto sobe
+O esqueleto mantém `spring.profiles.default: local` (`criar-aplicacao-java`): quem clona o projeto sobe
 sem configurar nada. O custo é que **qualquer ambiente sem `SPRING_PROFILES_ACTIVE` carrega `application-local.yml`**.
 Por isso todo manifest de produção declara a variável (`CFG-PRF-01`, Crítico):
 
 ```yaml
 # ConfigMap ou env do Deployment de produção
-SPRING_PROFILES_ACTIVE: "producao"
+SPRING_PROFILES_ACTIVE: "prod"
 ```
 
-`java -Dspring.profiles.active=producao` também vale. Quem cuida do manifest é o `engenheiro-devops`
+`java -Dspring.profiles.active=prod` também vale. O nome do perfil de produção é `prod` (o checklist procura `application-prod*.yml`). Quem cuida do manifest é o `engenheiro-devops`
 ([kubernetes-manifests](../../devops-cicd/references/kubernetes-manifests.md)).
 
 ## Placeholder sem default
@@ -23,7 +23,7 @@ No `application.yml` base, o que varia por ambiente é `${NOME}` **sem** `:defau
 startup falha com `Could not resolve placeholder`, que é o comportamento desejado: falhar cedo e alto.
 
 ```yaml
-# Antes: sobe em produção apontando para localhost se a variável faltar (CFG-DEF-01, CFG-LOC-01)
+# ❌ Antes: sobe em produção apontando para localhost se a variável faltar (CFG-DEF-01, CFG-LOC-01)
 spring:
   data:
     redis:
@@ -33,7 +33,7 @@ spring:
 ```
 
 ```yaml
-# Depois: application.yml base, sem default
+# ✅ Depois: application.yml base, sem default
 spring:
   data:
     redis:
@@ -55,15 +55,35 @@ spring:
 Em `application-local.yml` e `application-test.yml` default é aceitável (`host: ${VALKEY_HOST:localhost}`);
 não é violação de `CFG-DEF-01`.
 
+### Também no manifest
+
+`CFG-DEF-01` vale para a variável declarada no manifest (ConfigMap, `env:` do Deployment, task definition), não só
+para o YAML da aplicação:
+
+```yaml
+# ❌ CFG-DEF-01: o manifest de produção fixa um default de desenvolvimento
+env:
+  - name: VALKEY_HOST
+    value: "${VALKEY_HOST:localhost}"
+```
+
+```yaml
+# ✅ valor real do ambiente, vindo do ConfigMap/Secret; sem default
+env:
+  - name: VALKEY_HOST
+    valueFrom:
+      configMapKeyRef: { name: app-config, key: valkey-host }
+```
+
 ## Endpoint do emulador só no perfil local
 
 ```yaml
-# Antes: base com default vazio (também é default)
+# ❌ Antes: base com default vazio (também é default; CFG-DEF-01)
 spring.cloud.aws.sqs.endpoint: ${SQS_ENDPOINT:}
 ```
 
 ```yaml
-# Depois: base sem override de endpoint (em produção o SDK usa o padrão da região)
+# ✅ Depois: base sem override de endpoint (em produção o SDK usa o padrão da região)
 # application-local.yml
 spring:
   cloud:

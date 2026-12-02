@@ -17,7 +17,9 @@ public record CriarProdutoRequest(
 public ResponseEntity<ProdutoResponse> criar(@RequestBody @Valid CriarProdutoRequest request) {
     // 422 com campos via @Valid se um campo for invalido; 422 via BusinessException se a regra falhar;
     // 400 so se o JSON nao puder ser lido
-    return ResponseEntity.status(201).body(mapper.paraResposta(service.criar(mapper.paraEntidade(request))));
+    // request → comando de aplicação (nunca → entidade JPA): o controller não conhece persistência (EST-DTO-02, EST-PRT-01)
+    var produto = useCase.criar(mapper.paraComando(request));
+    return ResponseEntity.status(201).body(ProdutoResponse.de(produto));
 }
 ```
 
@@ -27,7 +29,7 @@ public ResponseEntity<ProdutoResponse> criar(@RequestBody @Valid CriarProdutoReq
 Antes: validação manual espalhada e status errado.
 
 ```java
-// ERRADO: if manual no controller, 500 quando o dado é inválido
+// ❌ ERRADO (ERR-VAL-01, ERR-HTTP-01): if manual no controller, 500 quando o dado é inválido
 @PostMapping
 public ResponseEntity<ProdutoResponse> criar(@RequestBody CriarProdutoRequest request) {
     if (request.nome() == null || request.nome().isBlank()) {
@@ -42,7 +44,7 @@ testada (inclui restrição em parâmetro e `ConstraintViolationException`): `Ap
 `criar-aplicacao-java`, provado por `ContratoErroValidacaoTest`.
 
 ```java
-// CERTO: 422 com lista de campos (RFC 9457 + extensão "campos"); JSON ilegível segue o default 400
+// ✅ CERTO: 422 com lista de campos (RFC 9457 + extensão "campos"); JSON ilegível segue o default 400
 @Override
 protected ResponseEntity<Object> handleMethodArgumentNotValid(MethodArgumentNotValidException ex,
         HttpHeaders headers, HttpStatusCode status, WebRequest request) {

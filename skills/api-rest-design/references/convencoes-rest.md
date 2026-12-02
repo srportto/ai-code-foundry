@@ -1,43 +1,27 @@
-Leia este arquivo quando for definir envelope de resposta, mapeamento de status HTTP, regras de sobrecarga/quotas, convenções de URL ou versionamento nativo do Boot 4.
+Leia este arquivo quando for definir o formato de resposta/erro, mapeamento de status HTTP, regras de sobrecarga/quotas, convenções de URL ou versionamento nativo do Boot 4.
 
-## Convenções REST (aplicadas a este repositório)
+## Convenções REST (aplicadas pelo foundry)
 
-### Response Envelope
+### Sem envelope de resposta próprio
 
-Todos os endpoints retornam um envelope consistente — opcional, mas útil quando a API é consumida por
-múltiplos clientes que precisam de um ponto único de metadados (timestamp, errorCode). Em sucesso,
-`data` é preenchido e `error` é `null`; em falha, o inverso — `error` traz `code`/`message`/`details`.
+Sucesso devolve o **recurso** (ou a página plana de `paginacao.md`); erro devolve **sempre** Problem Details
+(RFC 9457, `application/problem+json`), montado só no handler central (`ERR-HTTP-02`, DEVERIA, não ajustável). Um
+envelope `{success, data, error, timestamp}` é um segundo formato de erro: força o cliente a ler dois contratos e
+costuma vir com `200` mesmo na falha.
 
 ```json
-{
-  "success": false,
-  "data": null,
-  "error": { "code": "ORDER_NOT_FOUND", "message": "Order with id 123 not found", "details": [] },
-  "timestamp": "2026-04-13T10:00:00Z"
-}
+// ❌ ERR-HTTP-02: formato próprio de erro, status 200 no transporte
+{ "success": false, "data": null, "error": { "code": "ORDER_NOT_FOUND", "message": "Order 123 not found" } }
 ```
 
-```java
-@JsonInclude(JsonInclude.Include.NON_NULL)
-public record ApiResponse<T>(
-    boolean success,
-    T data,
-    ApiError error,
-    Instant timestamp
-) {
-    public static <T> ApiResponse<T> ok(T data) {
-        return new ApiResponse<>(true, data, null, Instant.now());
-    }
-    public static <T> ApiResponse<T> error(String code, String message) {
-        return new ApiResponse<>(false, null, new ApiError(code, message, List.of()), Instant.now());
-    }
-}
-
-public record ApiError(String code, String message, List<String> details) {}
+```json
+// ✅ Problem Details com status HTTP real (404) e extensões opcionais (errorCode, timestamp)
+{ "type": "https://api.example.com/errors/order-not-found", "title": "Order Not Found", "status": 404,
+  "detail": "No order found with id: 123", "errorCode": "ORDER_NOT_FOUND" }
 ```
 
-> **Alternativa:** Problem Details (RFC 9457) via `ProblemDetail` nativo do Boot 4.x — ver seção
-> dedicada abaixo. Escolha **um** dos dois; misturar os dois causa inconsistência.
+Metadados que o cliente precisa (timestamp, `errorCode`) entram como **extensões** do Problem Details, não como
+envelope. Detalhes: [problem-details-rfc9457.md](problem-details-rfc9457.md).
 
 ### HTTP Status Mapping
 
@@ -56,7 +40,7 @@ public record ApiError(String code, String message, List<String> details) {}
 | Payload acima do limite | 413 |
 | Regra de negócio violada | 422 |
 | Quota/limite **do cliente** excedido | 429 + `Retry-After` |
-| Erro técnico inesperado | 500 |
+| Erro técnico inesperado | 500 genérico em Problem Details, sem stack nem mensagem da causa (`SEG-TRC-01`) |
 | Dependência respondeu erro/inválido (gateway) | 502 |
 | Serviço **saturado** ou indisponível (load shedding, breaker aberto, manutenção) | 503 + `Retry-After` quando houver estimativa |
 | Dependência não respondeu no prazo (gateway/proxy) | 504 |
@@ -79,7 +63,7 @@ Distinga **quem** está em excesso — a resposta orienta o cliente de forma dif
 - **Identidade da quota** vem da autenticação (cliente/tenant do token), não de header livre como
   `X-Forwarded-For` — esse só é confiável quando definido pelo proxy de borda conhecido. Quota de aplicação não
   substitui proteção de borda contra DDoS.
-- **Idempotência em POST** sujeito a repetição (pagamento, pedido): header `Idempotency-Key` obrigatório;
+- **Idempotência em POST** sujeito a repetição (pagamento, pedido): header `Idempotency-Key` (DEVE para efeito repetível, `RES-IDP-01`);
   persistir chave + escopo + hash do payload + resposta; a repetição devolve a resposta original. Implementação:
   `mensageria-sqs-kafka` → idempotência, outbox e replay.
 - **Limites de custo da consulta**: tamanho máximo de página, filtros indexados, profundidade/complexidade
@@ -140,7 +124,7 @@ spring:
 Antes: URL em camelCase, verbo no caminho e status sempre 200 com erro no corpo.
 
 ```java
-// ERRADO: verbo na URL, camelCase, 200 mesmo quando falha
+// ❌ ERRADO (ERR-HTTP-01, ERR-HTTP-02, ERR-CAT-01): verbo na URL, camelCase, 200 mesmo quando falha
 @PostMapping("/api/orderItems/createItem")
 public ResponseEntity<Map<String, Object>> criar(@RequestBody Map<String, Object> corpo) {
     try {
@@ -155,7 +139,7 @@ Depois: recurso no plural em kebab-case, `201` + `Location`, falhas tratadas pel
 (400 sintaxe, 422 validação de campo e regra de negócio).
 
 ```java
-// CERTO: substantivo no plural, status semântico e Location do recurso criado
+// ✅ CERTO: substantivo no plural, status semântico e Location do recurso criado
 @PostMapping("/api/v1/order-items")
 public ResponseEntity<ItemResponse> criar(@RequestBody @Valid CriarItemRequest request) {
     var criado = service.criar(request.paraComando());
