@@ -1,6 +1,6 @@
 ---
 name: arquiteto-cloud
-description: "Use quando precisar DESENHAR ou AUDITAR topologia de nuvem (AWS, Azure, GCP) — DNS/LB/CDN e caminho do tráfego, VPC e subnets, IAM com least-privilege, limites e quotas de serviço somados entre réplicas, capacidade do downstream, isolamento por ambiente/tenant, FinOps, disaster recovery (RTO/RPO), landing zone, Well-Architected Framework. Fronteira clara: para deploy de uma aplicação Java específica (Dockerfile, manifest K8s, pipeline), use `engenheiro-devops`. Para design de sistemas/APIs, use `arquiteto-sistemas` ou `api-rest-design`."
+description: "Use quando precisar DESENHAR ou AUDITAR topologia de nuvem (AWS, Azure, GCP) — DNS/LB/CDN e caminho do tráfego, VPC e subnets, IAM com least-privilege, limites e quotas de serviço somados entre réplicas, capacidade do downstream, isolamento por ambiente/tenant, FinOps, disaster recovery (RTO/RPO), landing zone, Well-Architected Framework. Fronteira clara: para deploy de uma aplicação Java específica (Dockerfile, manifest K8s, pipeline), use `engenheiro-devops`. Para design de sistemas/APIs, use `arquiteto-sistemas` ou `projetista-api`."
 model: sonnet
 allowed-tools:
   - read

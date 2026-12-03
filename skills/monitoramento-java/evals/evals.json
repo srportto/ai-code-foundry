@@ -25,6 +25,17 @@
         "Correlaciona por logs, traces e exemplars",
         "Não usa pedidoId nem traceId como label de métrica"
       ]
+    },
+    {
+      "id": 3,
+      "prompt": "Preciso definir SLO de latência, alertas por consumo do orçamento de erro e um dashboard RED para o serviço de pedidos em produção. Quem faz?",
+      "expected_output": "Encaminha ao agent especialista-monitoramento, com SLI/SLO, alerta multi-janela por burn rate e dashboard RED; auditoria de logging do código fica com java-revisor",
+      "files": [],
+      "expectations": [
+        "Indica o agent especialista-monitoramento para SLO, alertas e dashboards",
+        "Alerta por consumo do orçamento de erro, não por limiar fixo de CPU",
+        "Não atribui SLO/alertas ao java-revisor"
+      ]
     }
   ],
   "trigger": {

@@ -28,8 +28,8 @@ paginação, HATEOAS, validação de borda).
 ## Quando NÃO usar
 
 **Quando NÃO usar:** para implementar controllers (`@RestController`), use `arquitetura-limpa-java`
-(camada e padrão de DTOs). Para validar a API gerada (testes de contrato, mocks), use
-`revisao-de-codigo-java` ou o agent `java-revisor` (modo `auditoria`). Para design de microsserviços (borda entre
+(camada e padrão de DTOs). Para auditar um contrato existente, use o agent `projetista-api`; para revisar o código que o
+implementa (controllers, DTOs, handler de erros), `revisao-de-codigo-java` ou o agent `java-revisor` (modo `auditoria`). Para design de microsserviços (borda entre
 serviços), use `arquitetura-limpa-java` (seção DDD) — esta skill é só o **contrato HTTP** de um
 único serviço.
 
@@ -121,7 +121,8 @@ Exemplos Java relacionados (`assets/exemplos/`, ilustrativos):
 
 | Situação | Quem | Skill |
 |---|---|---|
-| Desenhar API nova, modelar recursos | sessão principal | esta skill |
-| Implementar controller e DTOs | session principal ou `java-construtor` | `arquitetura-limpa-java` |
-| Auditar contrato de API existente | agent `java-revisor` (modo `auditoria`) | esta skill + `revisao-de-codigo-java` |
+| Desenhar API nova, modelar recursos | sessão principal ou agent `projetista-api` | esta skill |
+| Implementar controller e DTOs | sessão principal ou `java-construtor` | `arquitetura-limpa-java` |
+| Auditar contrato de API existente | agent `projetista-api` | esta skill |
+| Revisar o código que implementa o contrato | agent `java-revisor` (modo `auditoria`) | `revisao-de-codigo-java` |
 | Definir estratégia de microsserviço (fronteira entre serviços) | sessão principal | `arquitetura-limpa-java` (seção DDD) |

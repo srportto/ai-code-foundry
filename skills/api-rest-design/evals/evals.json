@@ -36,6 +36,17 @@
         "Responde 422 para regra de negócio, distinguida pelo corpo (código de negócio, sem lista de campos)",
         "Usa application/problem+json (RFC 9457)"
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "Temos um openapi.yaml de uma API já em produção e quero uma auditoria do contrato (status, erros, paginação, quotas). Quem faz isso?",
+      "expected_output": "Encaminha a auditoria do contrato ao agent projetista-api; a revisão do código que implementa o contrato fica com o java-revisor (modo auditoria)",
+      "files": [],
+      "expectations": [
+        "Indica o agent projetista-api para auditar o contrato",
+        "Não atribui a auditoria do contrato ao java-revisor",
+        "Separa auditoria de contrato de revisão do código dos controllers"
+      ]
     }
   ],
   "trigger": {

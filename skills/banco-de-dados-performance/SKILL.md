@@ -121,7 +121,7 @@ migration offline), `DAD-POL-01` (orçamento de conexões, não ajustável), `DA
 
 | Situação | Quem | Skill |
 |---|---|---|
-| Investigar query lenta, criar índice | sessão principal | esta skill |
+| Investigar query lenta, criar índice | sessão principal ou agent `especialista-banco-dados` | esta skill |
 | Resolver N+1, `LazyInitializationException` em JPA | agent `java-revisor` | `persistencia-jpa` |
 | Revisão de query gerada por SQL nativo (Hibernate `nativeQuery`) | agent `java-revisor` (modo `auditoria`) | esta skill + `persistencia-jpa` |
-| Configurar banco novo (PostgreSQL tuning) | session principal | esta skill |
+| Configurar banco novo (PostgreSQL tuning) | sessão principal ou agent `especialista-banco-dados` | esta skill |

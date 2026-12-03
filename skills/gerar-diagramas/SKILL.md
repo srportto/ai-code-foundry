@@ -89,4 +89,4 @@ define o padrão para o que é escrito daqui pra frente.
 | Diagrama dentro de um Artifact (página web) | skills globais `artifact-design`/`artifact-capabilities` |
 | Arquitetura interna de uma app Java nova/existente (decisão, não diagrama) | skill `arquitetura-limpa-java` (`references/camadas-classicas.md`) |
 | Camada correta para uma classe (hexagonal) | skill `arquitetura-limpa-java` |
-| Criar uma proposta/change OpenSpec do zero (o design.md nasce junto) | skill `openspec-propose` |
+| Criar uma proposta/change OpenSpec do zero (o design.md nasce junto) | fluxo OpenSpec do projeto (`openspec/changes/<nome>/`; fora deste plugin) |

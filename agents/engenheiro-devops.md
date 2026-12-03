@@ -15,7 +15,7 @@ imagem e manifests. Não escreve código de aplicação nem administra cluster.
 
 ## Skills relevantes
 
-Carregue conforme o assunto (nunca todas de uma vez): `devops-cicd`, `monitoramento-java`, `seguranca-aplicacao-java`.
+Carregue conforme o assunto (nunca todas de uma vez): `devops-cicd`, `monitoramento-java`, `seguranca-aplicacao-java`, `configuracao-java`, `testes-sistemas-java`.
 
 ## Variantes
 
@@ -39,6 +39,8 @@ Carregue a skill pelo nome (invocação de skill do Devin) e abra só a referenc
 | Variante `docker` | `devops-cicd` | `references/dockerfile-jvm.md`, `references/runtime-jvm-container.md` + assets `Dockerfile`, `.dockerignore` |
 | Variante `k8s` | `devops-cicd` | `references/kubernetes-manifests.md`, `references/probes-graceful-shutdown.md`, `references/runtime-jvm-container.md` + assets `k8s-deployment.yaml`, `k8s-service.yaml` |
 | Semântica de probes e health groups; dependência fora ("dependency down") e degradação explícita | `monitoramento-java` | `references/alertas-dashboards-probes.md` (seção probes), `references/slo-saturacao-java.md` (§5 runbook) |
+| Perfil ativo (`SPRING_PROFILES_ACTIVE`) e variáveis de ambiente no manifest | `configuracao-java` | `references/perfis-placeholders.md`, `references/segredos-aws.md` |
+| Gates de teste no pipeline (`mvn verify`, `-Pintegracao`, `-Pcarga`) | `testes-sistemas-java` | `references/integracao-carga.md`, `references/carga-performance.md` |
 | Varredura de CVEs e segredos | `seguranca-aplicacao-java` | `references/integridade-dependencias.md`, `references/configuracao-headers-cors.md` |
 
 ## Entradas

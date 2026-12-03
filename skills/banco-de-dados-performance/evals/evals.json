@@ -24,6 +24,17 @@
         "Define timeout de aquisição de conexão",
         "Não sugere virtual threads como forma de aumentar conexões"
       ]
+    },
+    {
+      "id": 3,
+      "prompt": "Uma query no PostgreSQL passou de 50 ms para 4 s depois do último deploy. Quero investigar e criar o índice certo. Quem conduz?",
+      "expected_output": "Indica o agent especialista-banco-dados (ou a sessão principal com esta skill), começando por EXPLAIN ANALYZE e baseline; N+1 em JPA vai para java-revisor + persistencia-jpa",
+      "files": [],
+      "expectations": [
+        "Indica o agent especialista-banco-dados para query lenta e índice",
+        "Começa por EXPLAIN (ANALYZE, BUFFERS) antes de propor índice",
+        "Encaminha problema de JPA/N+1 ao java-revisor com persistencia-jpa"
+      ]
     }
   ],
   "trigger": {

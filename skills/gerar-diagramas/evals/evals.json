@@ -22,6 +22,17 @@
         "Aceita ASCII na resposta de conversa sem arquivo",
         "Não força Mermaid quando nada será gravado em .md"
       ]
+    },
+    {
+      "id": 3,
+      "prompt": "Quero abrir uma change OpenSpec nova para o serviço de estoque já com o diagrama no design.md. Qual skill uso?",
+      "expected_output": "Diagrama em Mermaid no design.md; a criação da change segue o fluxo OpenSpec do projeto (openspec/changes/<nome>/), que está fora deste plugin",
+      "files": [],
+      "expectations": [
+        "Gera o diagrama em Mermaid, não em ASCII",
+        "Não aponta para skill openspec-propose como se existisse no plugin",
+        "Indica o fluxo OpenSpec do projeto para criar a change"
+      ]
     }
   ],
   "trigger": {
