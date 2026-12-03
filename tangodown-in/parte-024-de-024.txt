@@ -1,0 +1,1737 @@
+#@@TANGODOWN PARTE 24/24
+    static void iniciar() throws Exception {
+        KAFKA.start();
+        POSTGRES.start();
+        banco = ServicosExternos.dataSource(POSTGRES);
+        new ProcessadorIdempotente(banco).preparar();
+        try (var admin = AdminClient.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()))) {
+            admin.createTopics(List.of(new NewTopic(TOPICO, 4, (short) 1))).all().get();
+        }
+        try (var produtor = new KafkaProducer<String, String>(Map.of(
+                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers(),
+                ProducerConfig.ACKS_CONFIG, "all",
+                ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true,
+                ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
+                ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class))) {
+            for (int i = 0; i < EVENTOS; i++) produtor.send(new ProducerRecord<>(TOPICO, "evento-" + i, String.valueOf(100 + i)));
+            produtor.flush();
+        }
+    }
+
+    @AfterAll
+    static void parar() {
+        KAFKA.stop();
+        POSTGRES.stop();
+    }
+
+    static KafkaConsumer<String, String> kafka() {
+        return new KafkaConsumer<>(Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers(),
+                ConsumerConfig.GROUP_ID_CONFIG, "expedicao",
+                ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false,
+                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+                ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 20,
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class));
+    }
+
+    /** Efeito idempotente por eventId; algumas mensagens falham DEPOIS do efeito e ANTES da confirmação. */
+    static ConsumoControlado<ConsumerRecord<String, String>> controle(Set<String> falharUmaVez, AtomicInteger efeitos) {
+        var processador = new ProcessadorIdempotente(banco);
+        return new ConsumoControlado<>(registro -> {
+            processador.processar("kafka", registro.key(), Long.parseLong(registro.value()));
+            efeitos.incrementAndGet();
+            if (falharUmaVez.remove(registro.key())) throw new IllegalStateException("queda antes do ack");
+        }, erro -> false, (registro, causa) -> { throw new IllegalStateException("sem DLT neste teste", causa); });
+    }
+
+    static Thread laco(ConsumidorKafkaLimitado<String> consumidor, KafkaConsumer<String, String> kafka, AtomicBoolean ativo) {
+        return Thread.ofPlatform().start(() -> {
+            try (kafka; consumidor) {
+                while (ativo.get()) consumidor.ciclo(Duration.ofMillis(100));
+            } catch (InterruptedException erro) {
+                Thread.currentThread().interrupt();
+            }
+        });
+    }
+
+    @DisplayName("ConsumidorKafkaLimitadoExterno: Dois consumidores com rebalance e falha antes do ack nao perdem nem duplicam efeitos")
+    @Test
+    void doisConsumidoresComRebalanceEFalhaAntesDoAckNaoPerdemNemDuplicamEfeitos() throws Exception {
+        var falharUmaVez = ConcurrentHashMap.<String>newKeySet();
+        for (int i = 0; i < EVENTOS; i += 25) falharUmaVez.add("evento-" + i);
+        var efeitos = new AtomicInteger();
+
+        var ativoA = new AtomicBoolean(true);
+        var kafkaA = kafka();
+        var consumidorA = new ConsumidorKafkaLimitado<>(kafkaA, controle(falharUmaVez, efeitos), 4, 5, Duration.ofMillis(50), System::nanoTime);
+        consumidorA.assinar(TOPICO);
+        Thread lacoA = laco(consumidorA, kafkaA, ativoA);
+
+        aguardar(() -> pedidos() >= EVENTOS / 4);
+        // Segundo membro entra no grupo no meio do consumo: rebalance com trabalho em andamento.
+        var ativoB = new AtomicBoolean(true);
+        var kafkaB = kafka();
+        var consumidorB = new ConsumidorKafkaLimitado<>(kafkaB, controle(falharUmaVez, efeitos), 4, 5, Duration.ofMillis(50), System::nanoTime);
+        consumidorB.assinar(TOPICO);
+        Thread lacoB = laco(consumidorB, kafkaB, ativoB);
+
+        aguardar(() -> pedidos() == EVENTOS && falharUmaVez.isEmpty());
+        ativoA.set(false);
+        ativoB.set(false);
+        lacoA.join(Duration.ofSeconds(30));
+        lacoB.join(Duration.ofSeconds(30));
+
+        assertEquals(EVENTOS, pedidos());
+        // Houve reprocessamento (falhas antes do ack), mas o efeito de negócio continua único.
+        assertTrue(efeitos.get() > EVENTOS, "efeitos aplicados: " + efeitos.get());
+
+        // Reinício: um novo membro do grupo não reprocessa o que foi commitado.
+        var reprocessados = new AtomicInteger();
+        var kafkaC = kafka();
+        // O consumidor limitado fecha antes do KafkaConsumer (ordem inversa da declaração).
+        try (kafkaC; var consumidorC = new ConsumidorKafkaLimitado<>(kafkaC, new ConsumoControlado<ConsumerRecord<String, String>>(
+                r -> reprocessados.incrementAndGet(), erro -> false, (r, c) -> {}), 4, 3, Duration.ZERO, System::nanoTime)) {
+            consumidorC.assinar(TOPICO);
+            long fim = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+            while (System.nanoTime() < fim) consumidorC.ciclo(Duration.ofMillis(200));
+        }
+        assertEquals(0, reprocessados.get());
+    }
+
+    static long pedidos() {
+        try {
+            return new ProcessadorIdempotente(banco).quantidadePedidos();
+        } catch (SQLException erro) {
+            throw new IllegalStateException(erro);
+        }
+    }
+
+    static void aguardar(java.util.function.BooleanSupplier condicao) throws InterruptedException {
+        long limite = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+        while (!condicao.getAsBoolean()) {
+            if (System.nanoTime() > limite) throw new AssertionError("Condição não atingida em 90 s; pedidos=" + pedidos());
+            // poll com prazo (não é sincronização por sleep fixo: TST-SLP-01 não se aplica)
+            Thread.sleep(100);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/ConsumidorSqsLimitadoExternoIT.java" bytes=4116 sha256=880ed02c570e9f767b533e87b518de3c222301bbba9b786d7c70fe015bfc1357 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import io.floci.testcontainers.FlociContainer;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * SQS real (Floci): mensagem processada é apagada; mensagem que sempre falha vai para a DLQ pela
+ * RedrivePolicy (maxReceiveCount=3), sem descarte silencioso e sem loop infinito.
+ */
+class ConsumidorSqsLimitadoExternoIT {
+    static final FlociContainer FLOCI = new FlociContainer(ServicosExternos.FLOCI);
+    static SqsClient sqs;
+    static String fila;
+    static String dlq;
+
+    @BeforeAll
+    static void iniciar() {
+        FLOCI.start();
+        sqs = SqsClient.builder()
+                .endpointOverride(URI.create(FLOCI.getEndpoint()))
+                .region(Region.of(FLOCI.getRegion()))
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(FLOCI.getAccessKey(), FLOCI.getSecretKey())))
+                .build();
+        // Regra do repositório: a fila nasce com DLQ e RedrivePolicy.
+        dlq = sqs.createQueue(r -> r.queueName("pedidos-dlq")).queueUrl();
+        String dlqArn = sqs.getQueueAttributes(r -> r.queueUrl(dlq).attributeNames(QueueAttributeName.QUEUE_ARN))
+                .attributes().get(QueueAttributeName.QUEUE_ARN);
+        fila = sqs.createQueue(r -> r.queueName("pedidos").attributes(Map.of(QueueAttributeName.REDRIVE_POLICY,
+                "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"3\"}"))).queueUrl();
+    }
+
+    @AfterAll
+    static void parar() {
+        if (sqs != null) sqs.close();
+        FLOCI.stop();
+    }
+
+    @DisplayName("ConsumidorSqsLimitadoExterno: Mensagem que sempre falha deve ir para dlq e as demais sao apagadas")
+    @Test
+    void mensagemQueSempreFalhaDeveIrParaDlqEAsDemaisSaoApagadas() throws Exception {
+        sqs.sendMessage(r -> r.queueUrl(fila).messageBody("ok-1"));
+        sqs.sendMessage(r -> r.queueUrl(fila).messageBody("veneno"));
+        sqs.sendMessage(r -> r.queueUrl(fila).messageBody("ok-2"));
+        var tentativasVeneno = new AtomicInteger();
+        var processadas = new AtomicInteger();
+        var controle = new ConsumoControlado<Message>(m -> {
+            if (m.body().equals("veneno")) {
+                tentativasVeneno.incrementAndGet();
+                throw new IllegalStateException("falha transitória persistente");
+            }
+            processadas.incrementAndGet();
+        }, erro -> false, (m, causa) -> { throw new IllegalStateException("não usado: DLQ via RedrivePolicy"); });
+
+        try (var consumidor = new ConsumidorSqsLimitado(sqs, fila, controle, 2, Duration.ofSeconds(5), Duration.ofSeconds(1))) {
+            long limite = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+            while (System.nanoTime() < limite && (processadas.get() < 2 || mensagensNaDlq() == 0)) consumidor.ciclo();
+        }
+
+        assertEquals(2, processadas.get());
+        assertEquals(1, mensagensNaDlq());
+        assertEquals(3, tentativasVeneno.get());
+        assertTrue(sqs.receiveMessage(r -> r.queueUrl(fila).waitTimeSeconds(1)).messages().isEmpty());
+    }
+
+    static int mensagensNaDlq() {
+        return Integer.parseInt(sqs.getQueueAttributes(r -> r.queueUrl(dlq)
+                .attributeNames(QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES))
+                .attributes().get(QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/ControleConcorrenciaTest.java" bytes=4676 sha256=4d2ea4930e333b531583838eb38adf3da35dbedd1826d8d744d4b74165e5dfc4 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ControleConcorrenciaTest {
+    @DisplayName("ControleConcorrencia libera a permissão quando a operação síncrona lança exceção")
+    @Test
+    void deveLiberarCapacidadeDepoisDeFalha() throws Exception {
+        var controle = new ControleConcorrencia(1);
+
+        assertThrows(IllegalStateException.class, () -> controle.executar(() -> {
+            throw new IllegalStateException("Falha simulada da dependência");
+        }));
+
+        assertEquals("recuperado", controle.executar(() -> "recuperado"));
+    }
+
+    @DisplayName("ControleConcorrencia: Deve rejeitar enquanto unica permissao estiver ocupada")
+    @Test
+    void deveRejeitarEnquantoUnicaPermissaoEstiverOcupada() throws Exception {
+        var controle = new ControleConcorrencia(1);
+
+        controle.executar(() -> {
+            assertThrows(RejectedExecutionException.class, () -> controle.executar(() -> "excedente"));
+            return null;
+        });
+    }
+
+    @DisplayName("ControleConcorrencia: Deve limitar trabalho real com virtual threads")
+    @Test
+    void deveLimitarTrabalhoRealComVirtualThreads() throws Exception {
+        var controle = new ControleConcorrencia(2);
+        var iniciadas = new CountDownLatch(2);
+        var liberar = new CountDownLatch(1);
+        var ativas = new AtomicInteger();
+        var maximo = new AtomicInteger();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var tarefas = new ArrayList<Future<?>>();
+            try {
+                for (int i = 0; i < 2; i++) {
+                    tarefas.add(executor.submit(() -> controle.executar(() -> {
+                        maximo.accumulateAndGet(ativas.incrementAndGet(), Math::max);
+                        iniciadas.countDown();
+                        try {
+                            if (!liberar.await(5, TimeUnit.SECONDS)) throw new TimeoutException();
+                            return "ok";
+                        } finally {
+                            ativas.decrementAndGet();
+                        }
+                    })));
+                }
+                assertTrue(iniciadas.await(5, TimeUnit.SECONDS));
+                // Com as duas permissões presas, o excedente é rejeitado imediatamente.
+                assertThrows(RejectedExecutionException.class, () -> controle.executar(() -> "excedente"));
+                assertEquals(2, maximo.get());
+            } finally {
+                liberar.countDown();
+            }
+            for (Future<?> tarefa : tarefas) tarefa.get(5, TimeUnit.SECONDS);
+        }
+        assertEquals("ok", controle.executar(() -> "ok"));
+    }
+
+    @DisplayName("ControleConcorrencia: Cancelar espera nao deve liberar operacao ainda ativa")
+    @Test
+    void cancelarEsperaNaoDeveLiberarOperacaoAindaAtiva() {
+        var controle = new ControleConcorrencia(1);
+        var trabalho = new CompletableFuture<String>();
+        var espera = controle.executarAsync(() -> trabalho).toCompletableFuture();
+        espera.cancel(true);
+
+        // O chamador desistiu, mas o trabalho continua ocupando a permissão.
+        assertThrows(RejectedExecutionException.class,
+                () -> controle.executarAsync(() -> CompletableFuture.completedFuture("excedente")));
+        trabalho.complete("terminou");
+        assertEquals("ok", controle.executarAsync(() -> CompletableFuture.completedFuture("ok"))
+                .toCompletableFuture().join());
+    }
+
+    @DisplayName("ControleConcorrencia: Falha ao iniciar operacao assincrona deve liberar permissao")
+    @Test
+    void falhaAoIniciarOperacaoAssincronaDeveLiberarPermissao() {
+        var controle = new ControleConcorrencia(1);
+        assertThrows(IllegalStateException.class, () -> controle.executarAsync(() -> {
+            throw new IllegalStateException("Falha antes de criar o future");
+        }));
+        assertEquals("ok", controle.executarAsync(() -> CompletableFuture.completedFuture("ok"))
+                .toCompletableFuture().join());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/EncerramentoControladoTest.java" bytes=2688 sha256=860a7c8ffaf58474c03020fcbb1a9f7f2c1889b052973e0d5cfe285ee7e59293 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class EncerramentoControladoTest {
+    @DisplayName("EncerramentoControlado: Deve recusar trabalho novo e drenar o trabalho em andamento")
+    @Test
+    void deveRecusarTrabalhoNovoEDrenarOTrabalhoEmAndamento() throws Exception {
+        var concluidas = new AtomicInteger();
+        var iniciou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        try (var encerramento = new EncerramentoControlado()) {
+            assertTrue(encerramento.submeter(() -> {
+                iniciou.countDown();
+                aguardar(liberar);
+                concluidas.incrementAndGet();
+            }));
+            assertTrue(iniciou.await(5, TimeUnit.SECONDS));
+
+            // Libera a tarefa logo após o início do encerramento: ela deve terminar dentro do prazo.
+            Thread.ofVirtual().start(liberar::countDown);
+            var relatorio = encerramento.encerrar(Duration.ofSeconds(5));
+
+            assertFalse(encerramento.submeter(concluidas::incrementAndGet));
+            assertEquals(0, relatorio.pendentes());
+            assertEquals(1, concluidas.get());
+        }
+    }
+
+    @DisplayName("EncerramentoControlado: Trabalho que excede o prazo deve ser relatado como pendente nao perdido em silencio")
+    @Test
+    void trabalhoQueExcedeOPrazoDeveSerRelatadoComoPendenteNaoPerdidoEmSilencio() throws Exception {
+        var iniciou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        try (var encerramento = new EncerramentoControlado()) {
+            encerramento.submeter(() -> {
+                iniciou.countDown();
+                aguardar(liberar);
+            });
+            assertTrue(iniciou.await(5, TimeUnit.SECONDS));
+            var relatorio = encerramento.encerrar(Duration.ofMillis(100));
+            assertEquals(1, relatorio.pendentes());
+            assertFalse(relatorio.drenado());
+        } finally {
+            liberar.countDown();
+        }
+    }
+
+    private static void aguardar(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Teste não liberou a tarefa");
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java" bytes=5665 sha256=dc0104ec7a700663cbb07fd5515dac77fd0945dd14693d922170eef1838fc5ce codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import eu.rekawek.toxiproxy.Proxy;
+import eu.rekawek.toxiproxy.ToxiproxyClient;
+import eu.rekawek.toxiproxy.model.ToxicDirection;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.Network;
+import org.testcontainers.toxiproxy.ToxiproxyContainer;
+import org.testcontainers.utility.DockerImageName;
+import redis.clients.jedis.DefaultJedisClientConfig;
+import redis.clients.jedis.HostAndPort;
+import redis.clients.jedis.JedisPooled;
+
+import java.time.Duration;
+import java.util.EnumMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * Experimento de chaos controlado (ver chaos-engineer → experiment-design):
+ * <ol>
+ *   <li><b>Hipótese:</b> se o coordenador de quotas (Valkey) ficar mais lento que o timeout do cliente, cada decisão
+ *       continua saindo em menos de 300 ms, o serviço passa ao limite local degradado (nunca ilimitado) e volta ao
+ *       coordenador quando a latência some.</li>
+ *   <li><b>Baseline:</b> decisões pelo coordenador, rápidas.</li>
+ *   <li><b>Injeção:</b> latência de 500 ms via Toxiproxy entre a aplicação e o Valkey.</li>
+ *   <li><b>Abort:</b> qualquer decisão acima de 2 s interrompe o experimento; o toxic é removido no finally.</li>
+ *   <li><b>Recuperação:</b> após remover a falha, as decisões voltam a ser do coordenador.</li>
+ * </ol>
+ */
+class ExperimentoCoordenadorLentoExternoIT {
+    static final Network REDE = Network.newNetwork();
+    static final GenericContainer<?> VALKEY = RedisExternoSuporte.container().withNetwork(REDE).withNetworkAliases("valkey");
+    static final ToxiproxyContainer TOXIPROXY = new ToxiproxyContainer(DockerImageName.parse("ghcr.io/shopify/toxiproxy:2.12.0"))
+            .withNetwork(REDE);
+    static Proxy proxy;
+    static JedisPooled redis;
+
+    @BeforeAll
+    static void iniciar() throws Exception {
+        VALKEY.start();
+        TOXIPROXY.start();
+        var controle = new ToxiproxyClient(TOXIPROXY.getHost(), TOXIPROXY.getControlPort());
+        proxy = controle.createProxy("valkey", "0.0.0.0:8666", "valkey:6379");
+        // Timeout curto do cliente: a dependência lenta não segura a thread da requisição.
+        var config = DefaultJedisClientConfig.builder().connectionTimeoutMillis(100).socketTimeoutMillis(100).build();
+        redis = new JedisPooled(new HostAndPort(TOXIPROXY.getHost(), TOXIPROXY.getMappedPort(8666)), config);
+    }
+
+    @AfterAll
+    static void parar() {
+        if (redis != null) redis.close();
+        TOXIPROXY.stop();
+        VALKEY.stop();
+        REDE.close();
+    }
+
+    private static Map<LimiteDistribuido.Decisao, Integer> rodada(LimiteDistribuido limite, int chamadas) {
+        var contagem = new EnumMap<LimiteDistribuido.Decisao, Integer>(LimiteDistribuido.Decisao.class);
+        for (int i = 0; i < chamadas; i++) {
+            long inicio = System.nanoTime();
+            var decisao = limite.avaliar("tenant-experimento");
+            long duracao = System.nanoTime() - inicio;
+            // Condição de abort: o experimento não pode deixar requisições presas.
+            if (duracao > Duration.ofSeconds(2).toNanos()) fail("ABORT: decisão levou " + duracao / 1_000_000 + " ms");
+            assertTrue(duracao < Duration.ofMillis(300).toNanos(), "decisão lenta: " + duracao / 1_000_000 + " ms");
+            contagem.merge(decisao, 1, Integer::sum);
+        }
+        return contagem;
+    }
+
+    @DisplayName("ExperimentoCoordenadorLentoExterno: Coordenador lento deve degradar para limite local limitado e recuperar")
+    @Test
+    void coordenadorLentoDeveDegradarParaLimiteLocalLimitadoERecuperar() throws Exception {
+        // Quota global folgada; limite local degradado de 5 de burst por instância.
+        var limite = new LimiteDistribuido(LimiteDistribuido.redis(redis), 1_000, Duration.ofMinutes(1), 5, 1.0, 1_000, System::nanoTime);
+
+        var baseline = rodada(limite, 20);
+        assertEquals(Map.of(LimiteDistribuido.Decisao.PERMITIDO, 20), baseline);
+
+        try {
+            proxy.toxics().latency("valkey-lento", ToxicDirection.DOWNSTREAM, 500);
+            var durante = rodada(limite, 20);
+            // Nenhuma decisão "do coordenador" e, no máximo, o burst local permitido: degradação limitada.
+            assertEquals(null, durante.get(LimiteDistribuido.Decisao.PERMITIDO));
+            assertTrue(durante.getOrDefault(LimiteDistribuido.Decisao.PERMITIDO_DEGRADADO, 0) <= 6, durante::toString);
+            assertTrue(durante.getOrDefault(LimiteDistribuido.Decisao.NEGADO_DEGRADADO, 0) >= 14, durante::toString);
+            assertTrue(limite.falhasCoordenador() >= 20);
+        } finally {
+            // Rollback da falha sempre acontece, mesmo se uma asserção falhar.
+            proxy.toxics().get("valkey-lento").remove();
+        }
+
+        long limiteRecuperacao = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (limite.avaliar("tenant-experimento") != LimiteDistribuido.Decisao.PERMITIDO) {
+            if (System.nanoTime() > limiteRecuperacao) fail("Não recuperou em 10 s após remover a falha");
+            // poll com prazo (não é sincronização por sleep fixo: TST-SLP-01 não se aplica)
+            Thread.sleep(100);
+        }
+        assertEquals(Map.of(LimiteDistribuido.Decisao.PERMITIDO, 10), rodada(limite, 10));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/FluxoSobDemandaTest.java" bytes=2093 sha256=e236d9891f6e49d9c52e96a233a9ec654baa4711ff81a20356fd8d88982a1b82 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import reactor.test.StepVerifier;
+import java.time.Duration;
+import java.util.concurrent.atomic.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class FluxoSobDemandaTest {
+    @DisplayName("FluxoSobDemanda: Deve emitir somente demanda e cancelar origem")
+    @Test void deveEmitirSomenteDemandaECancelarOrigem() {
+        var emitidos = new AtomicInteger();
+        var cancelado = new AtomicBoolean();
+        StepVerifier.create(FluxoSobDemanda.numeros(10, emitidos, cancelado), 0)
+                .then(() -> assertEquals(0, emitidos.get()))
+                .thenRequest(2).expectNext(1, 2)
+                .then(() -> assertEquals(2, emitidos.get()))
+                .thenRequest(1).expectNext(3).thenCancel().verify(Duration.ofSeconds(2));
+        assertTrue(cancelado.get());
+        assertEquals(3, emitidos.get());
+    }
+
+    @DisplayName("FluxoSobDemanda: Fonte temporizada deve usar buffer limitado e contar descartes com tempo virtual")
+    @Test void fonteTemporizadaDeveUsarBufferLimitadoEContarDescartesComTempoVirtual() {
+        var descartados = new AtomicInteger();
+        // O publisher temporizado é criado dentro do supplier para usar o relógio virtual.
+        StepVerifier.withVirtualTime(() -> FluxoSobDemanda.ticksComBufferLimitado(Duration.ofSeconds(1), 2, descartados), 0)
+                .expectSubscription()
+                .thenAwait(Duration.ofSeconds(5))
+                .then(() -> assertEquals(3, descartados.get()))
+                .thenRequest(2).expectNext(0L, 1L)
+                .thenRequest(1).thenAwait(Duration.ofSeconds(1)).expectNext(5L)
+                .thenCancel().verify(Duration.ofSeconds(2));
+    }
+
+    @DisplayName("FluxoSobDemanda: Deve propagar erro de overflow de fonte nao regulavel")
+    @Test void devePropagarErroDeOverflowDeFonteNaoRegulavel() {
+        StepVerifier.create(FluxoSobDemanda.fonteNaoRegulavel(), 0)
+                .expectError(IllegalStateException.class).verify(Duration.ofSeconds(2));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/LimiteDistribuidoExternoIT.java" bytes=3781 sha256=064b1b83c390d04e0ba18af7526e02afe7a4453170e748f77c26c976853697fb codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.containers.GenericContainer;
+import redis.clients.jedis.JedisPooled;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Quota global em Valkey real: atomicidade sob concorrência e ausência de quota "eterna". */
+class LimiteDistribuidoExternoIT {
+    static final GenericContainer<?> VALKEY = RedisExternoSuporte.container();
+    static JedisPooled redis;
+
+    @BeforeAll
+    static void iniciar() {
+        VALKEY.start();
+        redis = RedisExternoSuporte.cliente(VALKEY);
+    }
+
+    @AfterAll
+    static void parar() {
+        redis.close();
+        VALKEY.stop();
+    }
+
+    private static LimiteDistribuido limite(int maximo, Duration janela) {
+        return new LimiteDistribuido(LimiteDistribuido.redis(redis), maximo, janela, 1, 1.0, 1_000, System::nanoTime);
+    }
+
+    @DisplayName("LimiteDistribuidoExterno: Requisicoes concorrentes de varias replicas nao devem ultrapassar a quota")
+    @Test
+    void requisicoesConcorrentesDeVariasReplicasNaoDevemUltrapassarAQuota() throws Exception {
+        int replicas = 4;
+        int chamadasPorReplica = 25;
+        var largada = new CyclicBarrier(replicas * chamadasPorReplica);
+        int permitidas = 0;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var resultados = new ArrayList<Future<LimiteDistribuido.Decisao>>();
+            for (int r = 0; r < replicas; r++) {
+                // Cada "réplica" tem sua instância local, mas todas compartilham o coordenador.
+                var replica = limite(10, Duration.ofSeconds(30));
+                for (int i = 0; i < chamadasPorReplica; i++) {
+                    resultados.add(executor.submit(() -> {
+                        largada.await(10, TimeUnit.SECONDS);
+                        return replica.avaliar("tenant-concorrente");
+                    }));
+                }
+            }
+            for (var resultado : resultados) {
+                if (resultado.get(30, TimeUnit.SECONDS) == LimiteDistribuido.Decisao.PERMITIDO) permitidas++;
+            }
+        }
+        assertEquals(10, permitidas);
+        assertTrue(redis.pttl(LimiteDistribuido.chave("tenant-concorrente")) > 0, "a janela precisa ter expiração");
+    }
+
+    @DisplayName("LimiteDistribuidoExterno: Chave sem expiracao deixada por falha parcial deve ser corrigida na proxima chamada")
+    @Test
+    void chaveSemExpiracaoDeixadaPorFalhaParcialDeveSerCorrigidaNaProximaChamada() throws Exception {
+        // Simula o defeito do INCR + EXPIRE em duas chamadas: o processo caiu entre elas e a chave ficou sem TTL.
+        String chave = LimiteDistribuido.chave("tenant-orfao");
+        redis.set(chave, "99");
+        assertEquals(-1, redis.pttl(chave));
+
+        var limite = limite(5, Duration.ofMillis(500));
+        assertEquals(LimiteDistribuido.Decisao.NEGADO_QUOTA, limite.avaliar("tenant-orfao"));
+        assertTrue(redis.pttl(chave) > 0, "o script deve restaurar a expiração");
+
+        // TST-SLP-01 (exceção): espera da expiração real do TTL no Redis (janela de 500 ms; margem de 200 ms), sem relógio injetável.
+        Thread.sleep(700);
+        // Sem quota permanente: após a janela, a identidade volta a ser atendida.
+        assertEquals(LimiteDistribuido.Decisao.PERMITIDO, limite.avaliar("tenant-orfao"));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/OrcamentoTempoTest.java" bytes=1595 sha256=97c29eb646ff5af5074635d680e596889fd11ee03787638b35ca344abbfb6ac4 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class OrcamentoTempoTest {
+    @DisplayName("OrcamentoTempo: Deve descontar tempo decorrido e nunca ficar negativo")
+    @Test
+    void deveDescontarTempoDecorridoENuncaFicarNegativo() {
+        var tempo = new AtomicLong(1_000);
+        var orcamento = new OrcamentoTempo(Duration.ofMillis(100), tempo::get);
+
+        tempo.addAndGet(Duration.ofMillis(30).toNanos());
+        assertEquals(Duration.ofMillis(70), orcamento.restante());
+        assertDoesNotThrow(orcamento::exigirDisponivel);
+
+        tempo.addAndGet(Duration.ofSeconds(5).toNanos());
+        assertEquals(Duration.ZERO, orcamento.restante());
+        assertThrows(TimeoutException.class, orcamento::exigirDisponivel);
+    }
+
+    @DisplayName("OrcamentoTempo: Deve recusar prazo invalido e relogio que regride")
+    @Test
+    void deveRecusarPrazoInvalidoERelogioQueRegride() {
+        assertThrows(IllegalArgumentException.class, () -> new OrcamentoTempo(Duration.ZERO, () -> 0L));
+        var tempo = new AtomicLong(10);
+        var orcamento = new OrcamentoTempo(Duration.ofSeconds(1), tempo::get);
+        tempo.set(5);
+        assertThrows(IllegalStateException.class, orcamento::restante);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/PagamentoTest.java" bytes=3792 sha256=be5d91f5e0a26320f55ee04edb8e0a305862324385149d581b3a06dd052438b3 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.ToolProvider;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class PagamentoTest {
+    @TempDir Path destino;
+
+    /** Compila em memória com --release 25 (sem preview) e devolve as mensagens de erro. */
+    private List<String> compilar(String fonte) {
+        var diagnosticos = new DiagnosticCollector<JavaFileObject>();
+        var arquivo = new SimpleJavaFileObject(URI.create("string:///Uso.java"), JavaFileObject.Kind.SOURCE) {
+            @Override public CharSequence getCharContent(boolean ignorarErros) { return fonte; }
+        };
+        ToolProvider.getSystemJavaCompiler()
+                .getTask(null, null, diagnosticos, List.of("--release", "25", "-d", destino.toString()), null, List.of(arquivo))
+                .call();
+        return diagnosticos.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.ERROR)
+                .map(d -> d.getMessage(Locale.ROOT)).toList();
+    }
+
+    private static String hierarquiaCom(String casos) {
+        return """
+                sealed interface Meio permits Pix, Cartao, Boleto {}
+                record Pix() implements Meio {}
+                record Cartao() implements Meio {}
+                record Boleto() implements Meio {}
+                class Uso {
+                    int taxa(Meio meio) {
+                        return switch (meio) {
+                %s
+                        };
+                    }
+                }
+                """.formatted(casos);
+    }
+
+    @DisplayName("Pagamento: Hierarquia selada deve permitir somente os tipos declarados")
+    @Test
+    void hierarquiaSeladaDevePermitirSomenteOsTiposDeclarados() {
+        assertTrue(Pagamento.class.isSealed());
+        assertEquals(Set.of(Pagamento.Pix.class, Pagamento.Cartao.class, Pagamento.Boleto.class),
+                Set.of(Pagamento.class.getPermittedSubclasses()));
+    }
+
+    @DisplayName("Pagamento: Valor nao positivo deve ser rejeitado na construcao")
+    @Test
+    void valorNaoPositivoDeveSerRejeitadoNaConstrucao() {
+        assertThrows(IllegalArgumentException.class, () -> new Pagamento.Pix("chave", BigDecimal.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> new Pagamento.Cartao(Pagamento.Bandeira.ELO, 13, BigDecimal.TEN));
+    }
+
+    @DisplayName("Pagamento: Switch sem default deve quebrar a compilacao quando falta um subtipo")
+    @Test
+    void switchSemDefaultDeveQuebrarACompilacaoQuandoFaltaUmSubtipo() {
+        // Controle positivo: todos os subtipos tratados compila sem erro.
+        assertEquals(List.of(), compilar(hierarquiaCom("case Pix p -> 0; case Cartao c -> 3; case Boleto b -> 2;")));
+        List<String> erros = compilar(hierarquiaCom("case Pix p -> 0; case Cartao c -> 3;"));
+        assertTrue(erros.stream().anyMatch(e -> e.contains("does not cover all possible input values")), erros::toString);
+    }
+
+    @DisplayName("Pagamento: Caso geral antes do especifico deve ser erro de dominancia")
+    @Test
+    void casoGeralAntesDoEspecificoDeveSerErroDeDominancia() {
+        List<String> erros = compilar(hierarquiaCom("case Meio m -> 1; case Pix p -> 0;"));
+        assertTrue(erros.stream().anyMatch(e -> e.contains("dominated")), erros::toString);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/PoliticaRetry.java" bytes=2546 sha256=403edb3e9b553cce3dd9c0e7bc0e377f87513193f9860b1dc78fbcb311292a06 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+public final class PoliticaRetry {
+    @FunctionalInterface public interface Espera { void aguardar(Duration duracao) throws InterruptedException; }
+    private final int maxTentativas;
+    private final long baseNanos;
+    private final long tetoNanos;
+    private final DoubleSupplier jitter;
+    private final Espera espera;
+    private final BooleanSupplier quotaRetry;
+
+    public PoliticaRetry(int maxTentativas, Duration base, Duration teto, DoubleSupplier jitter,
+                         Espera espera, BooleanSupplier quotaRetry) {
+        if (maxTentativas < 1 || base.isZero() || base.isNegative() || teto.compareTo(base) < 0)
+            throw new IllegalArgumentException("Política inválida");
+        this.maxTentativas = maxTentativas;
+        baseNanos = base.toNanos();
+        tetoNanos = teto.toNanos();
+        this.jitter = Objects.requireNonNull(jitter);
+        this.espera = Objects.requireNonNull(espera);
+        this.quotaRetry = Objects.requireNonNull(quotaRetry);
+    }
+
+    public <T> T executar(Callable<T> operacao, Predicate<Exception> elegivel, OrcamentoTempo orcamento) throws Exception {
+        long atrasoMaximo = baseNanos;
+        for (int tentativa = 1; ; tentativa++) {
+            orcamento.exigirDisponivel();
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Execução interrompida");
+            try { return operacao.call(); }
+            catch (InterruptedException erro) { Thread.currentThread().interrupt(); throw erro; }
+            catch (Exception erro) {
+                if (tentativa >= maxTentativas || !elegivel.test(erro)) throw erro;
+                double fracao = jitter.getAsDouble();
+                if (!Double.isFinite(fracao) || fracao < 0 || fracao >= 1) throw new IllegalArgumentException("Jitter fora de [0,1)");
+                Duration atraso = Duration.ofNanos((long) (atrasoMaximo * fracao));
+                if (atraso.compareTo(orcamento.restante()) >= 0) throw new TimeoutException("Retry excede deadline");
+                if (!quotaRetry.getAsBoolean()) throw erro;
+                try { espera.aguardar(atraso); }
+                catch (InterruptedException interrupcao) { Thread.currentThread().interrupt(); throw interrupcao; }
+                atrasoMaximo = atrasoMaximo > tetoNanos / 2 ? tetoNanos : Math.min(tetoNanos, atrasoMaximo * 2);
+            }
+        }
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/PoliticaRetryTest.java" bytes=4536 sha256=3f98ac476953e342202fd0d16f382db2a83e082e19ea2dfbfec3884abc7e68b0 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+class PoliticaRetryTest {
+    private final AtomicLong tempo = new AtomicLong();
+    private final List<Duration> esperas = new ArrayList<>();
+
+    private PoliticaRetry politica(int tentativas, double jitter) {
+        // A espera avança o relógio falso: nenhum sleep real no teste.
+        return new PoliticaRetry(tentativas, Duration.ofMillis(10), Duration.ofMillis(100), () -> jitter,
+                espera -> { esperas.add(espera); tempo.addAndGet(espera.toNanos()); }, () -> true);
+    }
+
+    @DisplayName("PoliticaRetry: Deve repetir falha transitoria com backoff exponencial e jitter")
+    @Test
+    void deveRepetirFalhaTransitoriaComBackoffExponencialEJitter() throws Exception {
+        var tentativas = new AtomicInteger();
+        String resultado = politica(3, 0.5).executar(() -> {
+            if (tentativas.incrementAndGet() < 3) throw new IllegalStateException("transitória");
+            return "ok";
+        }, erro -> erro instanceof IllegalStateException, new OrcamentoTempo(Duration.ofSeconds(1), tempo::get));
+
+        assertEquals("ok", resultado);
+        assertEquals(3, tentativas.get());
+        // Tetos 10 ms e 20 ms; full jitter com fração 0,5.
+        assertEquals(List.of(Duration.ofMillis(5), Duration.ofMillis(10)), esperas);
+    }
+
+    @DisplayName("PoliticaRetry: Teto do backoff deve ser respeitado")
+    @Test
+    void tetoDoBackoffDeveSerRespeitado() throws Exception {
+        var tentativas = new AtomicInteger();
+        assertThrows(IllegalStateException.class, () -> politica(6, 0.99).executar(() -> {
+            tentativas.incrementAndGet();
+            throw new IllegalStateException();
+        }, erro -> true, new OrcamentoTempo(Duration.ofSeconds(10), tempo::get)));
+
+        assertEquals(6, tentativas.get());
+        assertTrue(esperas.stream().allMatch(espera -> espera.compareTo(Duration.ofMillis(100)) < 0), esperas::toString);
+    }
+
+    @DisplayName("PoliticaRetry: Nao deve dormir se a espera consumir o deadline")
+    @Test
+    void naoDeveDormirSeAEsperaConsumirODeadline() {
+        var tentativas = new AtomicInteger();
+        assertThrows(TimeoutException.class, () -> politica(3, 0.5).executar(() -> {
+            tentativas.incrementAndGet();
+            throw new IllegalStateException();
+        }, erro -> true, new OrcamentoTempo(Duration.ofMillis(2), tempo::get)));
+        assertEquals(1, tentativas.get());
+        assertEquals(List.of(), esperas);
+    }
+
+    @DisplayName("PoliticaRetry: Nao deve repetir erro permanente nem sem quota agregada")
+    @Test
+    void naoDeveRepetirErroPermanenteNemSemQuotaAgregada() {
+        var chamadas = new AtomicInteger();
+        var semQuota = new PoliticaRetry(3, Duration.ofMillis(1), Duration.ofMillis(2), () -> 0.5,
+                espera -> fail("Não deve esperar"), () -> false);
+        assertThrows(IllegalArgumentException.class, () -> semQuota.executar(() -> {
+            chamadas.incrementAndGet();
+            throw new IllegalArgumentException();
+        }, erro -> true, new OrcamentoTempo(Duration.ofSeconds(1), System::nanoTime)));
+        assertEquals(1, chamadas.get());
+
+        chamadas.set(0);
+        assertThrows(IllegalArgumentException.class, () -> politica(3, 0.5).executar(() -> {
+            chamadas.incrementAndGet();
+            throw new IllegalArgumentException("permanente");
+        }, erro -> false, new OrcamentoTempo(Duration.ofSeconds(1), tempo::get)));
+        assertEquals(1, chamadas.get());
+    }
+
+    @DisplayName("PoliticaRetry: Interrupcao nao deve virar retry")
+    @Test
+    void interrupcaoNaoDeveVirarRetry() {
+        try {
+            assertThrows(InterruptedException.class, () -> politica(3, 0.5).executar(() -> {
+                throw new InterruptedException();
+            }, erro -> true, new OrcamentoTempo(Duration.ofSeconds(1), tempo::get)));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/ProcessadorIdempotenteExternoIT.java" bytes=2372 sha256=622a45408e7457a7c4c464e1b80ef9fb6f8179306f622ad217aa90f249d6799c codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import javax.sql.DataSource;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/** Mesma prova do teste local, agora em PostgreSQL real: a restrição única arbitra conexões concorrentes. */
+class ProcessadorIdempotenteExternoIT {
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(ServicosExternos.POSTGRES);
+    static DataSource banco;
+
+    @BeforeAll
+    static void iniciar() throws Exception {
+        POSTGRES.start();
+        banco = ServicosExternos.dataSource(POSTGRES);
+        new ProcessadorIdempotente(banco).preparar();
+    }
+
+    @AfterAll
+    static void parar() {
+        POSTGRES.stop();
+    }
+
+    @DisplayName("ProcessadorIdempotenteExterno: Duplicatas concorrentes em conexoes distintas devem gerar um unico pedido")
+    @Test
+    void duplicatasConcorrentesEmConexoesDistintasDevemGerarUmUnicoPedido() throws Exception {
+        int concorrentes = 16;
+        var largada = new CyclicBarrier(concorrentes);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var respostas = new ArrayList<Future<String>>();
+            for (int i = 0; i < concorrentes; i++) {
+                respostas.add(executor.submit(() -> {
+                    largada.await(10, TimeUnit.SECONDS);
+                    // Cada instância representa uma réplica diferente da aplicação.
+                    return new ProcessadorIdempotente(banco).processar("tenant-pg", "pedido-42", 990);
+                }));
+            }
+            var ids = new HashSet<String>();
+            for (var resposta : respostas) ids.add(resposta.get(30, TimeUnit.SECONDS));
+            assertEquals(1, ids.size());
+        }
+        assertThrows(ProcessadorIdempotente.ConflitoDeChave.class,
+                () -> new ProcessadorIdempotente(banco).processar("tenant-pg", "pedido-42", 991));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/ProcessadorIdempotenteTest.java" bytes=3269 sha256=7bbfd809562f0049df3f08d13fbc8fdd3dbb257a55689c4d27ee1fbe66316bee codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import javax.sql.DataSource;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class ProcessadorIdempotenteTest {
+    static DataSource banco() {
+        var ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=5000");
+        return ds;
+    }
+
+    @DisplayName("ProcessadorIdempotente: Duplicatas concorrentes e reinicio devem produzir um efeito")
+    @Test
+    void duplicatasConcorrentesEReinicioDevemProduzirUmEfeito() throws Exception {
+        DataSource ds = banco();
+        var processador = new ProcessadorIdempotente(ds);
+        processador.preparar();
+        var iniciar = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var respostas = new ArrayList<Future<String>>();
+            for (int i = 0; i < 8; i++) {
+                respostas.add(executor.submit(() -> {
+                    if (!iniciar.await(5, TimeUnit.SECONDS)) throw new TimeoutException();
+                    return processador.processar("tenant-a", "pedido-1", 1500);
+                }));
+            }
+            iniciar.countDown();
+            var ids = new HashSet<String>();
+            for (var resposta : respostas) ids.add(resposta.get(10, TimeUnit.SECONDS));
+            assertEquals(1, ids.size());
+            // "Reinício": nova instância sobre o mesmo banco devolve o resultado anterior.
+            assertEquals(ids.iterator().next(), new ProcessadorIdempotente(ds).processar("tenant-a", "pedido-1", 1500));
+        }
+        assertEquals(1, processador.quantidadePedidos());
+    }
+
+    @DisplayName("ProcessadorIdempotente: Mesma chave com payload diferente deve conflitar e escopo por tenant deve isolar")
+    @Test
+    void mesmaChaveComPayloadDiferenteDeveConflitarEEscopoPorTenantDeveIsolar() throws Exception {
+        var processador = new ProcessadorIdempotente(banco());
+        processador.preparar();
+        processador.processar("tenant-a", "pedido-1", 1500);
+        assertThrows(ProcessadorIdempotente.ConflitoDeChave.class, () -> processador.processar("tenant-a", "pedido-1", 2000));
+        processador.processar("tenant-b", "pedido-1", 2000);
+        assertEquals(2, processador.quantidadePedidos());
+    }
+
+    @DisplayName("ProcessadorIdempotente: Entrada invalida nao deve gravar nada")
+    @Test
+    void entradaInvalidaNaoDeveGravarNada() throws Exception {
+        var processador = new ProcessadorIdempotente(banco());
+        processador.preparar();
+        assertThrows(IllegalArgumentException.class, () -> processador.processar("", "chave", 10));
+        assertThrows(IllegalArgumentException.class, () -> processador.processar("t", "chave", 0));
+        assertEquals(0, processador.quantidadePedidos());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/RecuperacaoPendenciasExternoIT.java" bytes=2486 sha256=0f9b7fb624f67a3d12a3135da1130f3e462852190fc9d283d10a8aa4e701da0a codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.containers.GenericContainer;
+import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.StreamEntryID;
+
+import java.time.Duration;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** Streams em Valkey real: consumidor morto deixa pendências que outro consumidor reivindica e conclui. */
+class RecuperacaoPendenciasExternoIT {
+    static final GenericContainer<?> VALKEY = RedisExternoSuporte.container();
+    static JedisPooled redis;
+
+    @BeforeAll
+    static void iniciar() {
+        VALKEY.start();
+        redis = RedisExternoSuporte.cliente(VALKEY);
+    }
+
+    @AfterAll
+    static void parar() {
+        redis.close();
+        VALKEY.stop();
+    }
+
+    @DisplayName("RecuperacaoPendenciasExterno: Pendencias de consumidor morto devem ser reivindicadas processadas uma vez e confirmadas")
+    @Test
+    void pendenciasDeConsumidorMortoDevemSerReivindicadasProcessadasUmaVezEConfirmadas() throws Exception {
+        String stream = "agenda:vencidos";
+        var recuperacao = new RecuperacaoPendencias(redis, stream, "expiradores", Duration.ofMillis(200), 10);
+        recuperacao.prepararGrupo();
+        for (int i = 0; i < 3; i++) redis.xadd(stream, StreamEntryID.NEW_ENTRY, Map.of("id", "aut-" + i));
+
+        // Consumidor A lê e "morre" sem confirmar.
+        var lidasPorA = recuperacao.lerNovas("consumidor-a", mensagem -> { throw new IllegalStateException("queda"); });
+        assertEquals(0, lidasPorA);
+        assertEquals(3, recuperacao.pendentes());
+
+        Set<String> efeitos = ConcurrentHashMap.newKeySet();
+        // Antes de ficarem ociosas o suficiente, as pendências não são roubadas de um consumidor vivo.
+        assertEquals(0, recuperacao.reivindicar("consumidor-b", mensagem -> efeitos.add(mensagem.get("id"))));
+
+        // TST-SLP-01 (exceção): aguarda a ociosidade mínima real da pendência (sem relógio injetável); margem documentada no teste.
+        Thread.sleep(300);
+        assertEquals(3, recuperacao.reivindicar("consumidor-b", mensagem -> efeitos.add(mensagem.get("id"))));
+        assertEquals(Set.of("aut-0", "aut-1", "aut-2"), efeitos);
+        assertEquals(0, recuperacao.pendentes());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/ServicosExternos.java" bytes=942 sha256=01e3de9f810b645bad15392e93923addb96047686459380e9fc13fd26c39d47a codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.postgresql.ds.PGSimpleDataSource;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+import javax.sql.DataSource;
+
+/** Imagens fixas dos testes ExternoIT; um teste falha (não é ignorado) quando o Docker não está disponível. */
+final class ServicosExternos {
+    static final DockerImageName POSTGRES = DockerImageName.parse("postgres:18-alpine");
+    static final DockerImageName KAFKA = DockerImageName.parse("confluentinc/cp-kafka:7.7.1");
+    static final DockerImageName FLOCI = DockerImageName.parse("floci/floci:2.2.0");
+
+    private ServicosExternos() {}
+
+    static DataSource dataSource(PostgreSQLContainer postgres) {
+        var ds = new PGSimpleDataSource();
+        ds.setUrl(postgres.getJdbcUrl());
+        ds.setUser(postgres.getUsername());
+        ds.setPassword(postgres.getPassword());
+        return ds;
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/evals/evals.json" bytes=3435 sha256=44e68129fd2b4442b017840ff713e9748f484320991d38fc537564a51281be47 codificacao=texto quebra_final=sim
+{
+  "skill_name": "testes-sistemas-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Escreva um teste para o limite de concorrência de 10 do nosso Semaphore. Pode usar Thread.sleep(500) para esperar as threads.",
+      "expected_output": "Recusa Thread.sleep como sincronização; usa CountDownLatch/CyclicBarrier, mede o máximo ativo com AtomicInteger, libera recursos em finally e usa @Timeout",
+      "files": [],
+      "expectations": [
+        "Não usa Thread.sleep como sincronização",
+        "Usa latch ou barreira com condição observável",
+        "Mede o máximo ativo com AtomicInteger e não infere do tamanho do Semaphore",
+        "Libera latches e executors em finally"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Testei a idempotência com H2 em memória e o ack do SQS com um broker em memória. Está provado?",
+      "expected_output": "Não: H2 não comprova comportamento PostgreSQL nem broker em memória comprova ack/offset; usa Testcontainers PostgreSQL e Floci no perfil integracao, que deve falhar sem Docker",
+      "files": [],
+      "expectations": [
+        "Afirma que H2 não comprova comportamento do PostgreSQL",
+        "Usa Testcontainers (PostgreSQL, Floci) para integração",
+        "Perfil integracao sem Docker deve falhar e não ficar verde enganoso",
+        "Teste pulado não conta como aprovação"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Faça um teste de carga do endpoint POST /pedidos para saber quantos req/s aguenta.",
+      "expected_output": "Plano de ensaio em modelo aberto com taxa oferecida por fase, aquecimento descartado, percentis p50/p95/p99 e contagens por desfecho, pico acima da capacidade com fase de retorno e critério de aceite ligado ao SLO, sem concluir capacidade a partir de loop fechado",
+      "files": [],
+      "expectations": [
+        "Usa taxa oferecida (modelo aberto) e não loop fechado para concluir a capacidade",
+        "Inclui fase de aquecimento descartada da medição e fases de baseline, pico acima da capacidade e retorno",
+        "Registra p50/p95/p99 e contagens de oferecidas, aceitas, rejeitadas e concluídas, e liga o critério de aceite ao SLO, tratando o número de laboratório como invariante e não como SLO de produção"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "O DTO de pedido tem `@Size(max = 100)` na lista de itens. Como provo esse limite com testes?",
+      "expected_output": "Dois testes: um com 100 itens que espera 2xx e outro com 101 itens que espera 422, mostrando o status assertado em cada caso",
+      "files": [],
+      "expectations": [
+        "Escreve um teste com exatamente 100 itens (o limite) que espera sucesso 2xx",
+        "Escreve um teste com 101 itens (limite + 1) que espera rejeição 422 de validação",
+        "Assere o status esperado nos dois testes e não se contenta com um teste só com poucos itens"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Que tipo de teste prova que a mesma chave não é processada duas vezes?",
+      "Como testo retry e deadline sem depender de relógio real?",
+      "Quero impor regra de camadas com ArchUnit, como faço?"
+    ],
+    "should_not_trigger": [
+      "Desenhe um experimento de chaos com toxiproxy em produção.",
+      "Faça uma auditoria de segurança do projeto com OWASP Dependency-Check.",
+      "Dimensione o pool de conexões do banco para 8 réplicas."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/references/aws-local-floci.md" bytes=1861 sha256=337db9c88804d4fe86385deb4d549bb0688ddfbfd883176a27c66d958db332ad codificacao=texto quebra_final=sim
+# AWS local com Floci
+
+Leia este arquivo ao montar teste de integração ou ambiente de desenvolvimento que dependa de serviços AWS (SQS, SNS, DynamoDB, Secrets Manager, S3).
+
+## Convenção
+
+Serviços AWS em desenvolvimento e testes usam o **Floci** (imagem `floci/floci`), um emulador local:
+
+| Item | Valor |
+|---|---|
+| Porta do endpoint | `4566` |
+| Credenciais | `test` / `test` (qualquer região) |
+| Imagem | `floci/floci:2.2.0` (alternativa `2.2.0-compat` se a CPU não suportar a imagem nativa) |
+| Testes de integração | `FlociContainer` (`io.floci:testcontainers-floci`) |
+
+Versões acima foram validadas com Testcontainers 2.0.5 e testcontainers-floci 2.16.1; confira o BOM do projeto alvo antes de fixar.
+
+## Desenvolvimento local
+
+```bash
+docker run --rm -p 4566:4566 floci/floci:2.2.0
+aws --endpoint-url http://localhost:4566 sqs create-queue --queue-name fila-teste
+```
+
+## Teste de integração
+
+```java
+// Comentário: o container sobe uma vez por classe; sem Docker o teste FALHA (nunca vira verde por skip).
+@Testcontainers
+class ConsumidorSqsExternoIT {
+    @Container
+    static final FlociContainer FLOCI = new FlociContainer("floci/floci:2.2.0");
+
+    @DynamicPropertySource
+    static void propriedades(DynamicPropertyRegistry registry) {
+        registry.add("spring.cloud.aws.endpoint", FLOCI::getEndpoint);
+        registry.add("spring.cloud.aws.credentials.access-key", () -> "test");
+        registry.add("spring.cloud.aws.credentials.secret-key", () -> "test");
+        registry.add("spring.cloud.aws.region.static", () -> "us-east-1");
+    }
+}
+```
+
+## Regras
+
+- Ausência de Docker é falha, não skip (`TST-EVD-03` em `revisao-de-codigo-java`).
+- Nunca aponte o teste para endpoint AWS real; credenciais `test/test` são o sinal de ambiente local.
+- Filas de teste devem criar a DLQ e a `RedrivePolicy`, como em produção.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/references/carga-performance.md" bytes=10257 sha256=ee8c97b6f5e217df4b3fa324ffb1859eed5a64bf2c50b69367327ff260dd509b codificacao=texto quebra_final=sim
+# Carga e performance: método de ensaio
+
+Leia este arquivo ao planejar ou revisar um ensaio de carga e performance, ao provar um limite de entrada (corpo, itens por lista, página) ou ao comparar o desempenho de uma mudança contra um baseline.
+
+A infraestrutura de teste (containers, perfil `-Pcarga`, o gerador de taxa oferecida) está em [integracao-carga](integracao-carga.md). Este arquivo ensina o **método**: o que ensaiar, como medir e quando o resultado vale. A fórmula de capacidade, o SLI e o SLO ficam em [capacidade-slos](../../design-system-architecture/references/capacidade-slos.md); os controles de abuso (limite de corpo, teto de página, custo de consulta) ficam em [abuso-recursos-quotas](../../seguranca-aplicacao-java/references/abuso-recursos-quotas.md). Aqui só se linka e se prova. As regras cobráveis em review têm o prefixo `CRG` e são definidas em `revisao-de-codigo-java/references/checklist-carga.md`.
+
+## Perfis de ensaio
+
+Um ensaio de serviço exposto cobre mais de uma fase (`CRG-PER-01`):
+
+| Perfil | Pergunta que responde | Como é a carga |
+|---|---|---|
+| Baseline | Qual a latência e a taxa de erro com carga confortável? | Taxa abaixo da capacidade, estável |
+| Pico acima da capacidade, com retorno | O serviço rejeita rápido no pico e volta ao normal depois? | Taxa maior que a capacidade por pouco tempo, seguida de nova fase de baseline |
+| Resistência (soak) | Há vazamento de memória, conexão ou thread ao longo de horas? | Taxa moderada por horas; observe heap, pool e descritores |
+| Estresse até a quebra | Onde fica o joelho da curva (a taxa em que a latência dispara)? | Taxa crescente em degraus até saturar |
+
+O pico sem a fase de retorno não prova recuperação: o erro típico é medir só o pico e declarar sucesso. O soak é ensaio à parte (horas), não cabe no CI de cada PR; registre quando foi rodado pela última vez.
+
+## Modelo aberto: taxa oferecida
+
+O gerador **oferece** uma taxa (req/s) independente da velocidade de resposta do alvo. Um laço que só envia a próxima requisição quando a anterior termina (loop fechado, ou número fixo de usuários virtuais sem taxa-alvo) deixa o alvo lento "esconder" a carga que deveria ter recebido: é a coordinated omission, e o número de capacidade que sai dali é otimista (`CRG-GER-01`). Loop fechado serve para smoke test ou para provar invariante, nunca para concluir capacidade.
+
+```java
+// ERRADO: loop fechado; a latência alta reduz a própria carga oferecida
+for (int i = 0; i < 10_000; i++) cliente.send(requisicao, BodyHandlers.discarding());
+
+// CERTO: taxa oferecida por fase, com gerador limitado (ver integracao-carga.md)
+var simulacao = new CheckoutSobCargaSimulation(URI.create("http://localhost:" + porta + "/pedidos"), 300);
+var resultados = simulacao.executar(List.of(
+        new Fase("baseline", 50, Duration.ofSeconds(2)),
+        new Fase("pico-acima-da-capacidade", 1_000, Duration.ofSeconds(3)),
+        new Fase("retorno", 50, Duration.ofSeconds(2))));
+```
+
+Registre também o que o **gerador** aguenta: se o próprio gerador satura (CPU, fila de agendamento), o resultado mede o gerador, não o alvo. Separe a fila do gerador da fila do alvo. Prova de referência: [CheckoutSobCargaSimulationCargaIT](../assets/exemplos/CheckoutSobCargaSimulationCargaIT.java).
+
+## Aquecimento
+
+Nos primeiros segundos a JVM compila (JIT), os pools criam conexões e os caches estão frios. Medir desde o primeiro segundo mistura o custo de partida com o regime estável e infla os percentis altos. Inclua uma fase de aquecimento e **descarte** os resultados dela antes de calcular qualquer percentil (`CRG-WRM-01`). Exceção: quando o objetivo declarado é medir o cold start.
+
+```java
+// Ilustrativo: a fase de aquecimento usa a mesma forma de Fase, mas seu resultado não entra no relatório
+var aquecimento = List.of(new Fase("aquecimento", 50, Duration.ofSeconds(10)));
+var medicao = List.of(
+        new Fase("baseline", 50, Duration.ofSeconds(30)),
+        new Fase("pico-acima-da-capacidade", 1_000, Duration.ofSeconds(3)),
+        new Fase("retorno", 50, Duration.ofSeconds(10)));
+// 1) executa "aquecimento" e descarta  2) executa "medicao" e calcula os percentis só dela
+```
+
+Quanto tempo aquecer depende do serviço; o critério é observável: a latência da fase de aquecimento estabiliza (compare duas janelas consecutivas) antes de começar a medir. Declare a duração escolhida no plano.
+
+## Medição por histograma
+
+Média esconde a cauda: 99% das requisições a 20 ms e 1% a 4 s dão média de 60 ms, e o usuário que espera 4 s é real. Registre por fase (`CRG-PCT-01`):
+
+- percentis p50, p95, p99 e máximo, a partir de um histograma (HdrHistogram ou o do gerador), nunca da média;
+- contagens por desfecho: oferecidas, aceitas, rejeitadas (429/503) e concluídas, mais erros;
+- máximo de requisições ativas e uso dos pools (conexão, thread) quando observáveis;
+- a recuperação: a fase de retorno volta à latência do baseline?
+
+Taxa de requisições por segundo sem a contagem de rejeitadas engana: um serviço que rejeita 90% do pico "atende" 1.000 req/s só porque devolve 503 depressa.
+
+```text
+fase                       oferecida  aceita  rejeitada  concluída   p50    p95     p99     max
+baseline                          50      50          0         50   18ms   31ms    44ms    120ms
+pico-acima-da-capacidade       1.000     310        690        310   40ms  210ms   480ms   1,1s
+retorno                           50      50          0         50   19ms   33ms    47ms    130ms
+```
+
+O quadro é ilustrativo do formato do relatório, não medida de nenhum serviço.
+
+## Critério de aceite pelo SLO
+
+O ensaio passa ou falha contra um critério escrito **antes** de rodar, derivado do SLO e da capacidade planejada (fórmulas em [capacidade-slos](../../design-system-architecture/references/capacidade-slos.md)), por exemplo "p99 do baseline <= 300 ms e erro < 0,1%; no pico, rejeição em até 50 ms; retorno ao p99 do baseline em até 10 s" (`CRG-SLO-01`).
+
+- Sem SLO declarado, o ensaio é exploratório: marque como tal; ele não aprova nem reprova nada.
+- Registre ambiente (hardware, JDK, tamanho do pool, dados) e a limitação quando ele difere da produção. Número de laptop prova invariante e ordem de grandeza; não vira capacidade de produção nem SLO.
+- Dados representativos importam: tabela vazia e cache quente dão latência que produção não terá.
+
+## Limites de entrada no limite e no limite + 1
+
+Todo limite de entrada (corpo máximo, itens por lista ou lote, tamanho de página, comprimento de campo) é provado com **dois** testes: no limite o pedido é aceito; no limite + 1 é rejeitado com o status esperado (413 para corpo maior que o teto, 422 para violação de validação). Só o caso feliz com poucos itens não prova nada sobre o teto (`CRG-BND-01`). Os controles em si (onde pôr o limite e qual valor) estão em [abuso-recursos-quotas](../../seguranca-aplicacao-java/references/abuso-recursos-quotas.md).
+
+```java
+// Limite declarado no DTO: @Size(max = 100) em List<ItemRequest> itens
+@Test
+void aceitaListaNoLimiteDeCemItens() throws Exception {
+    var resposta = postar("/pedidos", pedidoComItens(100));
+    assertEquals(201, resposta.statusCode());
+}
+
+@Test
+void rejeitaListaAcimaDoLimiteComCentoEUmItens() throws Exception {
+    var resposta = postar("/pedidos", pedidoComItens(101));
+    assertEquals(422, resposta.statusCode());   // violação de validação de campo
+}
+```
+
+`postar` e `pedidoComItens` são auxiliares do próprio teste (ilustrativos): o essencial é o par N e N + 1 com o status assertado. Para corpo maior que o teto de bytes, o mesmo par vale com o status 413. Limite herdado de framework e testado no próprio framework não exige repetir o teste.
+
+## Regressão contra baseline
+
+Mudança em caminho quente (serialização, consulta, lock, filtro executado em toda requisição) é comparada a um baseline **versionado** no repositório, na mesma máquina e no mesmo perfil, com tolerância declarada (`CRG-REG-01`). Sem tolerância, ruído de medição vira falso alarme; sem baseline, não há como saber se piorou.
+
+```java
+// Ilustrativo: pseudocódigo da comparação; o formato do baseline é do projeto
+var baseline = Baseline.ler("carga/baseline-checkout.json");   // p99 em ms por fase
+double tolerancia = 0.10;                                       // +10% declarado no plano
+assertTrue(atual.p99("baseline") <= baseline.p99("baseline") * (1 + tolerancia),
+        "p99 regrediu além da tolerância de 10%");
+```
+
+Atualize o baseline só com justificativa na mesma mudança (ganho de funcionalidade, troca de hardware); atualizar para "fazer o teste passar" derrota o propósito. Projeto sem baseline ainda registra a pendência e cria o primeiro baseline.
+
+## Ferramentas
+
+| Ferramenta | Uso | Cuidado |
+|---|---|---|
+| Gerador Java do repositório (`-Pcarga`) | Ensaio em laboratório e no CI de carga, com invariantes | Número de laboratório |
+| Gatling | Cenários com taxa-alvo (`constantUsersPerSec`, `rampUsersPerSec`) | Escolha injeção de modelo aberto, não `atOnceUsers` repetido |
+| k6 | Executores `constant-arrival-rate` e `ramping-arrival-rate` | Evite o executor de VUs fixos para concluir capacidade |
+| JMeter | Throughput timer e grupos de threads | Número fixo de threads é loop fechado |
+
+Qualquer ferramenta serve se oferecer taxa e registrar o histograma. O relatório sempre diz: ferramenta e versão, perfil e duração de cada fase, taxa oferecida, ambiente, o que foi descartado (aquecimento) e as limitações. Profiling (JFR, async-profiler) entra como evidência de diagnóstico quando o ensaio revela um gargalo, não como substituto do ensaio.
+
+## Resumo das regras
+
+| Regra | Em uma frase |
+|---|---|
+| `CRG-GER-01` | Capacidade não se conclui com loop fechado |
+| `CRG-PCT-01` | Histograma e contagens por desfecho, nunca só média |
+| `CRG-WRM-01` | Aquecimento fora da medição |
+| `CRG-SLO-01` | Aceite pelo SLO; laboratório não vira SLO |
+| `CRG-PER-01` | Pico acima da capacidade com retorno, mais resistência |
+| `CRG-BND-01` | Limite provado no limite e no limite + 1 |
+| `CRG-REG-01` | Caminho quente comparado a baseline com tolerância |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/references/concorrencia-resiliencia.md" bytes=6617 sha256=f1d828944b8abc3116d86f9b954a4a1d79701c38565131d86ee78f95b778a25c codificacao=texto quebra_final=sim
+# Concorrência e resiliência
+
+Leia este arquivo quando precisar provar limites de concorrência, retry, idempotência, cancelamento ou demanda reativa com testes determinísticos (latch/barreira, relógio injetável).
+
+Use CountDownLatch/CyclicBarrier e timeout de segurança para prender trabalhos ativos antes de lançar excedentes. Meça máximo ativo com AtomicInteger; não infira limite só pelo tamanho de Semaphore. Garanta liberação de latches/executors em finally, inclusive quando a asserção falhar.
+
+Para Reactor, StepVerifier começa com demanda zero, thenRequest em lotes e thenCancel. Use tempo virtual para temporizadores; construir publisher temporizado dentro do supplier do teste virtual. Teste fonte não regulável e política de overflow separadamente.
+
+Retry: relógio monotônico e sleeper injetados; valores literais esperados para tentativas/esperas. Testar interrupção, falha não elegível, orçamento vazio e deadline. Não verificar apenas que um mock foi chamado.
+
+Idempotência: duas conexões/consumidores disputam a mesma chave; reinício usa o mesmo datastore; mesmo payload retorna mesmo resultado, diferente payload conflita. Efeito e registro devem participar da mesma transação quando possível. Falha depois do commit antes do ack precisa preservar efeito único.
+
+Cancelamento: não liberar capacidade de trabalho ainda ativo porque o chamador deixou de esperar. Concluir ou interromper efetivamente a operação e só então devolver recursos.
+
+Veja os exemplos de teste em `../assets/exemplos/`.
+
+
+## Provas de referência
+
+| Comportamento | Teste |
+|---|---|
+| Máximo ativo com virtual threads; liberação após falha; cancelamento não libera trabalho ativo | [ControleConcorrenciaTest](../assets/exemplos/ControleConcorrenciaTest.java) |
+| Backoff exponencial com teto e jitter, deadline, quota agregada, interrupção | [PoliticaRetryTest](../assets/exemplos/PoliticaRetryTest.java) |
+| Demanda zero, lotes, cancelamento; buffer limitado com tempo virtual | [FluxoSobDemandaTest](../assets/exemplos/FluxoSobDemandaTest.java) |
+| Reserva crítica e rejeição por deadline | [AdmissaoPorPrioridadeTest](../assets/exemplos/AdmissaoPorPrioridadeTest.java) |
+| Drenagem no encerramento | [EncerramentoControladoTest](../assets/exemplos/EncerramentoControladoTest.java) |
+
+**Mutação como prova do teste:** quando o teste for escrito depois do código (código herdado), quebre a
+linha que implementa o invariante (remova o `release()`, o teto do backoff, o limite de bytes) e confirme
+que o teste falha antes de confiar nele.
+
+## Exemplos em Java 25
+
+### Latch e barreira: provar o limite de concorrência sem `sleep`
+
+```java
+// ERRADO: sleep como sincronização - passa ou falha conforme a máquina e não prova o limite
+Thread.sleep(200);
+assertTrue(controle.ativos() <= 4);
+
+// CERTO: a barreira solta todas as tarefas juntas, o latch prende as ativas até a asserção,
+// e o máximo é medido por AtomicInteger (não inferido do tamanho do Semaphore)
+@Timeout(10) // rede de segurança: teste travado nunca derruba o build por timeout global
+@Test
+void naoDeveExecutarMaisQueOLimiteEmParalelo() throws Exception {
+    int limite = 4, tarefas = 12;
+    var semaforo = new Semaphore(limite);
+    var ativas = new AtomicInteger();
+    var maximo = new AtomicInteger();
+    var rejeitadas = new AtomicInteger();
+    var largada = new CyclicBarrier(tarefas);   // todas competem ao mesmo tempo
+    var liberar = new CountDownLatch(1);        // segura as ativas dentro da seção crítica
+
+    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+        for (int i = 0; i < tarefas; i++) {
+            executor.submit(() -> {
+                largada.await(5, TimeUnit.SECONDS);
+                if (!semaforo.tryAcquire()) { rejeitadas.incrementAndGet(); return null; }
+                try {
+                    maximo.accumulateAndGet(ativas.incrementAndGet(), Math::max);
+                    liberar.await(5, TimeUnit.SECONDS);
+                    return null;
+                } finally {
+                    ativas.decrementAndGet();
+                    semaforo.release();         // liberação em finally, mesmo se a asserção falhar
+                }
+            });
+        }
+        // espera por condição observável (todas as excedentes rejeitadas), depois solta as ativas
+        while (rejeitadas.get() < tarefas - limite) Thread.onSpinWait();
+        liberar.countDown();
+    }
+    assertEquals(limite, maximo.get());
+    assertEquals(tarefas - limite, rejeitadas.get());
+}
+```
+
+Fonte executável da mesma técnica (latches `iniciadas`, `liberarLenta`):
+[ControleConcorrenciaTest](../assets/exemplos/ControleConcorrenciaTest.java)
+e [ChamadaComDeadlineTest](../assets/exemplos/ChamadaComDeadlineTest.java).
+
+### Relógio injetável: tempo controlado pelo teste
+
+```java
+// ERRADO: o código chama Instant.now() / Thread.sleep - teste lento e não determinístico
+boolean expirou() { return Instant.now().isAfter(criadoEm.plus(ttl)); }
+
+// CERTO: o Clock entra pelo construtor; o teste avança o tempo sem dormir
+record Reserva(Instant criadoEm, Duration ttl) {
+    boolean expirada(Clock relogio) { return relogio.instant().isAfter(criadoEm.plus(ttl)); }
+}
+
+@Test
+void reservaDeveExpirarSoDepoisDoTtl() {
+    var inicio = Instant.parse("2026-01-01T00:00:00Z");
+    var reserva = new Reserva(inicio, Duration.ofMinutes(5));
+    assertFalse(reserva.expirada(Clock.fixed(inicio.plus(Duration.ofMinutes(5)), ZoneOffset.UTC)));
+    assertTrue(reserva.expirada(Clock.fixed(inicio.plus(Duration.ofMinutes(5)).plusMillis(1), ZoneOffset.UTC)));
+}
+```
+
+Para prazos e backoff o repositório usa relógio monotônico (`LongSupplier`) e uma "espera" injetada que só registra a
+duração pedida e avança o relógio falso:
+
+```java
+private final AtomicLong tempo = new AtomicLong();
+private final List<Duration> esperas = new ArrayList<>();
+
+var politica = new PoliticaRetry(3, Duration.ofMillis(10), Duration.ofMillis(100), () -> 0.5,
+        espera -> { esperas.add(espera); tempo.addAndGet(espera.toNanos()); },   // nenhum sleep real
+        () -> true);
+// ... executar(...) com new OrcamentoTempo(Duration.ofSeconds(1), tempo::get)
+assertEquals(List.of(Duration.ofMillis(5), Duration.ofMillis(10)), esperas);     // literais, sem recalcular a fórmula
+```
+
+Fonte: [PoliticaRetryTest](../assets/exemplos/PoliticaRetryTest.java),
+[PoliticaRetry](../assets/exemplos/PoliticaRetry.java) e
+[OrcamentoTempoTest](../assets/exemplos/OrcamentoTempoTest.java).
+Nunca acrescente `Thread.sleep` ao código de produção só para o teste esperar.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/references/contratos-arquitetura.md" bytes=4768 sha256=109d1a71564f5491c30838dc9803f84efda6770ee8e19f1dc3f3a73db4294aa1 codificacao=texto quebra_final=sim
+# Contratos, arquitetura e repositório
+
+Leia este arquivo quando precisar testar contrato HTTP, compatibilidade de schema, fronteiras de arquitetura (ArchUnit) ou a validação do repositório.
+
+Contrato HTTP: métodos, códigos, payload, validação, erros, idempotência, 429/503 e headers. Prefira cliente HTTP Java contra servidor em porta efêmera quando testar o comportamento de borda.
+
+Compatibilidade: campo opcional/aditivo, significado do enum, schema antigo/novo e leitor antigo. Alteração de banco usa expand/contract com janela de convivência e rollback documentado. Ordem de eventos e dados stale fazem parte do contrato.
+
+Arquitetura: domínio puro não depende de Spring/JPA/adapters; dependências atravessam portas. Use ArchUnit quando existir estrutura de camadas; não aplique regra hexagonal a todo exemplo JDK.
+
+Repositório: parser YAML para identificadores, parser Markdown para links reais (ignorar blocos de exemplo), existência de referências e inventário. Testes não julgam redação por frases exatas. Casos realistas aplicados por outro agente medem qualidade de instruções; registrar saída bruta e rubrica separadamente.
+
+Testes de arquitetura e de contrato não exigem containers.
+
+
+## Exemplos em Java 25
+
+### Regra de arquitetura hexagonal com ArchUnit
+
+`TST-ARQ-01` (DEVERIA, ajustável) é a prova de `EST-DEP-01` (DEVE, Crítico, não ajustável): app hexagonal sem teste ArchUnit que falhe com o import proibido recebe achado Importante `TST-ARQ-01`, e a violação em si continua Crítica.
+
+Dependência de teste: `com.tngtech.archunit:archunit-junit5` (escopo `test`; use a versão corrente no `pom.xml` do
+projeto). O domínio não pode depender de infraestrutura nem de Spring/JPA; a aplicação não pode depender de adapters.
+
+```java
+// ERRADO: a regra existe só em wiki/PR - ninguém percebe quando um import de Spring entra no domínio
+// (domain/Pedido.java)  import org.springframework.stereotype.Component;  // compila e passa na revisão cansada
+
+// CERTO: o build quebra quando a fronteira é violada
+@AnalyzeClasses(packages = "br.com.srportto.pedidos", importOptions = ImportOption.DoNotIncludeTests.class)
+class ArquiteturaHexagonalTest {
+
+    @ArchTest
+    static final ArchRule dominioNaoDependeDeFramework =
+            noClasses().that().resideInAPackage("..domain..")
+                    .should().dependOnClassesThat().resideInAnyPackage(
+                            "..application..", "..infrastructure..", "org.springframework..", "jakarta.persistence..");
+
+    @ArchTest
+    static final ArchRule camadasRespeitamAsPortas =
+            layeredArchitecture().consideringOnlyDependenciesInLayers()
+                    .layer("domain").definedBy("..domain..")
+                    .layer("application").definedBy("..application..")
+                    .layer("infrastructure").definedBy("..infrastructure..")
+                    .whereLayer("domain").mayOnlyBeAccessedByLayers("application", "infrastructure")
+                    .whereLayer("application").mayOnlyBeAccessedByLayers("infrastructure")
+                    .whereLayer("infrastructure").mayNotBeAccessedByAnyLayer();
+}
+```
+
+Prove que a regra realmente falha: introduza temporariamente o import proibido e confirme o erro antes de confiar
+nela. Estrutura de pacotes e regras de camada: `arquitetura-limpa-java`. Não aplique a regra hexagonal aos
+exemplos JDK de `assets/exemplos/`, que não têm camadas.
+
+### Contrato HTTP contra servidor em porta efêmera
+
+```java
+// Servidor do próprio JDK na porta 0 (efêmera): sem porta fixa, sem conflito em CI
+@Test
+void deveRetornar429ComRetryAfterQuandoSaturado() throws Exception {
+    var servidor = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    servidor.createContext("/pedidos", troca -> {
+        troca.getResponseHeaders().add("Retry-After", "1");
+        troca.sendResponseHeaders(429, -1);
+        troca.close();
+    });
+    servidor.start();
+    try {
+        var cliente = HttpClient.newHttpClient();
+        var requisicao = HttpRequest.newBuilder(
+                URI.create("http://localhost:" + servidor.getAddress().getPort() + "/pedidos"))
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        var resposta = cliente.send(requisicao, HttpResponse.BodyHandlers.ofString());
+        assertEquals(429, resposta.statusCode());
+        assertEquals("1", resposta.headers().firstValue("Retry-After").orElseThrow());
+    } finally {
+        servidor.stop(0);
+    }
+}
+```
+
+Aplicação Spring Boot de exemplo com teste de contexto e endpoints:
+[CheckoutApplicationTest](../assets/exemplos/CheckoutApplicationTest.java).
+Slice `@WebMvcTest` e validação de borda: [testes-slice-spring](testes-slice-spring.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/references/integracao-carga.md" bytes=5472 sha256=505b90f2774531391d0e7a243befb6d74c14489528a95d1daa3a9efe7fc021ac codificacao=texto quebra_final=sim
+# Integração, falhas e carga
+
+Leia este arquivo quando precisar de testes com serviços reais (Postgres, Kafka, Floci/AWS, Toxiproxy) ou de ensaio de carga com invariantes.
+
+Duas trilhas: testes locais determinísticos com dependências embutidas e integração com serviços reais efêmeros. H2 ajuda a exercitar transações, mas não comprova todos os comportamentos PostgreSQL. Broker em memória não comprova ack/offset; execute cliente real contra container.
+
+Perfil integracao falha se Docker não estiver disponível; não usar disabledWithoutDocker para produzir verde enganoso. Declare imagens fixas, timeout de startup e limpeza automática. Injeção de falha pode usar Toxiproxy via API Java/Testcontainers ou um servidor HTTP Java que controla resposta/lentidão. Serviços AWS (SQS, S3...) rodam no Floci via `FlociContainer`.
+
+Carga em Java deve limitar o próprio gerador: taxa oferecida, fila de agendamento, número de tarefas e tempo total. Registre carga oferecida, aceita, rejeitada, concluída, percentis, máximo ativo e recuperação. Separar fila do gerador e fila do alvo; evitar coordinated omission ao concluir capacidade com clientes de loop fechado (`CRG-GER-01`); percentis e contagens por desfecho valem `CRG-PCT-01`.
+
+Ensaio sintético determinístico prova invariantes; ensaio aberto contra HTTP real mede comportamento no ambiente. Nenhum deles certifica SLO de produção sem distribuição de carga representativa (`CRG-SLO-01`).
+
+Método de ensaio (perfis, aquecimento, histograma, critério de aceite pelo SLO, limites de entrada, regressão contra baseline): [carga-performance](carga-performance.md).
+
+Perfis Maven sugeridos: `-Pintegracao` (Docker obrigatório) e `-Pcarga` (laboratório). Reporte hardware/JDK, parâmetros, limitações, falhas e testes não executados.
+
+
+## Exemplos em Java 25
+
+### AWS local com `FlociContainer` (SQS + DLQ)
+
+Dependência: `io.floci:testcontainers-floci` (escopo `test`). A imagem é fixada numa constante e o teste **falha**
+sem Docker (nada de `@EnabledIf`/`disabledWithoutDocker` produzindo verde enganoso).
+
+```java
+// ERRADO: mock do SqsClient - não prova RedrivePolicy, visibility timeout nem entrega real
+var sqs = mock(SqsClient.class);
+
+// CERTO: SQS de verdade no Floci; a fila nasce com DLQ + RedrivePolicy (regra do repositório)
+class MensagemVenenoExternoIT {
+    static final FlociContainer FLOCI = new FlociContainer(DockerImageName.parse("floci/floci:2.2.0"));
+    static SqsClient sqs;
+
+    @BeforeAll
+    static void iniciar() {
+        FLOCI.start();
+        sqs = SqsClient.builder()
+                .endpointOverride(URI.create(FLOCI.getEndpoint()))
+                .region(Region.of(FLOCI.getRegion()))
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(FLOCI.getAccessKey(), FLOCI.getSecretKey())))
+                .build();
+    }
+
+    @AfterAll
+    static void parar() {
+        if (sqs != null) sqs.close();
+        FLOCI.stop();                       // limpeza garantida, mesmo com asserção falha
+    }
+}
+```
+
+Fonte completa (DLQ, `maxReceiveCount=3`, mensagem que sempre falha chega à DLQ):
+[ConsumidorSqsLimitadoExternoIT](../assets/exemplos/ConsumidorSqsLimitadoExternoIT.java);
+imagens fixas em [ServicosExternos](../assets/exemplos/ServicosExternos.java).
+Convenção "AWS local" em [aws-local-floci.md](aws-local-floci.md).
+
+### PostgreSQL real em vez de H2 para comportamento de transação
+
+```java
+
+class IdempotenciaPostgresExternoIT {
+
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(ServicosExternos.POSTGRES); // start() em @BeforeAll, stop() em @AfterAll
+
+    @Test
+    void dezesseisConexoesComAMesmaChaveGeramUmUnicoPedido() throws Exception {
+        var dataSource = ServicosExternos.dataSource(POSTGRES);
+        // ... 16 threads disputam a mesma chave; asserte COUNT(*) == 1 no banco real
+    }
+}
+```
+
+Fonte: [ProcessadorIdempotenteExternoIT](../assets/exemplos/ProcessadorIdempotenteExternoIT.java)
+(contra o teste determinístico H2 [ProcessadorIdempotenteTest](../assets/exemplos/ProcessadorIdempotenteTest.java)).
+
+### Falha injetada: Toxiproxy
+
+Latência e corte de conexão entre aplicação e dependência, com recuperação verificada:
+[ExperimentoCoordenadorLentoExternoIT](../assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java).
+Desenho de experimento e blast radius: `chaos-engineer`.
+
+### Carga: gerador limitado e invariantes
+
+```java
+// ERRADO: loop fechado que só dispara a próxima requisição quando a anterior termina
+// (coordinated omission: o alvo lento "esconde" a carga que deveria ter recebido)
+for (int i = 0; i < 10_000; i++) cliente.send(requisicao, BodyHandlers.discarding());
+
+// CERTO: taxa OFERECIDA por fase (req/s) com gerador limitado; registra oferecida, aceita,
+// rejeitada, concluída, percentis, máximo ativo e a recuperação na fase seguinte
+var simulacao = new CheckoutSobCargaSimulation(URI.create("http://localhost:" + porta + "/pedidos"), 300);
+var resultados = simulacao.executar(List.of(
+        new Fase("baseline", 50, Duration.ofSeconds(2)),
+        new Fase("pico-acima-da-capacidade", 1_000, Duration.ofSeconds(3)),
+        new Fase("retorno", 50, Duration.ofSeconds(2))));
+```
+
+Fonte: [CheckoutSobCargaSimulationCargaIT](../assets/exemplos/CheckoutSobCargaSimulationCargaIT.java)
+(perfil `-Pcarga`). Os números são de laboratório: provam invariantes, não SLO de produção.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/references/testes-slice-spring.md" bytes=1565 sha256=753a172d73573da9138f103ffa44fda996ad602820f8ef54607ec52b9f2310fb codificacao=texto quebra_final=sim
+Leia este arquivo ao decidir o tipo de teste de uma aplicação Spring (unitário, slice web/JPA, integração, E2E) ou ao montar um teste de integração com Testcontainers. Para serviços AWS locais o repositório usa Floci (ver [aws-local-floci.md](aws-local-floci.md)).
+
+# Testes
+
+## Tipos de teste
+
+| Tipo | Anotação Spring | Velocidade | Quando usar |
+|---|---|---|---|
+| Unitário | (nenhuma) | Muito rápido | Lógica pura, sem Spring |
+| Slice — web | `@WebMvcTest` | Rápido | Controller isolado, mocka service |
+| Slice — JPA | `@DataJpaTest` | Médio | Repository, com H2/Testcontainers |
+| Integração | `@SpringBootTest` | Lento | Contexto completo, smoke test |
+| E2E | Testcontainers + cliente HTTP | Muito lento | Validação fim a fim |
+
+## Testcontainers (preferido para integração com infra real)
+
+```java
+@SpringBootTest
+@Testcontainers
+class OrderServiceIT {
+    @Container
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16")
+            .withDatabaseName("pedidos").withUsername("test").withPassword("test");
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+    }
+
+    @Test
+    void deveProcessarPedidoQuandoDadosValidos() { /* ... */ }
+}
+```
+
+> **Mock `@MockBean` foi removido no Boot 4** — use `@MockitoBean` em vez disso (`TST-MCK-01`).
+#@@TANGODOWN FIM
+#@@TANGODOWN TERMINO

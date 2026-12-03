@@ -1,0 +1,1624 @@
+#@@TANGODOWN PARTE 10/24
+        throw new DependenciaIndisponivelException("Kafka não confirmou a publicação", e);   // delete SQS NÃO acontece
+    }
+}
+```
+
+Em `rest-para-kafka`, `DependenciaIndisponivelException` (já no esqueleto) vira **503 com `Retry-After`** no
+`ApiExceptionHandler` (`ERR-HTTP-03`), sem evento fantasma; `ApplicationException` seria 500, que é falha da aplicação
+e não degradação de dependência. Na ponte (sem HTTP), a exceção cai no interceptor central, que decide reentregar. Se o
+mesmo fluxo grava no banco **e** publica, use outbox (publicar direto dos dois lados não é atômico).
+
+## Fontes únicas e exemplos executáveis
+
+- Outbox, idempotência e replay: [idempotencia-outbox-replay-java](../../mensageria-sqs-kafka/references/idempotencia-outbox-replay-java.md);
+  produtor (`acks`, idempotência): [kafka-produtor-consumidor](../../mensageria-sqs-kafka/references/kafka-produtor-consumidor.md).
+- Relay de outbox com quota (at-least-once): [PublicadorOutbox](../assets/exemplos/PublicadorOutbox.java),
+  provado por [PublicadorOutboxTest](../assets/exemplos/PublicadorOutboxTest.java).
+- Lado SQS da ponte (delete só após CONFIRMAR): [ConsumidorSqsLimitado](../assets/exemplos/ConsumidorSqsLimitado.java);
+  503 com `Retry-After` na borda REST: [CheckoutApplication](../assets/exemplos/CheckoutApplication.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/references/variante-rest.md" bytes=6775 sha256=a7cf6d3ea5315f5189f49c6b2297077a5f95a6e147eeb8c73b5cd2686a75ec54 codificacao=texto quebra_final=sim
+# Variante: base pura / REST
+
+Leia este arquivo quando o pedido for uma aplicação **REST sem banco, fila ou broker** (ou a base antes de
+escolher uma variante). É a variante mais barata: o `assets/esqueleto` já a entrega pronta, e aqui está o que
+acrescentar quando houver endpoints de negócio.
+
+## O que adicionar sobre `assets/esqueleto`
+
+| Item | O que fazer |
+|---|---|
+| Dependências | Nenhuma além do esqueleto, que já traz `spring-boot-starter-validation` (Bean Validation). |
+| Pacotes | `domain/port/in/<Caso>UseCase`, `application/usecase/<Caso>Service`, `infrastructure/web/<Recurso>Controller` + DTOs (`record`, `EST-DTO-01`) no mesmo pacote `web`; modelo de domínio nunca é o corpo HTTP. Conjunto fechado de valores é `enum` no domínio (`QCJ-ENM-01`). |
+| Config | Bean do caso de uso em `infrastructure/config/BeansConfig` (o esqueleto já mostra o padrão). Configuração da aplicação em record `@ConfigurationProperties` + `@Validated` (`HttpProperties`, `CFG-PRP-01`), sem default no código nem `${x:default}` no YAML (`CFG-DEF-01`); valor de desenvolvimento só em `application-local.yml` (`CFG-LOC-01`). |
+| Erros | `ApiExceptionHandler` do esqueleto já mapeia `BusinessException` → 422, `NaoEncontradoException` (base; estenda por recurso, `ERR-EXC-01`) → 404, validação de bean → 422 com a lista `campos`, sintaxe ilegível → 400 e qualquer falha técnica (`ApplicationException` ou exceção inesperada) → 500 genérico em Problem Details, com a causa e o stack só no log (`ERR-HTTP-01`, `ERR-HTTP-02`, `SEG-TRC-01`). Todo erro HTTP nasce nesse handler central; controller não monta `ResponseEntity` de erro. Contrato de erro/paginação: `../../api-rest-design/SKILL.md`. |
+| Limites | **Corpo:** o esqueleto já limita o tamanho de todo corpo, JSON incluso, com `LimiteCorpoRequisicaoFilter` (`app.http.limite-corpo: 1MB`; ajuste ao maior payload legítimo da API). Acima do limite, responde 413 em Problem Details, com ou sem `Content-Length` (o 413 por `Content-Length` é montado no próprio filtro, **exceção deliberada** a `ERR-HTTP-02`, porque o filtro roda antes do MVC; o 413 por leitura passa pelo handler central). Isso vale também quando o limite estoura no meio de um valor JSON: o `ApiExceptionHandler` procura `CorpoExcedidoException` na cadeia de causas. Upload `multipart/*` fica fora do filtro e usa `spring.servlet.multipart.max-file-size`/`max-request-size`. `server.tomcat.max-http-form-post-size` **não** limita JSON (só `x-www-form-urlencoded`), e `max-swallow-size` só controla o descarte de upload abortado. Não use nenhum dos dois como limite de payload. **Campos:** `@Size` em strings e listas (limita depois do parse, não o tamanho da requisição). **Paginação** com tamanho padrão e teto de página (`RES-PAG-01`, dono: `api-rest-design`). **Timeout** explícito em todo cliente HTTP gerado. |
+
+## Componentes (da definição da skill)
+
+| Variante | O que gerar | Skill de referência |
+|----------|-------------|----------------------|
+| **base pura** | Só a base hexagonal, sem infra externa. | — |
+
+## Proteções e provas
+
+| Variante | Proteções (registro: `RES-ESP-01` DEVE; `RES-PAG-01`, `ERR-VAL-01` DEVERIA) | Prova mínima gerada |
+|---|---|---|
+| base pura / REST | Limite de payload efetivo para JSON (`app.http.limite-corpo`, filtro do esqueleto), paginação com tamanho máximo, timeouts em clientes | Teste de contrato (status/erro); 413 com e sem `Content-Length` ([LimiteCorpoRequisicaoTest](../assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/LimiteCorpoRequisicaoTest.java)) |
+
+## Antes / depois: controller fino atrás da porta de entrada
+
+```java
+// ❌ ANTES (EST-PRT-01, EST-DTO-02, ERR-VAL-01): controller conversa com JPA e devolve a entidade (acopla borda, banco e contrato)
+@RestController
+class PedidoController {
+    private final PedidoJpaRepository repo;
+
+    PedidoController(PedidoJpaRepository repo) { this.repo = repo; }
+
+    @PostMapping("/pedidos")
+    PedidoEntity criar(@RequestBody PedidoEntity pedido) { return repo.save(pedido); }
+}
+```
+
+```java
+// ✅ DEPOIS: DTO validado na borda, regra no caso de uso, resposta própria
+public record CriarPedidoRequest(@NotBlank @Size(max = 80) String cliente, @Positive int quantidade) {}
+
+public record PedidoResponse(String id, String cliente) {}
+
+@RestController
+class PedidoController {
+    private final CriarPedidoUseCase useCase;   // port/in: o controller nunca vê o service concreto
+
+    PedidoController(CriarPedidoUseCase useCase) { this.useCase = useCase; }
+
+    @PostMapping("/pedidos")
+    ResponseEntity<PedidoResponse> criar(@Valid @RequestBody CriarPedidoRequest req) {
+        var pedido = useCase.criar(new CriarPedido(req.cliente(), req.quantidade()));
+        return ResponseEntity.status(HttpStatus.CREATED).body(new PedidoResponse(pedido.id(), pedido.cliente()));
+    }
+}
+```
+
+`@Valid` falho vira 422 com a lista `campos` em Problem Details pelo `ApiExceptionHandler`; JSON ilegível, header
+ausente e tipo incompatível continuam 400 (default de `ResponseEntityExceptionHandler`); `BusinessException`
+lançada pelo caso de uso vira 422 sem `campos`; exceção inesperada vira 500 genérico sem vazar a causa. Prova:
+`ContratoErroValidacaoTest` e `ApiExceptionHandlerTest` do esqueleto.
+
+## Fontes únicas e exemplos executáveis
+
+- Esqueleto buildável: [`assets/esqueleto`](../assets/esqueleto/pom.xml); teste de contexto, `/disponibilidade` e probes em
+  [EsqueletoApplicationTest](../assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/EsqueletoApplicationTest.java);
+  contrato de erro em [ApiExceptionHandlerTest](../assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/ApiExceptionHandlerTest.java)
+  e [ContratoErroValidacaoTest](../assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/ContratoErroValidacaoTest.java) (422 validação de campo × 400 sintaxe);
+  limite do corpo em [LimiteCorpoRequisicaoFilter](../assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/web/LimiteCorpoRequisicaoFilter.java),
+  provado por [LimiteCorpoRequisicaoTest](../assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/LimiteCorpoRequisicaoTest.java).
+- REST com admissão limitada (503 + `Retry-After`), Problem Details e probes em
+  [CheckoutApplication](../assets/exemplos/CheckoutApplication.java), provado por
+  [CheckoutApplicationTest](../assets/exemplos/CheckoutApplicationTest.java). É um **estudo ilustrativo**: o
+  cabeçalho do arquivo lista onde ele não segue o padrão de produção do esqueleto (não copie esses trechos).
+- Camadas e fronteiras: [arquitetura-limpa-java](../../arquitetura-limpa-java/SKILL.md). Resiliência de borda:
+  [resiliencia-controle-fluxo-java](../../resiliencia-controle-fluxo-java/SKILL.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/references/variante-sqs-listener.md" bytes=6964 sha256=a114002073c58dec8cd9845fd457fd7b71b4bff21c18259d169ee9b3657c1ee4 codificacao=texto quebra_final=sim
+# Variantes: sqs-listener e sqs-para-banco
+
+Leia este arquivo quando a aplicação **consome uma fila SQS**: `sqs-listener` (o efeito é naturalmente idempotente,
+ex.: upsert por chave) ou `sqs-para-banco` (efeito gravado com **idempotência persistida** na mesma transação). Efeito
+sujeito a repetição exige idempotência **persistida** (`RES-IDP-01`, DEVE, não ajustável): deduplicação em memória não
+vale (perde-se no restart e não vale entre réplicas); serve no máximo como otimização. As regras de DLQ, `RedrivePolicy`,
+ack e erro central vivem em [mensageria-sqs-kafka](../../mensageria-sqs-kafka/SKILL.md) — aqui está só o que
+acrescentar ao `assets/esqueleto`.
+
+## O que adicionar sobre `assets/esqueleto`
+
+**Dependência:** o exemplo executável do repositório usa o AWS SDK v2 direto (`software.amazon.awssdk:sqs`, ver
+`assets/exemplos/` desta skill e o `pom.xml` do projeto). Se preferir Spring Cloud AWS, confira antes a versão compatível com Spring Boot 4
+(não validada neste repositório). Para `sqs-para-banco`, some `spring-boot-starter-data-jpa` e o driver — ver
+[variante-crud-banco](variante-crud-banco.md).
+
+```xml
+<dependency>
+    <groupId>software.amazon.awssdk</groupId>
+    <artifactId>sqs</artifactId>
+    <!-- versão: use a versão compatível com o Spring Boot do projeto -->
+</dependency>
+```
+
+**Pacotes novos:** `domain/port/in/Processar<Evento>UseCase`, `application/usecase/*`,
+`infrastructure/messaging/{Sqs<Evento>Listener, <Evento>ErrorInterceptor}` e `infrastructure/config/SqsConfig`
+(cliente com timeouts explícitos). Em `sqs-para-banco`: `domain/port/out/<Entidade>RepositoryPort` +
+`infrastructure/persistence/*` e a tabela de idempotência.
+
+**`application.yml`** (acrescente; sem placeholder com default, `CFG-DEF-01`):
+
+```yaml
+app:
+  sqs:
+    fila-url: ${SQS_FILA_URL}            # fila JÁ criada com DLQ + RedrivePolicy
+    max-mensagens-em-voo: 10             # trabalho em voo limitado (MSG-VOO-01)
+    visibility-timeout: 60s              # maior que o p99 do processamento (ou renove durante o trabalho; MSG-SQS-02)
+```
+
+Propriedades tipadas e validadas (`CFG-PRP-01`), no mesmo padrão do `HttpProperties` do esqueleto (registre com
+`@EnableConfigurationProperties(SqsProperties.class)` em `SqsConfig`):
+
+```java
+@Validated
+@ConfigurationProperties(prefix = "app.sqs")
+public record SqsProperties(@NotBlank String filaUrl, @Positive int maxMensagensEmVoo,
+                            @NotNull Duration visibilityTimeout, String endpoint) {}   // endpoint: só no perfil local
+```
+
+O endpoint do emulador vale só no perfil local; em produção não há override (o SDK usa o padrão da região) —
+`CFG-DEF-01`, `CFG-LOC-01`:
+
+```yaml
+# application-local.yml
+app:
+  sqs:
+    endpoint: http://localhost:4566      # Floci
+```
+
+Fila e DLQ nascem juntas (Terraform/CLI/Floci). Receita e `RedrivePolicy`:
+[sqs-dlq-redrive](../../mensageria-sqs-kafka/references/sqs-dlq-redrive.md).
+
+## Componentes (da definição da skill)
+
+| Variante | O que gerar | Skill de referência |
+|----------|-------------|----------------------|
+| **sqs-listener** | Listener (driving adapter) em `infrastructure/messaging/` para efeito naturalmente idempotente (se houver efeito repetível, use `sqs-para-banco`), **interceptor central de erro de consumo** (`infrastructure/messaging/*ErrorInterceptor`, `ERR-MSG-01`) e **fila provisionada com DLQ + `RedrivePolicy`** (nunca uma sem a outra, `MSG-SQS-01`). | `mensageria-sqs-kafka` (`sqs-dlq-redrive.md`, `erro-central-interceptor.md`) |
+| **sqs-para-banco** | Como acima + idempotência **persistente** (constraint única) + gravação via `port/out` e adapter JPA. | `mensageria-sqs-kafka`, `persistencia-jpa` |
+
+**Toda variante que envolva SQS DEVE nascer com DLQ na fila e com o interceptor central de erro de
+consumo** — não é opcional, é parte da definição da variante (`MSG-SQS-01` e `ERR-MSG-01`, DEVE, não ajustáveis;
+mecanismo em [sqs-dlq-redrive](../../mensageria-sqs-kafka/references/sqs-dlq-redrive.md) e
+[erro-central-interceptor](../../mensageria-sqs-kafka/references/erro-central-interceptor.md)).
+
+## Proteções e provas
+
+| Variante | Proteções (registro: `MSG-SQS-01`, `MSG-ACK-01`, `MSG-VOO-01`, `RES-IDP-01` DEVE; `MSG-SQS-02` DEVERIA) | Prova mínima gerada |
+|---|---|---|
+| sqs-listener / sqs-para-banco | Mensagens em voo limitadas, visibility timeout coerente (ou renovação), DLQ + RedrivePolicy, idempotência persistida quando o efeito se repete (`sqs-para-banco`), delete só após efeito | Duplicata não repete efeito; falha não apaga mensagem |
+
+## Antes / depois: ack só depois do efeito, decisão em um ponto
+
+```java
+// ❌ ANTES (MSG-ACK-01, ERR-MSG-01, ERR-CAT-01): try/catch decide o ack inline e engole a falha; a mensagem some sem efeito
+void tratar(Message msg) {
+    try {
+        service.processar(msg.body());
+    } catch (Exception e) {
+        log.error("falhou", e);            // erro engolido
+    } finally {
+        sqs.deleteMessage(b -> b.queueUrl(fila).receiptHandle(msg.receiptHandle()));   // apaga SEMPRE
+    }
+}
+```
+
+```java
+// ✅ DEPOIS: um ponto central classifica a falha; delete só em CONFIRMAR (efeito durável ou cópia em quarentena)
+void tratar(Message msg) {
+    switch (erroInterceptor.executar(msg, () -> useCase.processar(msg.body()))) {
+        case CONFIRMAR -> sqs.deleteMessage(b -> b.queueUrl(fila).receiptHandle(msg.receiptHandle()));
+        case REENTREGAR -> { /* não apaga: a mensagem reaparece após o visibility timeout */ }
+    }
+}
+```
+
+Esgotadas as tentativas, é a `RedrivePolicy` da fila que move a mensagem para a DLQ — o código não "conta tentativas"
+por conta própria. Idempotência: duplicata não repete o efeito (em `sqs-para-banco`, restrição única na mesma transação do efeito).
+
+## Fontes únicas e exemplos executáveis
+
+- DLQ/visibility/mensagens em voo: [sqs-dlq-redrive](../../mensageria-sqs-kafka/references/sqs-dlq-redrive.md); ponto central de erro:
+  [erro-central-interceptor](../../mensageria-sqs-kafka/references/erro-central-interceptor.md); idempotência persistida:
+  [idempotencia-outbox-replay-java](../../mensageria-sqs-kafka/references/idempotencia-outbox-replay-java.md).
+- Consumo com mensagens em voo limitadas, renovação de visibilidade e delete só após CONFIRMAR:
+  [ConsumidorSqsLimitado](../assets/exemplos/ConsumidorSqsLimitado.java),
+  decisão central em [ConsumoControlado](../assets/exemplos/ConsumoControlado.java);
+  provas em [ConsumidorSqsLimitadoTest](../assets/exemplos/ConsumidorSqsLimitadoTest.java)
+  e [ConsumidorSqsLimitadoExternoIT](../assets/exemplos/ConsumidorSqsLimitadoExternoIT.java)
+  (Floci via Testcontainers; perfil `integracao`, Docker obrigatório).
+- Idempotência persistente (restrição única na transação do efeito): [ProcessadorIdempotente](../assets/exemplos/ProcessadorIdempotente.java);
+  Flyway com a unique constraint em [variante-crud-banco](variante-crud-banco.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/SKILL.md" bytes=10379 sha256=2d0346def77deaa8796df5f23a62d1dc96e4c52417eb1dbd6a652f8846a5f6b0 codificacao=texto quebra_final=sim
+---
+name: design-system-architecture
+description: "Desenho e revisão de arquitetura de alto nível de sistemas distribuídos — requisitos e capacidade (SLO, Lei de Little, orçamento de conexões/deadline), monolito modular vs microsserviços, consistência (CAP/PACELC, replicação, sharding), tráfego (DNS, LB, CDN), protocolos, ADRs e matriz de falhas. Distinta de `arquitetura-limpa-java` (camadas internas e stack Spring, em `references/modulos-spring.md`)."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "2.0.0"
+  domain: system-architecture
+  triggers: system design, architecture, ADR, capacidade, SLO, microservices, scalability, CAP, consistência, sharding, load balancer, CDN, distributed systems, monolith decomposition
+  role: architect
+  scope: system-design
+  output-format: document
+  related-skills: arquitetura-limpa-java, api-rest-design, resiliencia-controle-fluxo-java, mensageria-sqs-kafka, cloud-architect, gerar-diagramas
+---
+
+# Design de Arquitetura de Sistemas
+
+Referência para desenhar ou revisar a arquitetura de **sistemas distribuídos** em alto nível, partindo de
+requisitos e capacidade mensuráveis até decisões registradas (ADR), proteções e evidências.
+
+## Quando usar
+
+- Desenhar a arquitetura de um sistema novo ou decompor um monólito.
+- Revisar uma arquitetura existente (capacidade, consistência, tráfego, falhas).
+- Escrever ADR, matriz de falhas ou estimativa de capacidade.
+- Comparar protocolos, bancos ou padrões arquiteturais com trade-offs explícitos.
+
+## Quando NÃO usar
+
+- Camada de um código dentro da aplicação hexagonal → `arquitetura-limpa-java`.
+- Stack Spring Boot 4 e camadas clássicas → `arquitetura-limpa-java` (`references/camadas-classicas.md`, `references/modulos-spring.md`).
+- Contrato HTTP (OpenAPI, RFC 9457, 429/503) → `api-rest-design`.
+- Topologia cloud concreta (VPC, IAM, DR, FinOps) → skill `cloud-architect` (agent `arquiteto-cloud`).
+- Implementação de backpressure, retry, breaker, bulkhead → `resiliencia-controle-fluxo-java` (esta skill
+  decide **onde** e **com qual limite**; aquela explica **como**).
+- Ack/offset/DLQ concretos → `mensageria-sqs-kafka`.
+- Pattern GoF → `padroes-de-projeto-java`.
+
+## Entradas
+
+Objetivo de negócio, operações e seus efeitos, carga conhecida (média, pico e duração), dados e retenção,
+restrições (equipe, prazo, custo, compliance) e o que já foi decidido. Use o que foi informado; pergunte só o
+que muda a decisão. O que faltar vira **hipótese rotulada** com forma de validação.
+
+## Decisão
+
+| Pergunta | Se sim | Onde aprofundar |
+|---|---|---|
+| Faltam números de carga? | Estimar ordem de grandeza e rotular como hipótese | [estimativas rápidas](references/estimativas-rapidas.md), [capacidade e SLOs](references/capacidade-slos.md) |
+| Operação exige consistência forte? | Decidir por operação, com idempotência e outbox | [consistência](references/consistencia-distribuida.md) |
+| Há integração entre serviços? | Escolher protocolo e dono do retry por salto | [protocolos](references/protocolos-comunicacao.md), [rede e tráfego](references/rede-trafego.md) |
+| Decisão relevante tomada? | Registrar ADR com alternativas e perda aceita | [`assets/adr-exemplo.md`](assets/adr-exemplo.md) |
+
+## Passo a passo
+
+1. **Requisitos** — RF por operação e RNF observáveis ([checklist NFR](references/nfr-checklist.md)).
+   SLI com numerador/denominador, SLO com janela.
+2. **Capacidade** — taxa/pico/duração, item, armazenamento, banda, memória de fila, concorrência
+   (Lei de Little), conexões somadas das réplicas, orçamento de deadline e amplificação por fan-out/retry
+   ([capacidade e SLOs](references/capacidade-slos.md)).
+3. **Arquitetura** — comece pela alternativa mais simples que atende (monólito modular); acrescente
+   componente só com requisito que o justifique ([padrões](references/architecture-patterns.md)).
+4. **Dados e consistência** — decisão **por operação**: consistência exigida, replicação, particionamento,
+   efeitos distribuídos ([consistência](references/consistencia-distribuida.md),
+   [seleção de banco](references/database-selection.md)).
+5. **Tráfego e comunicação** — DNS/LB/gateway/CDN, dono do retry em cada salto, protocolo por necessidade
+   ([rede e tráfego](references/rede-trafego.md), [protocolos](references/protocolos-comunicacao.md)).
+6. **Falhas e proteções** — matriz de falhas com limite (unidade, escopo, motivo), rejeição/degradação,
+   idempotência e recuperação, seguindo o contrato de proteção de `resiliencia-controle-fluxo-java`.
+7. **Decisões** — ADR para cada decisão relevante ([exemplo](assets/adr-exemplo.md); template em `adr-padroes-java/assets/adr-template.md`).
+8. **Evidência** — liste o teste/medição que transforma cada hipótese crítica em evidência e quem executa.
+
+O documento end-to-end está em [roteiro de system design](references/system-design.md); diagramas seguem
+`gerar-diagramas` (Mermaid).
+
+## Validação
+
+- Cada número tem unidade, fonte (medido, contrato, hipótese) e escopo.
+- Toda decisão relevante tem ADR com alternativa simples avaliada e perda aceita.
+- Toda hipótese crítica aponta o teste ou a medição que a prova, com responsável.
+- O diagrama é Mermaid (`gerar-diagramas`) e a matriz de falhas cobre cada salto.
+
+## Gotchas
+
+- Média esconde pico: sempre registrar duração e percentil.
+- Pool de conexões é somado entre réplicas e autoscaling; ver [estimativas rápidas](references/estimativas-rapidas.md).
+- Exatamente-uma-vez tem fronteira: Kafka transacional não torna HTTP externo idempotente.
+- Números de laboratório (estudos de caso) ilustram o método; não são SLO de produção.
+
+## Guia de references
+
+| Tópico | Referência | Quando carregar |
+|---|---|---|
+| Requisitos não funcionais | [nfr-checklist.md](references/nfr-checklist.md) | Levantar e escrever RNF verificáveis |
+| Capacidade, SLI/SLO, orçamentos | [capacidade-slos.md](references/capacidade-slos.md) | Estimar carga, conexões, deadline, disponibilidade |
+| Padrões arquiteturais | [architecture-patterns.md](references/architecture-patterns.md) | Monólito modular, microsserviços, serverless, estado, redundância |
+| Consistência distribuída | [consistencia-distribuida.md](references/consistencia-distribuida.md) | CAP/PACELC, replicação, quorum, sharding, outbox/saga |
+| Seleção de persistência | [database-selection.md](references/database-selection.md) | Escolher modelo de dados por operação |
+| Rede e tráfego | [rede-trafego.md](references/rede-trafego.md) | DNS, L4/L7, balanceamento, gateway, CDN/edge |
+| Protocolos e mensageria | [protocolos-comunicacao.md](references/protocolos-comunicacao.md) | REST/gRPC/GraphQL/WebSocket, RabbitMQ/SQS/Kafka |
+| Estimativas rápidas | [estimativas-rapidas.md](references/estimativas-rapidas.md) | Latências, conversões req/dia→req/s, Little e pools Java |
+| Documento completo | [system-design.md](references/system-design.md) | Desenho end-to-end |
+| Estudos de caso | [estudos-de-caso-java.md](references/estudos-de-caso-java.md) | Encurtador, chat, feed, checkout (executável com ensaio de carga) |
+| Entrevista | [entrevista-system-design.md](references/entrevista-system-design.md) | Roteiro de 45 min, rubrica e armadilhas |
+
+## Restrições
+
+**Fazer:**
+
+- Registrar números com unidade, fonte e escopo; separar média, pico (com duração) e percentis.
+- Avaliar a alternativa mais simples e escrever a perda aceita de cada decisão.
+- Definir, para cada fluxo crítico, quem reduz a produção sob sobrecarga e para onde vai o excedente.
+- Somar recursos compartilhados entre réplicas (conexões, quotas de provedor) e considerar autoscaling.
+- Declarar consistência por operação e o comportamento sob partição/atraso de réplica.
+- Planejar operação: observabilidade, runbook, rollout/rollback e custo.
+
+**Não fazer:**
+
+- Over-engineering para escala hipotética (microsserviço por entidade, reatividade por moda).
+- Fila sem limite, retry sem orçamento, fallback que inventa sucesso de negócio.
+- Tratar CAP como menu de "dois de três" ou "NoSQL" como sinônimo de "sem transações".
+- Copiar números de laboratório como SLO de produção.
+- Pular modelo de ameaça mínimo.
+
+## Saída
+
+1. Requisitos e SLIs/SLOs por operação.
+2. Tabela de capacidade e orçamentos (conexões, deadline, fila).
+3. Diagrama Mermaid de alto nível.
+4. ADRs com alternativas, perda aceita, custo e gatilhos de revisão.
+5. Matriz de falhas: falha, impacto, proteção/limite, degradação, recuperação, métrica, teste.
+6. Hipóteses pendentes e provas necessárias, com responsável.
+
+### Exemplo de diagrama
+
+```mermaid
+graph TD
+    Client["Cliente (Web/Mobile)"] --> Gateway["Gateway (TLS, quota por cliente)"]
+    Gateway --> Checkout["Checkout (Java 25 / Spring Boot 4)"]
+    Checkout --> DB[("PostgreSQL: pedidos + outbox")]
+    Relay["Relay da outbox"] --> DB
+    Relay --> Kafka[("Kafka")]
+    Kafka --> Notificacao["Notificação"]
+```
+
+Exemplo completo de ADR (incluindo alternativas e perda aceita) em [`assets/adr-exemplo.md`](assets/adr-exemplo.md) (preenchido sobre o template único de `adr-padroes-java`).
+
+## Quem aplica o quê
+
+| Cenário | Agent / Modo | Skills complementares |
+|---|---|---|
+| Desenhar arquitetura nova | `arquiteto-sistemas` | `resiliencia-controle-fluxo-java`, `cloud-architect` |
+| Revisar arquitetura existente | `arquiteto-sistemas` (variante `auditoria`) | `revisao-de-codigo-java` |
+| Escrever ADR pontual | sessão principal + `/design-system-architecture` | `arquitetura-limpa-java` |
+| Decompor monolito | `arquiteto-sistemas` + `especialista-banco-dados` | `mensageria-sqs-kafka`, `monitoramento-java` |
+| Implementar o desenho | `java-construtor` | `resiliencia-controle-fluxo-java`, `testes-sistemas-java` |
+| Validar design antes de implementação | `arquiteto-sistemas` (variante `auditoria`) | esta skill como referência de critérios |
+| Validar o código que implementou o desenho | `java-revisor` (modo `auditoria`) | `revisao-de-codigo-java` |
+
+[Documentação base](https://jeffallan.github.io/claude-skills/skills/api-architecture/architecture-designer/)
+_(renomeada neste repositório para `design-system-architecture`; conteúdo reescrito para Java e capacidade)_
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/assets/adr-exemplo.md" bytes=3694 sha256=50701b7314ffa884e6e1c352afb57fb18739e6e993554db1ddc93fdd39715b1f codificacao=texto quebra_final=sim
+# Exemplo de ADR (Tipo: decisão)
+
+Preenchido sobre o template único `adr-padroes-java/assets/adr-template.md` (fonte: `docs/ADRs/0000-template.md`).
+
+```markdown
+# ADR-007: Persistir pedidos e outbox no PostgreSQL
+
+- **Status:** Aceita — **Data:** 2026-10-06 — **Responsáveis:** time Checkout
+
+## Contexto
+Checkout cria pedido e precisa publicar `PedidoCriado` sem perder evento nem duplicar efeito.
+Carga: 50 pedidos/s em média, pico de 400/s por 15 min (Black Friday 2025), item ~2 KiB, retenção de
+pedidos 5 anos. SLO: 99,9% das criações bem-sucedidas em 30 dias (denominador: requisições válidas).
+Hipótese: o primário suporta 400 escritas/s com p99 < 50 ms — validar com ensaio de carga antes do evento.
+
+## Decisão
+Pedido, registro de idempotência e evento de outbox na mesma transação PostgreSQL; relay publica no Kafka
+com taxa limitada. Fora do escopo: leitura de catálogo.
+
+## Alternativas consideradas
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Publicar no Kafka após o commit, sem outbox | Menos componentes | Perde evento se o processo cair entre commit e publicação | Viola "não perder evento" |
+| Documento (MongoDB) com transação multi-documento | Esquema flexível | Transações têm custo e limites próprios; consultas relacionais de conciliação ficam mais caras | Consultas deste caso são relacionais; ganho não compensa |
+| Transação distribuída banco+broker (XA) | Atomicidade aparente | Operação complexa; brokers usuais não participam | Não suportado pela stack |
+
+## Consequências
+- **Ganhos:** atomicidade local entre efeito e intenção de publicar.
+- **Perdas aceitas:** publicação at-least-once; consumidores deduplicam por `eventId`.
+- **Riscos:** tabela de outbox cresce — limpeza com retenção de 7 dias; relay vira dependência operacional.
+
+## Proteção e falhas
+| Fluxo | Falha | Limite | Rejeição / degradação | Retry e idempotência | Recuperação |
+|---|---|---|---|---|---|
+| POST /pedidos | Banco lento | pool 20 conexões/instância × 6 réplicas = 120 ≤ orçamento de 150; espera de pool 200 ms | 503 + métrica de rejeição | Chave idempotente por tenant | Clientes repetem com backoff exponencial + jitter |
+| Relay | Broker indisponível | lote 100, 200 eventos/s | Eventos permanecem na outbox | Reenvio at-least-once | Drenagem limitada após retorno |
+
+## Observabilidade
+`checkout_pedidos_total{resultado}`, `outbox_pendentes`, `outbox_idade_segundos`; alerta de burn rate 2%/1 h.
+
+## Evidência
+| Afirmação | Teste/medição | Esperado | Observado | Limitações |
+|---|---|---|---|---|
+| Duplicata concorrente não cria dois pedidos | `ProcessadorIdempotenteTest` | 1 pedido | 1 pedido | H2 local; repetir em PostgreSQL (perfil integracao) |
+
+## Gatilhos de revisão
+`outbox_idade_segundos` p99 > 60 s por 1 h ou escrita > 70% da capacidade medida.
+
+## Migração e rollback
+Tabela nova (expand); relay ativado por flag; rollback desliga relay sem apagar a outbox.
+```
+
+## Convenção de arquivos
+
+ADRs ficam em `docs/ADRs/NNNN-titulo-em-kebab-case.md`, numeração crescente e nunca reutilizada. Uma ADR
+substituída continua no repositório com status atualizado e link para a substituta.
+
+## Verificação rápida
+
+| Seção | Pergunta |
+|---|---|
+| Contexto | Os números têm unidade, fonte ou estão marcados como hipótese? |
+| Alternativas | A solução mais simples foi avaliada? |
+| Consequências | A perda aceita está escrita? |
+| Proteção | Todo limite tem unidade, escopo e motivo? Todo excesso tem destino? |
+| Evidência | Separa esperado de observado? |
+| Gatilhos | Existe um limiar mensurável para rever a decisão? |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/assets/exemplos/CheckoutApplication.java" bytes=8689 sha256=bb4a234a32461c6079f3cb26d5f5044d940ae7368e3c12a0c6943e23425dc9c9 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RestController;
+
+import javax.sql.DataSource;
+import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLTransientConnectionException;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Caso executável integrado (estudo de checkout): admissão limitada com 503 + Retry-After, deadline, idempotência
+ * transacional com outbox, métricas de proteção e probes. Uma única aplicação; o desenho completo e as alternativas
+ * estão em design-system-architecture → estudos de caso.
+ *
+ * <p><b>ESTUDO ILUSTRATIVO — não copie como padrão de produção.</b> O padrão está em {@code assets/esqueleto}. Onde este
+ * arquivo diverge das regras de time (registro {@code checklist-*.md}):
+ * <ul>
+ *   <li>o controller concentra orquestração e declara {@code @ExceptionHandler} locais, sem
+ *       {@code @RestControllerAdvice} central (EST-CAM-01, ERR-HTTP-02);</li>
+ *   <li>{@code pagamento.autorizar()} roda <b>antes</b> de gravar a idempotência: um reenvio com a mesma
+ *       {@code Idempotency-Key} reautoriza o pagamento (RES-IDP-01; o correto é registrar PENDENTE, chamar o provedor
+ *       e só então gravar o resultado);</li>
+ *   <li>o timeout do provedor não deriva do {@code DEADLINE} restante; o deadline só limita a admissão
+ *       (RES-ESP-01, RES-TMO-01);</li>
+ *   <li>{@code @RequestBody} sem {@code @Valid} nem Bean Validation (ERR-VAL-01);</li>
+ *   <li>{@code @Value} com default em {@code checkout.capacidade} e {@code checkout.pagamento.latencia}: aceitável só
+ *       neste laboratório (CFG-DEF-01, CFG-PRP-01);</li>
+ *   <li>{@code /disponibilidade} devolve {@code Map} com status literal (EST-DTO-01, QCJ-ENM-01) e não há handler 500
+ *       genérico; {@code IllegalArgumentException} vira 422 para qualquer origem (ERR-EXC-01, ERR-HTTP-01).</li>
+ * </ul>
+ */
+@SpringBootApplication(proxyBeanMethods = false)
+public class CheckoutApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(CheckoutApplication.class, args);
+    }
+
+    /** Porta de saída para o provedor de pagamento (simulado neste exemplo). */
+    @FunctionalInterface
+    public interface ProvedorPagamento {
+        void autorizar() throws Exception;
+    }
+
+    public record PedidoRequest(long centavos) {}
+
+    public record PedidoResponse(String id) {}
+
+    @Bean
+    ProcessadorIdempotente processadorIdempotente(DataSource banco) throws SQLException {
+        var processador = new ProcessadorIdempotente(banco);
+        processador.preparar();
+        return processador;
+    }
+
+    /** Capacidade de requisições simultâneas por instância (somar réplicas no orçamento do banco). */
+    @Bean
+    AdmissaoPorPrioridade admissao(@Value("${checkout.capacidade:16}") int capacidade) {
+        return new AdmissaoPorPrioridade(capacidade, 0, Duration.ofMillis(5));
+    }
+
+    @Bean
+    MetricasProtecao metricasProtecao(MeterRegistry registro) {
+        return new MetricasProtecao(registro, Set.of("criar-pedido"), Set.of("pagamentos"));
+    }
+
+    /** Latência simulada do provedor: só para laboratório (ensaio de carga), nunca default de produção. */
+    @Bean
+    ProvedorPagamento provedorPagamento(@Value("${checkout.pagamento.latencia:0ms}") Duration latencia) {
+        return () -> {
+            if (!latencia.isZero()) Thread.sleep(latencia);
+        };
+    }
+
+    @RestController
+    static class PedidosController {
+        private static final Duration DEADLINE = Duration.ofSeconds(2);
+
+        private final AdmissaoPorPrioridade admissao;
+        private final MetricasProtecao metricas;
+        private final ProvedorPagamento pagamento;
+        private final ProcessadorIdempotente processador;
+
+        PedidosController(AdmissaoPorPrioridade admissao, MetricasProtecao metricas, ProvedorPagamento pagamento,
+                          ProcessadorIdempotente processador) {
+            this.admissao = admissao;
+            this.metricas = metricas;
+            this.pagamento = pagamento;
+            this.processador = processador;
+        }
+
+        @PostMapping("/pedidos")
+        ResponseEntity<PedidoResponse> criar(@RequestHeader("Idempotency-Key") String chave,
+                                             @RequestHeader("X-Tenant") String tenant,
+                                             @RequestBody PedidoRequest pedido) throws Exception {
+            // X-Tenant simplifica o exemplo; em produção o tenant vem do token autenticado.
+            String id = metricas.medir("criar-pedido", () -> {
+                // Admissão dentro da medição: rejeição entra no denominador do SLI.
+                try (var permissao = admissao.admitir(AdmissaoPorPrioridade.Prioridade.CRITICA, DEADLINE)) {
+                    pagamento.autorizar();
+                    metricas.tentativa("pagamentos", true);
+                    return processador.processar(tenant, chave, pedido.centavos());
+                }
+            });
+            return ResponseEntity.status(HttpStatus.CREATED).body(new PedidoResponse(id));
+        }
+
+        @GetMapping("/disponibilidade")
+        Map<String, String> disponibilidade() {
+            return Map.of("aplicacao", "checkout", "status", "DISPONIVEL");
+        }
+
+        @ExceptionHandler(AdmissaoPorPrioridade.Rejeitada.class)
+        ResponseEntity<ProblemDetail> saturado(AdmissaoPorPrioridade.Rejeitada rejeicao) {
+            var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Checkout temporariamente sem capacidade; tente novamente.");
+            problema.setProperty("motivo", rejeicao.motivo().name());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "1").body(problema);
+        }
+
+        /**
+         * Banco fora (o mesmo para todas as réplicas, por isso fora da readiness): degradação explícita com 503 +
+         * Retry-After em Problem Details. Timeout do pool (Hikari) e conexão recusada chegam como estas exceções.
+         */
+        @ExceptionHandler({SQLTransientConnectionException.class, SQLNonTransientConnectionException.class})
+        ResponseEntity<ProblemDetail> bancoIndisponivel(SQLException erro) {
+            var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Checkout temporariamente indisponível; tente novamente.");
+            problema.setProperty("motivo", "DEPENDENCIA_INDISPONIVEL");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5").body(problema);
+        }
+
+        @ExceptionHandler(ProcessadorIdempotente.ConflitoDeChave.class)
+        ResponseEntity<ProblemDetail> conflito(ProcessadorIdempotente.ConflitoDeChave conflito) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Idempotency-Key reutilizada com outro payload."));
+        }
+
+        @ExceptionHandler(IllegalArgumentException.class)
+        ResponseEntity<ProblemDetail> invalido(IllegalArgumentException erro) {
+            // 422 (RFC 9110: "Unprocessable Content").
+            return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
+                    .body(ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, "Pedido inválido."));
+        }
+
+        @ExceptionHandler(MissingRequestHeaderException.class)
+        ResponseEntity<ProblemDetail> cabecalhoAusente(MissingRequestHeaderException erro) {
+            return ResponseEntity.badRequest()
+                    .body(ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Cabeçalho obrigatório ausente: " + erro.getHeaderName()));
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/assets/exemplos/CheckoutApplicationTest.java" bytes=8567 sha256=23ca41099c59f5e6d688a40fa6e7bdca4b64febfcc5394d2c7714ba3e0cf900e codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+
+import javax.sql.DataSource;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@SpringBootTest(classes = {CheckoutApplication.class, CheckoutApplicationTest.PagamentoDeTeste.class},
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"checkout.capacidade=2", "spring.datasource.url=jdbc:h2:mem:checkout-${random.uuid};DB_CLOSE_DELAY=-1"})
+class CheckoutApplicationTest {
+    /**
+     * Dependências controladas pelo teste: provedor de pagamento que pode segurar chamadas (dependência lenta) e
+     * banco "desligável" (conexão recusada como no timeout do pool).
+     */
+    @TestConfiguration(proxyBeanMethods = false)
+    static class PagamentoDeTeste {
+        static final AtomicReference<CountDownLatch> BLOQUEIO = new AtomicReference<>(new CountDownLatch(0));
+        static final AtomicBoolean BANCO_FORA = new AtomicBoolean();
+
+        @Bean
+        @Primary
+        DataSource bancoDesligavel() {
+            var h2 = new JdbcDataSource();
+            h2.setURL("jdbc:h2:mem:checkout-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+            return new DelegatingDataSource(h2) {
+                @Override
+                public Connection getConnection() throws SQLException {
+                    if (BANCO_FORA.get()) throw new SQLTransientConnectionException("Banco indisponível");
+                    return super.getConnection();
+                }
+            };
+        }
+
+        @Bean
+        @Primary
+        CheckoutApplication.ProvedorPagamento provedorDeTeste() {
+            return () -> BLOQUEIO.get().await(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @LocalServerPort
+    int porta;
+
+    @Autowired
+    AdmissaoPorPrioridade admissao;
+
+    @Autowired
+    MeterRegistry registro;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @AfterEach
+    void liberar() {
+        PagamentoDeTeste.BANCO_FORA.set(false);
+        PagamentoDeTeste.BLOQUEIO.get().countDown();
+        PagamentoDeTeste.BLOQUEIO.set(new CountDownLatch(0));
+    }
+
+    private HttpRequest pedido(String chave, long centavos) {
+        var construtor = HttpRequest.newBuilder(URI.create("http://localhost:" + porta + "/pedidos"))
+                .header("Content-Type", "application/json")
+                .header("X-Tenant", "tenant-a")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"centavos\":" + centavos + "}"));
+        if (chave != null) construtor.header("Idempotency-Key", chave);
+        return construtor.build();
+    }
+
+    private HttpResponse<String> enviar(HttpRequest pedido) throws Exception {
+        return http.send(pedido, HttpResponse.BodyHandlers.ofString());
+    }
+
+    @DisplayName("Checkout devolve 201 e o mesmo corpo quando a mesma Idempotency-Key repete o payload")
+    @Test
+    void repeticaoComMesmaChaveDeveDevolverOMesmoPedidoSemDuplicarEfeito() throws Exception {
+        String chave = UUID.randomUUID().toString();
+        var primeira = enviar(pedido(chave, 1500));
+        var segunda = enviar(pedido(chave, 1500));
+
+        assertEquals(201, primeira.statusCode());
+        assertEquals(201, segunda.statusCode());
+        assertEquals(primeira.body(), segunda.body());
+    }
+
+    @DisplayName("CheckoutApplication: Mesma chave com payload diferente deve ser conflito")
+    @Test
+    void mesmaChaveComPayloadDiferenteDeveSerConflito() throws Exception {
+        String chave = UUID.randomUUID().toString();
+        assertEquals(201, enviar(pedido(chave, 1500)).statusCode());
+        assertEquals(409, enviar(pedido(chave, 9999)).statusCode());
+    }
+
+    @DisplayName("CheckoutApplication: Sem chave de idempotencia ou com valor invalido deve ser recusado")
+    @Test
+    void semChaveDeIdempotenciaOuComValorInvalidoDeveSerRecusado() throws Exception {
+        assertEquals(400, enviar(pedido(null, 1500)).statusCode());
+        assertEquals(422, enviar(pedido(UUID.randomUUID().toString(), 0)).statusCode());
+    }
+
+    @DisplayName("CheckoutApplication: Saturacao deve responder503 rapido com retry after e metrica de rejeicao")
+    @Test
+    void saturacaoDeveResponder503RapidoComRetryAfterEMetricaDeRejeicao() throws Exception {
+        PagamentoDeTeste.BLOQUEIO.set(new CountDownLatch(1));
+        CompletableFuture<HttpResponse<String>> a = http.sendAsync(pedido(UUID.randomUUID().toString(), 100), HttpResponse.BodyHandlers.ofString());
+        CompletableFuture<HttpResponse<String>> b = http.sendAsync(pedido(UUID.randomUUID().toString(), 200), HttpResponse.BodyHandlers.ofString());
+        long limite = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (admissao.ativas() < 2 && System.nanoTime() < limite) Thread.onSpinWait();
+        assertEquals(2, admissao.ativas());
+
+        long inicio = System.nanoTime();
+        var rejeitada = enviar(pedido(UUID.randomUUID().toString(), 300));
+        long duracaoMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - inicio);
+
+        assertEquals(503, rejeitada.statusCode());
+        assertTrue(rejeitada.headers().firstValue("Retry-After").isPresent());
+        // A rejeição precisa ser barata: não espera a dependência lenta.
+        assertTrue(duracaoMs < 1_000, "rejeição levou " + duracaoMs + " ms");
+        // Filtra também pela operação: só por resultado, timer() pega qualquer uma das séries (criar-pedido/outra).
+        assertEquals(1, registro.get("app.requisicoes").tag("operacao", "criar-pedido").tag("resultado", "rejeitada").timer().count());
+
+        PagamentoDeTeste.BLOQUEIO.get().countDown();
+        assertEquals(201, a.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(201, b.get(10, TimeUnit.SECONDS).statusCode());
+    }
+
+    private int status(String caminho) throws Exception {
+        return enviar(HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho)).GET().build()).statusCode();
+    }
+
+    @DisplayName("CheckoutApplication: Banco fora deve degradar com 503 e Retry-After sem derrubar as probes")
+    @Test
+    void bancoForaDeveDegradarCom503SemDerrubarProbes() throws Exception {
+        PagamentoDeTeste.BANCO_FORA.set(true);
+
+        var resposta = enviar(pedido(UUID.randomUUID().toString(), 1500));
+
+        // Degradação explícita: erro rápido e acionável, não 500 genérico nem Service vazio.
+        assertEquals(503, resposta.statusCode());
+        assertEquals("5", resposta.headers().firstValue("Retry-After").orElse(null));
+        assertTrue(resposta.body().contains("DEPENDENCIA_INDISPONIVEL"), resposta.body());
+        // Banco compartilhado fora da readiness: a réplica segue na rotação e viva; o estado vai para alerta.
+        assertEquals(200, status("/actuator/health/liveness"));
+        assertEquals(200, status("/actuator/health/readiness"));
+        assertEquals(503, status("/actuator/health/dependencias"));
+        assertEquals(200, status("/disponibilidade"));
+    }
+
+    @DisplayName("CheckoutApplication: Probes e smoke test devem responder")
+    @Test
+    void probesESmokeTestDevemResponder() throws Exception {
+        for (String caminho : new String[]{"/disponibilidade", "/actuator/health/liveness", "/actuator/health/readiness"}) {
+            var resposta = enviar(HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho)).GET().build());
+            assertEquals(200, resposta.statusCode(), caminho);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/assets/exemplos/CheckoutSobCargaSimulation.java" bytes=4870 sha256=73f2ec3fe2e80bb9dd1a8c303c5ee969cad5ab950336ce683d40dbb78f7f6aa2 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
+
+/**
+ * Gerador de carga Java em malha aberta: dispara no ritmo planejado independentemente das respostas e mede a
+ * latência a partir do instante <b>planejado</b> (evita coordinated omission). O próprio gerador é limitado
+ * (requisições em voo); quando ele satura, a requisição é contada como descartada pelo gerador — nunca escondida.
+ */
+public final class CheckoutSobCargaSimulation {
+    public record Fase(String nome, int requisicoesPorSegundo, Duration duracao) {
+        public Fase {
+            if (requisicoesPorSegundo <= 0 || duracao.isZero() || duracao.isNegative()) throw new IllegalArgumentException("Fase inválida");
+        }
+    }
+
+    public record ResultadoFase(String nome, int oferecidas, int aceitas, int rejeitadas, int erros,
+                                int descartadasPeloGerador, long p50AceitasMs, long p99AceitasMs) {}
+
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    private final URI alvo;
+    private final int maxEmVoo;
+
+    public CheckoutSobCargaSimulation(URI alvo, int maxEmVoo) {
+        if (maxEmVoo <= 0) throw new IllegalArgumentException("Limite do gerador deve ser positivo");
+        this.alvo = Objects.requireNonNull(alvo);
+        this.maxEmVoo = maxEmVoo;
+    }
+
+    public List<ResultadoFase> executar(List<Fase> fases) throws InterruptedException {
+        var resultados = new ArrayList<ResultadoFase>();
+        for (Fase fase : fases) resultados.add(executar(fase));
+        return resultados;
+    }
+
+    private ResultadoFase executar(Fase fase) throws InterruptedException {
+        var emVoo = new Semaphore(maxEmVoo);
+        var aceitas = new AtomicInteger();
+        var rejeitadas = new AtomicInteger();
+        var erros = new AtomicInteger();
+        int descartadas = 0;
+        List<Long> latenciasAceitas = Collections.synchronizedList(new ArrayList<>());
+
+        long intervalo = TimeUnit.SECONDS.toNanos(1) / fase.requisicoesPorSegundo();
+        int total = (int) (fase.duracao().toNanos() / intervalo);
+        long inicio = System.nanoTime();
+        for (int i = 0; i < total; i++) {
+            long planejado = inicio + i * intervalo;
+            long espera = planejado - System.nanoTime();
+            if (espera > 0) LockSupport.parkNanos(espera);
+            if (!emVoo.tryAcquire()) {
+                descartadas++;
+                continue;
+            }
+            var pedido = HttpRequest.newBuilder(alvo)
+                    .timeout(Duration.ofSeconds(5))
+                    .header("Content-Type", "application/json")
+                    .header("X-Tenant", "carga")
+                    .header("Idempotency-Key", UUID.randomUUID().toString())
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"centavos\":1000}"))
+                    .build();
+            http.sendAsync(pedido, HttpResponse.BodyHandlers.discarding()).whenComplete((resposta, falha) -> {
+                try {
+                    long latenciaMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - planejado);
+                    if (falha != null) erros.incrementAndGet();
+                    else if (resposta.statusCode() == 201) {
+                        aceitas.incrementAndGet();
+                        latenciasAceitas.add(latenciaMs);
+                    } else if (resposta.statusCode() == 503) rejeitadas.incrementAndGet();
+                    else erros.incrementAndGet();
+                } finally {
+                    emVoo.release();
+                }
+            });
+        }
+        // Espera limitada pelas respostas da fase antes de medir a próxima.
+        if (!emVoo.tryAcquire(maxEmVoo, 10, TimeUnit.SECONDS)) erros.addAndGet(maxEmVoo - emVoo.availablePermits());
+        else emVoo.release(maxEmVoo);
+
+        List<Long> ordenadas;
+        synchronized (latenciasAceitas) {
+            ordenadas = latenciasAceitas.stream().sorted().toList();
+        }
+        return new ResultadoFase(fase.nome(), total, aceitas.get(), rejeitadas.get(), erros.get(), descartadas,
+                percentil(ordenadas, 0.50), percentil(ordenadas, 0.99));
+    }
+
+    static long percentil(List<Long> ordenadas, double p) {
+        if (ordenadas.isEmpty()) return 0;
+        int indice = (int) Math.ceil(p * ordenadas.size()) - 1;
+        return ordenadas.get(Math.max(0, Math.min(indice, ordenadas.size() - 1)));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/assets/exemplos/CheckoutSobCargaSimulationCargaIT.java" bytes=4875 sha256=dcd93c74b39b9363df0a0044c93abf130db9b8431b910c21f0f5bbd04e894d66 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import br.com.srportto.exemplos.CheckoutSobCargaSimulation.Fase;
+import br.com.srportto.exemplos.CheckoutSobCargaSimulation.ResultadoFase;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.springframework.boot.SpringApplication;
+import org.springframework.context.ConfigurableApplicationContext;
+
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Ensaio sintético de laboratório (perfil `carga`): prova invariantes sob sobrecarga — rejeição rápida e visível,
+ * latência dos aceitos limitada, nenhum efeito duplicado e recuperação após o pico. Os números dependem da
+ * máquina e NÃO são SLO de produção; o relatório registra parâmetros e resultados.
+ */
+class CheckoutSobCargaSimulationCargaIT {
+    // Capacidade do alvo ≈ 8 simultâneas ÷ 20 ms ≈ 400 req/s (hipótese do laboratório).
+    static final int CAPACIDADE = 8;
+    static final Duration LATENCIA_PAGAMENTO = Duration.ofMillis(20);
+    static ConfigurableApplicationContext checkout;
+
+    @BeforeAll
+    static void iniciar() {
+        // Argumentos de linha de comando têm precedência sobre o application.yaml (default properties não teriam).
+        checkout = SpringApplication.run(CheckoutApplication.class,
+                "--server.port=0",
+                "--checkout.capacidade=" + CAPACIDADE,
+                "--checkout.pagamento.latencia=" + LATENCIA_PAGAMENTO.toMillis() + "ms",
+                "--spring.datasource.url=jdbc:h2:mem:carga-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=5000");
+    }
+
+    @AfterAll
+    static void parar() {
+        if (checkout != null) checkout.close();
+    }
+
+    @DisplayName("CheckoutSobCargaSimulationCarga: Sobrecarga deve ser rejeitada cedo sem duplicar efeitos e recuperar")
+    @Test
+    void sobrecargaDeveSerRejeitadaCedoSemDuplicarEfeitosERecuperar() throws Exception {
+        String porta = checkout.getEnvironment().getProperty("local.server.port");
+        var simulacao = new CheckoutSobCargaSimulation(URI.create("http://localhost:" + porta + "/pedidos"), 300);
+
+        List<ResultadoFase> resultados = simulacao.executar(List.of(
+                new Fase("baseline", 50, Duration.ofSeconds(2)),
+                new Fase("rampa", 150, Duration.ofSeconds(2)),
+                new Fase("pico-acima-da-capacidade", 1_000, Duration.ofSeconds(3)),
+                new Fase("retorno", 50, Duration.ofSeconds(2))));
+        Map<String, ResultadoFase> porFase = resultados.stream().collect(Collectors.toMap(ResultadoFase::nome, r -> r));
+        registrar(resultados);
+
+        var baseline = porFase.get("baseline");
+        var pico = porFase.get("pico-acima-da-capacidade");
+        var retorno = porFase.get("retorno");
+
+        assertTrue(baseline.rejeitadas() <= baseline.oferecidas() / 100, "baseline rejeitou: " + baseline);
+        // Sob sobrecarga a rejeição aparece (503) e não há erro de outro tipo.
+        assertTrue(pico.rejeitadas() > 0, "pico sem rejeição: " + pico);
+        assertEquals(0, resultados.stream().mapToInt(ResultadoFase::erros).sum(), resultados::toString);
+        // Quem é aceito não espera numa fila crescente: latência limitada mesmo no pico.
+        assertTrue(pico.p99AceitasMs() < 1_000, "p99 dos aceitos no pico: " + pico.p99AceitasMs() + " ms");
+        // Recuperação: depois do pico, praticamente tudo volta a ser aceito.
+        assertTrue(retorno.aceitas() >= retorno.oferecidas() * 99 / 100, "retorno: " + retorno);
+        // Efeito único: cada requisição aceita (chave única) gerou exatamente um pedido.
+        long pedidos = checkout.getBean(ProcessadorIdempotente.class).quantidadePedidos();
+        assertEquals(resultados.stream().mapToInt(ResultadoFase::aceitas).sum(), pedidos);
+    }
+
+    private static void registrar(List<ResultadoFase> resultados) throws Exception {
+        var linhas = new StringBuilder("Ensaio de carga do checkout (laboratório)\n")
+                .append("JDK ").append(Runtime.version()).append(", CPUs ").append(Runtime.getRuntime().availableProcessors())
+                .append(", capacidade ").append(CAPACIDADE).append(", latência simulada ").append(LATENCIA_PAGAMENTO.toMillis()).append(" ms\n");
+        resultados.forEach(r -> linhas.append(r).append('\n'));
+        Path relatorio = Path.of("target", "carga-relatorio.txt");
+        Files.createDirectories(relatorio.getParent());
+        Files.writeString(relatorio, linhas);
+        System.out.print(linhas);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/assets/exemplos/ProcessadorIdempotente.java" bytes=4640 sha256=8b40a43572e1828f9e85884fd67302c5de7fdb57f8bc6cde22c748f7e6d1a5d7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import javax.sql.DataSource;
+import java.sql.*;
+import java.util.*;
+
+public final class ProcessadorIdempotente {
+    /**
+     * Mesma chave de idempotência com payload diferente: conflito, nunca sobrescrita silenciosa.
+     * Exceção de domínio específica e não checada (ERR-EXC-01); a borda a traduz para 409.
+     */
+    public static final class ConflitoDeChave extends RuntimeException {
+        ConflitoDeChave(String mensagem) { super(mensagem); }
+    }
+
+    private final DataSource banco;
+    public ProcessadorIdempotente(DataSource banco) { this.banco = Objects.requireNonNull(banco); }
+
+    public void preparar() throws SQLException {
+        try (var conexao = banco.getConnection(); var comando = conexao.createStatement()) {
+            comando.execute("CREATE TABLE IF NOT EXISTS pedidos (id VARCHAR(36) PRIMARY KEY, centavos BIGINT NOT NULL)");
+            comando.execute("CREATE TABLE IF NOT EXISTS idempotencia (tenant VARCHAR(80), chave VARCHAR(80), centavos BIGINT NOT NULL, resultado VARCHAR(36) NOT NULL, PRIMARY KEY(tenant, chave))");
+            // A sequência define a ordem de publicação; UUID aleatório não preserva ordem de criação.
+            comando.execute("CREATE TABLE IF NOT EXISTS outbox (seq BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+                    + "id VARCHAR(36) NOT NULL UNIQUE, publicado BOOLEAN NOT NULL)");
+        }
+    }
+
+    /** Orquestra: valida, grava reserva + pedido + outbox na mesma transação e trata a corrida pela restrição única. */
+    public String processar(String tenant, String chave, long centavos) throws SQLException {
+        validar(tenant, chave, centavos);
+        try (var conexao = banco.getConnection()) {
+            conexao.setAutoCommit(false);
+            try {
+                String id = gravar(conexao, tenant, chave, centavos);
+                conexao.commit();
+                return id;
+            } catch (SQLException erro) {
+                conexao.rollback();
+                if (!"23505".equals(erro.getSQLState())) throw erro;
+                // A restrição única arbitra a corrida entre conexões/instâncias.
+                return resultadoAnterior(tenant, chave, centavos);
+            } catch (RuntimeException erro) {
+                conexao.rollback();
+                throw erro;
+            }
+        }
+    }
+
+    private static void validar(String tenant, String chave, long centavos) {
+        boolean tenantInvalido = tenant == null || tenant.isBlank() || tenant.length() > 80;
+        boolean chaveInvalida = chave == null || chave.isBlank() || chave.length() > 80;
+        if (tenantInvalido || chaveInvalida || centavos <= 0) throw new IllegalArgumentException("Pedido inválido");
+    }
+
+    private static String gravar(Connection conexao, String tenant, String chave, long centavos) throws SQLException {
+        String id = UUID.randomUUID().toString();
+        executar(conexao, "INSERT INTO idempotencia(tenant,chave,centavos,resultado) VALUES(?,?,?,?)", tenant, chave, centavos, id);
+        executar(conexao, "INSERT INTO pedidos(id,centavos) VALUES(?,?)", id, centavos);
+        executar(conexao, "INSERT INTO outbox(id,publicado) VALUES(?,false)", id);
+        return id;
+    }
+
+    private static void executar(Connection conexao, String sql, Object... parametros) throws SQLException {
+        try (var comando = conexao.prepareStatement(sql)) {
+            for (int i = 0; i < parametros.length; i++) comando.setObject(i + 1, parametros[i]);
+            comando.executeUpdate();
+        }
+    }
+
+    private String resultadoAnterior(String tenant, String chave, long centavos) throws SQLException {
+        try (var conexao = banco.getConnection();
+             var consulta = conexao.prepareStatement("SELECT centavos,resultado FROM idempotencia WHERE tenant=? AND chave=?")) {
+            consulta.setString(1, tenant);
+            consulta.setString(2, chave);
+            try (var resultado = consulta.executeQuery()) {
+                if (!resultado.next()) throw new SQLException("Resultado idempotente ausente");
+                if (resultado.getLong(1) != centavos) throw new ConflitoDeChave("Chave reutilizada com payload diferente");
+                return resultado.getString(2);
+            }
+        }
+    }
+
+    public long quantidadePedidos() throws SQLException {
+        try (var conexao = banco.getConnection(); var consulta = conexao.createStatement();
+             var resultado = consulta.executeQuery("SELECT COUNT(*) FROM pedidos")) {
+            resultado.next();
+            return resultado.getLong(1);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/evals/evals.json" bytes=2782 sha256=bce81fb1ffae061e5b7a6f8704649214b2241fca95cbd716737a2d46718f0752 codificacao=texto quebra_final=sim
+{
+  "skill_name": "design-system-architecture",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Desenhe em Java um serviço cujo produtor recebe 1.000 eventos/s e consumidor processa 100/s",
+      "expected_output": "Pergunta ou assume explicitamente a duração do pico; calcula backlog (900 eventos/s de déficit), bytes e drenagem; limita a fila e define pausar/rejeitar/persistir; propõe aumento de capacidade se o déficit for sustentado",
+      "files": [],
+      "expectations": [
+        "Pergunta ou assume explicitamente a duração do pico",
+        "Calcula o déficit de 900 eventos/s, o backlog em itens e bytes e o tempo de drenagem",
+        "Limita a fila e define pausar, rejeitar ou persistir quando encher",
+        "Propõe aumento de capacidade se o déficit for sustentado",
+        "Não propõe fila ilimitada nem 'Kafka resolve' sem retenção, lag e capacidade"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Explique o design de um chat em 45 minutos com exemplos",
+      "expected_output": "Roteiro M10 (requisitos, capacidade, desenho, aprofundamento, trade-offs); ordenação por conversa, reconexão com resync, backpressure por conexão; trechos de código em Java",
+      "files": [],
+      "expectations": [
+        "Segue o roteiro M10: requisitos, capacidade, desenho, aprofundamento e trade-offs",
+        "Trata ordenação por conversa, reconexão com resync e backpressure por conexão",
+        "Traz trechos de código em Java",
+        "Não usa trechos em outra linguagem nem omite capacidade e falhas"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Antes de começarmos a implementar, quero que alguém valide o desenho de arquitetura que propusemos para o novo serviço de cobrança. Quem faz?",
+      "expected_output": "Encaminha a validação do desenho ao agent arquiteto-sistemas (variante auditoria); o java-revisor só entra depois, para revisar o código implementado",
+      "files": [],
+      "expectations": [
+        "Indica arquiteto-sistemas com a variante auditoria para validar o desenho",
+        "Não usa o java-revisor para validar design antes da implementação",
+        "Reserva o java-revisor para o código que implementou o desenho"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Monolito modular ou microsserviços para esta plataforma de checkout? Escreva o ADR.",
+      "Estime a capacidade (QPS, armazenamento, conexões) de um sistema de notificações.",
+      "Consistência forte ou eventual para o saldo da conta, e como uso outbox?"
+    ],
+    "should_not_trigger": [
+      "Em qual camada hexagonal coloco esta classe de serviço?",
+      "Desenhe a VPC, as subnets e o IAM da conta AWS.",
+      "Defina o contrato REST com Problem Details e cursor."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/architecture-patterns.md" bytes=5344 sha256=05f387e535d771eeec2f890a25104fede481e7efd7bd9fb41d5153b9c828958c codificacao=texto quebra_final=sim
+# Padrões arquiteturais e evolução
+
+Decida por requisito, capacidade, equipe e custo. Cite sempre a alternativa mais simples, a falha esperada, a
+proteção e o **gatilho mensurável** que justificaria evoluir.
+
+## Estilos
+
+| Opção | Ganho | Custo | Gatilho legítimo |
+|---|---|---|---|
+| Monólito modular | Transações locais, um deploy, depuração simples | Deploy compartilhado; exige disciplina de módulos | Padrão inicial quando atende requisitos |
+| Microsserviços | Escala, release e propriedade independentes | Rede, dados distribuídos, contratos, observabilidade e on-call | Fronteira de domínio estável **e** necessidade operacional comprovada (times bloqueando uns aos outros, escala muito diferente por módulo) |
+| Serverless (FaaS) | Elasticidade, pagar por uso, sem host | Cold start, duração máxima, quotas de concorrência, lock-in, conexões ao banco por instância | Carga em rajadas/eventos, tarefas curtas, custo medido menor |
+| Event-driven | Desacoplamento temporal, replay, múltiplos consumidores | Duplicatas, ordem parcial, lag, evolução de schema | Consumidores independentes que toleram estado pendente |
+| CQRS | Leitura especializada e escala seletiva | Projeções, reconciliação, consistência eventual | Modelo de leitura diverge de verdade do de escrita |
+| Saga/outbox | Recuperação de efeitos entre fronteiras | Estados intermediários, compensação, duplicatas | Transação local não cobre a operação |
+
+Hexagonal/camadas organizam o **interior** de uma aplicação; não são alternativa a microsserviços. DDD estratégico
+define contextos e o mapa entre eles; DDD tático, os modelos internos (`arquitetura-limpa-java`).
+
+### Monólito modular na prática
+
+Módulos por contexto de negócio, cada um com API interna explícita (porta), dados próprios (schemas ou tabelas
+com dono) e proibição de acesso direto às tabelas de outro módulo — verificada por teste de arquitetura
+(ArchUnit). Comunicação síncrona por interface ou assíncrona por eventos internos + outbox. Extrair um módulo
+para serviço vira mudança de **implantação**, não de modelo.
+
+### Serverless com Java
+
+Cold start da JVM: use SnapStart/CRaC ou imagem nativa quando a latência de inicialização importar; meça.
+Concorrência da função × conexões ao banco: 1.000 execuções simultâneas com 1 conexão cada esgotam o banco —
+use proxy de conexões (ex.: RDS Proxy) ou limite a concorrência reservada da função. Duração máxima e
+reprocessamento por evento exigem idempotência.
+
+## Estado
+
+- **Stateless** facilita escala horizontal e substituição, mas sessões, caches locais, uploads temporários e
+  conexões longas (WebSocket) reintroduzem estado.
+- **Stateful** exige afinidade (sticky) ou replicação, dono do estado, recuperação após queda e plano de
+  rebalanceamento. Prefira empurrar estado para armazenamento gerenciado e manter réplicas descartáveis.
+
+## Escala
+
+| Tipo | Quando | Limites |
+|---|---|---|
+| Vertical | Simples, sem mudança de código | Teto do hardware, downtime para trocar, custo não linear |
+| Horizontal | Carga paralelizável, réplicas sem estado | Coordenação, recurso compartilhado (banco) vira gargalo; somar conexões |
+| Particionamento | Dados/carga excedem um nó | Chave de partição, hot keys, consultas cruzadas, resharding |
+
+## Isolamento por tenant
+
+| Modelo | Isolamento | Custo | Uso típico |
+|---|---|---|---|
+| Pool (tudo compartilhado) | Lógico (coluna `tenant_id`, quotas por tenant) | Menor | Muitos tenants pequenos |
+| Bridge (parcial) | Recursos críticos dedicados (schema, fila, pool) | Médio | Tenants grandes junto a pequenos |
+| Silo (dedicado) | Físico (conta/cluster/banco por tenant) | Maior | Compliance, contrato, tenant ruidoso extremo |
+
+Em pool, um tenant ruidoso esgota recursos dos demais sem **quota por tenant** e **bulkhead** por classe de
+cliente. Autorização sempre filtra por tenant no servidor; nunca confie em tenant enviado pelo cliente.
+
+## Redundância e SPOF
+
+Redundância só ajuda se as falhas forem **independentes**. Duas réplicas na mesma zona, com a mesma credencial
+expirada ou o mesmo deploy defeituoso, caem juntas. Procure SPOF lógico: banco primário, DNS, provedor de
+identidade, certificado, região, pipeline, um único time que sabe operar. Para cada um: impacto, detecção,
+mitigação (réplica, failover, cache de tokens, rollout progressivo) e tempo de recuperação medido.
+
+## Gatilhos de evolução (exemplos mensuráveis)
+
+| Sinal | Limiar ilustrativo | Evolução candidata |
+|---|---|---|
+| CPU/latência do primário de banco sob pico | > 70% CPU por 1 h com p99 de escrita fora do SLO | Réplicas de leitura, cache, depois particionamento |
+| Fila de deploy entre times | > 2 times bloqueados por release comum toda semana | Extrair módulo com fronteira estável |
+| Escala desigual | Um módulo exige 10× réplicas dos demais | Separar implantação desse módulo |
+| Lag de consumo | Idade do backlog > SLO por 3 dias | Mais partições/consumidores, processamento mais barato |
+| Custo | Custo por transação cresce > 20% por trimestre | Rever modelo de execução (reservas, serverless, batch) |
+
+Limiares são ilustrativos: derive os seus do SLO e do custo do sistema real. Evite microsserviço por entidade e
+reatividade por moda.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/capacidade-slos.md" bytes=8146 sha256=6149f556195f241395bf0afd9e159efb78f3afbd9a218100dc0c95ae3afb1e16 codificacao=texto quebra_final=sim
+# Capacidade, SLIs, SLOs e orçamento de recursos
+
+Estimativas "back-of-the-envelope" servem para **descartar desenhos inviáveis e dimensionar limites**, não para
+prometer SLO. Cada número tem unidade, fonte (medido, contrato, hipótese) e escopo (por instância, por
+réplica somada, por tenant).
+
+## 1. Levantamento por operação
+
+| Campo | Pergunta | Exemplo |
+|---|---|---|
+| Taxa média | Operações/dia ÷ 86.400 | 4,32 M/dia → 50/s |
+| Pico | Fator e **duração** do pico (hipótese separada) | 400/s por 15 min |
+| Item | Tamanho típico e **máximo** aceito | 2 KiB típico, 64 KiB máximo |
+| Leitura:escrita | Proporção e consistência exigida em cada lado | 20:1 |
+| Retenção/crescimento | Quanto tempo manter e quanto cresce | 5 anos; +30%/ano |
+| Latência | Distribuição medida (p50/p95/p99), não só média | p50 40 ms, p99 180 ms |
+| Dependências | Capacidade e limites de cada downstream | provedor: 100 req/s por conta |
+
+## 2. Fórmulas
+
+- **Armazenamento lógico** = itens/dia × bytes/item × dias de retenção; somar índices (comumente 30–100% do
+  dado, medir), réplicas e overhead de formato.
+- **Banda** = bytes/requisição × requisições/s, por direção; multiplicar por fan-out quando um evento gera N
+  entregas. Considere compressão apenas se medida.
+- **Memória de fila** = itens × (payload + overhead por objeto). Limite por **itens e bytes**, e por idade
+  (deadline do item).
+- **Lei de Little** (regime estável, mesma fronteira para as três grandezas): `L = λ × W`.
+  Concorrência média = vazão × tempo médio no sistema. Ex.: 400 req/s × 0,08 s = 32 requisições ativas em
+  média. Não use p99 como W para obter média; para dimensionar **folga**, avalie separadamente o percentil
+  sob carga e reserve margem.
+- **Não multiplique cegamente pico × p99.** Os dois raramente coincidem de forma independente; meça a
+  latência sob a carga de pico ou simule.
+
+## 3. Orçamento de conexões e concorrência
+
+```
+conexões da aplicação = réplicas máximas × pool por réplica
+                      + jobs/batch + ferramentas administrativas + replicação
+                      ≤ orçamento seguro do banco (não apenas max_connections)
+```
+
+Exemplo: 6 réplicas × 20 = 120; jobs 10; admin 5 → 135 ≤ 150 aceitos pelo banco. Autoscaling até 10 réplicas
+levaria a 215: o máximo de réplicas ou o pool precisam de teto coerente. Espera para obter conexão também tem
+limite (ex.: 200 ms) e falha de forma visível. Virtual threads não criam conexões: só tornam barato esperar.
+
+## 4. Orçamento de tempo (deadline)
+
+Deadline ponta a ponta definido pelo cliente/contrato; cada salto consome parte e propaga o **restante**:
+
+| Etapa | Orçamento (ex.: deadline de 800 ms) |
+|---|---|
+| Gateway/LB | 20 ms |
+| Admissão + validação | 10 ms |
+| Aquisição de conexão | ≤ 200 ms |
+| Consulta/transação | ≤ 250 ms |
+| Chamada ao provedor (1ª tentativa) | ≤ 250 ms |
+| Retry (somente se couber no restante) | restante − margem de resposta |
+
+## 5. Amplificação por fan-out e retry
+
+- Fan-out: 1 requisição que chama 5 serviços com p99 de 100 ms tem latência governada pela chamada mais lenta;
+  a chance de ao menos uma cair no p99 é ≈ 1 − 0,99⁵ ≈ 4,9%.
+- Retry multiplica carga: 3 camadas × 3 tentativas = até 27 chamadas por requisição lógica. Uma camada é dona
+  do retry; demais propagam erro. Use orçamento agregado de retry por dependência.
+- Durante incidente, retries somam-se ao pico: dimensione o downstream para **carga normal + retries
+  permitidos**, ou rejeite antes.
+
+## 6. Exercício de aceite — buffer não resolve déficit
+
+Para um pico finito, calcule também quanto backlog sobra e em quanto tempo ele será drenado. Seja `B0` o
+backlog existente no início do pico, `λpico` a taxa de entrada durante o pico, `μ` a capacidade de
+processamento e `T` a duração do pico. Com taxas constantes durante o pico:
+
+```text
+Bfim = max(0, B0 + (λpico − μ) × T)
+tempo de drenagem = Bfim ÷ (μ − λpós-pico), somente se μ > λpós-pico
+```
+
+`Bfim` é o backlog total ao fim do pico; `λpós-pico` é a taxa que continua chegando durante a recuperação.
+As fórmulas de drenagem pressupõem taxas constantes também durante a recuperação. Se `μ ≤ λpós-pico`, o
+backlog não diminui e não há tempo finito de drenagem. Para cumprir um prazo de recuperação `D > 0`,
+dimensione a capacidade para `μ ≥ λpós-pico + Bfim ÷ D`. Registre as unidades e trate `B0`, `T`, as taxas e
+`D` como hipóteses até medi-las.
+
+No cenário de 1.000 eventos/s de entrada e 100/s de processamento, o déficit é 900 eventos/s. Se esse pico
+durar `T` segundos, acumula `900 × T` eventos. Se a entrada parar após o pico, a 100/s de processamento a
+drenagem leva `9 × T` segundos. Se a entrada voltar a 1.000/s, 100/s não drena nada; mesmo elevando o
+processamento a 1.200/s, a margem de drenagem é só 200/s e serão necessários `4,5 × T` segundos. Assim,
+o pico pode ser absorvível por um buffer limitado e ainda deixar atraso acima do prazo de negócio.
+
+Multiplique `Bfim` pelo payload e pelo overhead medido para estimar o armazenamento em memória; para um
+broker, inclua retenção, replicação e índices. Verifique ainda a idade máxima dos itens e se o processamento
+atrasado continua útil.
+
+Chegam 1.000 itens/s, processam-se 800 itens/s durante 10 s, itens de 2 KiB:
+
+- Déficit: 200 itens/s × 10 s = **2.000 itens** acumulados.
+- Payload: 2.000 × 2 KiB = 4.000 KiB ≈ **3,91 MiB** — sem contar cabeçalho de objeto, referências, índices
+  e buffers de serialização (medir; pode dobrar o valor).
+- Latência adicionada ao último item: 2.000 ÷ 800/s = **2,5 s** de espera na fila se a saída continuar a
+  800/s; acima do deadline do item, o trabalho fica inútil.
+- Buffer de **500 itens** enche em 500 ÷ 200/s = **2,5 s**; depois disso a política precisa **pausar o
+  produtor, rejeitar (429/503) ou persistir** o excedente de forma durável. O buffer, sozinho, não é solução.
+- Drenagem: se a chegada cai para 600/s e a saída segue 800/s, sobra 200/s → 2.000 itens drenam em **10 s**,
+  supondo ausência de novas falhas e retries.
+- Se o déficit for **sustentado** (chegada > capacidade indefinidamente), nenhum buffer resolve: aumentar
+  capacidade, reduzir trabalho por item ou rejeitar.
+
+## 7. SLA, SLO e SLI
+
+- **SLI:** razão medida — numerador/denominador e fonte. Ex.: requisições `POST /pedidos` com status 2xx e
+  latência < 300 ms ÷ requisições válidas (exclui 4xx de validação do cliente; **não exclui 429/503 do
+  próprio serviço**, que são falhas de disponibilidade).
+- **SLO:** alvo + janela. Ex.: 99,9% em 30 dias corridos.
+- **SLA:** compromisso contratual com consequência; normalmente mais frouxo que o SLO interno.
+- **Orçamento de erro** por requisições = (1 − alvo) × requisições elegíveis. 10 M requisições com 99,9% →
+  10.000 falhas permitidas na janela.
+- **Disponibilidade por tempo** (janelas "boas" ÷ total) é outra medida: 99,9% em 365 dias = **8,76 h**;
+  99,99% = **52,56 min**; 99,9% em 30 dias = **43,2 min**. Não converta automaticamente uma na outra: 1 hora
+  fora do ar às 3h e às 12h consome orçamentos de requisição muito diferentes.
+- Disponibilidade em série multiplica: dois componentes de 99,9% em série → ~99,8%. Redundância só ajuda
+  se as falhas forem independentes (mesma região, credencial ou deploy quebram juntas).
+- Latência: meça p50/p95/p99 por operação, separando sucesso e rejeição. Fast failure melhora latência e piora
+  disponibilidade — os dois SLIs precisam aparecer.
+
+## 8. Artefato de saída
+
+Tabela por operação: taxa média/pico (+duração), item, retenção, SLI/SLO, orçamento de tempo,
+concorrência/conexões, fila (itens/bytes/idade), política de excesso, custo estimado e experimento que
+valida a hipótese. Decisões sem números medidos ficam como hipóteses, com dono e prazo.
+
+Detalhes de rejeição, escopo e mecanismos de proteção:
+[capacidade e limites](../../resiliencia-controle-fluxo-java/references/capacidade-e-limites.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/consistencia-distribuida.md" bytes=5491 sha256=6d83ad1fded95d22adaafb537a4ebc66165398601dfd5fb4b82d4efbd90c4af7 codificacao=texto quebra_final=sim
+# Consistência e dados distribuídos
+
+Comece pela operação: o usuário precisa ler sua escrita, evitar cobrança duplicada, tolerar inventário stale ou manter ordem por agregado? A resposta vale mais que escolher uma tecnologia por categoria.
+
+CAP descreve, durante partição de rede, tensão entre consistência linearizável e disponibilidade de respostas em todos os nós não falhos. Não é um menu irrestrito de dois atributos. PACELC acrescenta a troca entre latência e consistência quando não há partição. ACID descreve propriedades transacionais; o C de ACID não é sinônimo do C de CAP. BASE é uma abordagem ampla, não um nível de isolamento.
+
+## Replicação e particionamento
+
+Leader/follower facilita ordem de escrita, mas réplica atrasada pode violar read-your-writes. Multi-leader exige política de conflito e impacto de relógio/ordem. Quorum depende de interseção, protocolo, falhas e leitura/escrita; fórmula isolada não comprova linearizabilidade.
+
+Exemplo de quorum (sistemas estilo Dynamo/Cassandra): N=3 réplicas, escrita confirmada com W=2 e leitura com
+R=2 → R + W > N garante que leitura e escrita se cruzam em pelo menos uma réplica. Isso **não** basta, sozinho,
+para linearizabilidade (relógios, read repair, hinted handoff e falhas parciais importam); com W=1 e R=1 a
+latência cai e a leitura pode voltar dado antigo.
+
+**Por operação, não por banco:** saldo e cobrança exigem consistência forte e idempotência; catálogo de
+produtos tolera minutos de atraso; contador de curtidas tolera aproximação. Escreva a tolerância (ex.: "leitura
+de catálogo pode estar até 60 s desatualizada") e como ela é observada.
+
+Sharding reduz conjunto por nó, mas adiciona roteamento, transações cruzadas e rebalance. Escolha chave com distribuição e localidade; detecte hot keys/tenants. Plano de resharding inclui convivência de rotas, cópia, validação, corte e rollback.
+
+## Efeitos distribuídos
+
+Banco + broker não viram transação única por publicar depois do commit. Outbox grava efeito e intenção juntos, relay publica ao menos uma vez, consumidor deduplica com inbox/efeito transacional. Saga compensa ações; compensação pode falhar e não é rollback ACID global. Documente estados pendentes, reconciliação e operação humana.
+
+Exemplo executável Java: [ProcessadorIdempotente](../assets/exemplos/ProcessadorIdempotente.java). O exemplo usa mesmo banco para idempotência/efeito/outbox; pagamento remoto exige chave no provedor e reconciliação adicional.
+
+Teste perda de resposta após commit, duplicata concorrente, conflito de payload, leitura em réplica atrasada, falha do relay e replay. Migração usa expand/contract: adicionar campo compatível, migrar dados, conviver leitores, mudar produtor e remover contrato antigo só após janela acordada.
+
+
+## Exemplo aplicado: checkout
+
+Caso de estudo: [checkout](estudos-de-caso-java.md#4-e-commerce-em-alta-escala-checkout--caso-executável). Aplique a regra "consistência por operação, não por banco" ao fluxo de criação de pedido:
+
+| Operação | Consistência exigida | Tolerância declarada | Como é observada |
+|---|---|---|---|
+| Criar pedido / cobrança | Forte (uma única decisão por chave de idempotência) | Nenhuma: cobrança duplicada é inaceitável | Teste de duplicata concorrente; métrica de conflitos 409 |
+| Consultar status do pedido | Read-your-writes para quem criou | Outros usuários: segundos de atraso | Leitura do primário logo após criar; réplica para listagens |
+| Catálogo de produtos | Eventual | Até 60 s desatualizado | Idade do cache exposta em métrica |
+| Evento "pedido criado" para o broker | At-least-once | Duplicata aceita; perda não | Lag da outbox e deduplicação no consumidor |
+
+Antes/depois do efeito distribuído (publicar no broker depois do commit). Os tipos `repositorio`, `kafka` e `outbox` abaixo são ilustrativos; a implementação executável está no `ProcessadorIdempotente`:
+
+```java
+// Antes: commit no banco e publicação no Kafka são dois efeitos independentes.
+// Se o processo cai entre os dois, o pedido existe e o evento nunca sai.
+@Transactional
+public PedidoResponse criar(PedidoRequest req) {
+    var pedido = repositorio.save(Pedido.novo(req));
+    kafka.send("pedidos", pedido.id(), pedido.paraEvento()); // fora da transação do banco
+    return PedidoResponse.de(pedido);
+}
+
+// Depois: pedido e intenção de publicar entram na MESMA transação (outbox);
+// um relay publica ao menos uma vez e o consumidor deduplica por eventId.
+@Transactional
+public PedidoResponse criar(PedidoRequest req) {
+    var pedido = repositorio.save(Pedido.novo(req));
+    outbox.save(EventoOutbox.de("pedidos", pedido.id(), pedido.paraEvento()));
+    return PedidoResponse.de(pedido);
+}
+```
+
+Prova executável: [CheckoutApplication](../assets/exemplos/CheckoutApplication.java) usa [ProcessadorIdempotente](../assets/exemplos/ProcessadorIdempotente.java) para gravar chave, efeito e outbox juntos; [CheckoutApplicationTest](../assets/exemplos/CheckoutApplicationTest.java) cobre repetição com a mesma chave (mesma resposta, sem efeito duplicado) e conflito 409 quando a chave volta com outro payload.
+
+Perguntas de revisão para este caso: o que o cliente vê se o relay estiver parado por 10 min? (pedido `CRIADO`, evento pendente, lag alertado); quem reconcilia o pagamento remoto se a resposta se perder após o commit? (job de reconciliação com a chave enviada ao provedor).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/database-selection.md" bytes=1618 sha256=4cdc9a497eac267961505cf4afa40b2c8bf16b2ba79224f54475879c8feb9ec6 codificacao=texto quebra_final=sim
+# Seleção de persistência por operação
+
+| Modelo | Uso comum | Pergunta decisiva |
+|---|---|---|
+| Relacional | Transações, restrições e joins | Quais invariantes devem ser atômicas? |
+| Chave-valor | Acesso por chave, sessão/cache | Tamanho, TTL, hot keys e durabilidade? |
+| Documento | Agregados com forma variável | Fronteiras do documento e transações entre documentos? |
+| Colunar/wide-column | Consultas e armazenamento por padrão de acesso | Partição, cardinalidade e distribuição? |
+| Grafo | Travessias de relações | Profundidade, fan-out e atualização? |
+| Séries temporais | Tempo/retenção/agregação | Volume, cardinalidade e downsampling? |
+| Busca | Texto e ranking | Consistência da indexação e fonte de verdade? |
+
+Não iguale NoSQL a ausência de transações: MongoDB suporta transações multi-documento, com custos e restrições a avaliar. Relacional também exige decisões de isolamento, replicação e particionamento. Fonte: [transações MongoDB](https://www.mongodb.com/docs/manual/core/transactions/).
+
+Por operação registre: chave/consulta, frequência, tamanho, crescimento, índice, consistência, retenção, atraso de réplica tolerado e estratégia de migração. Índice acelera leitura e custa escrita/espaço. Sharding não corrige query sem índice nem resolve hot key por si só.
+
+Replicação para leitura exige política de read-your-writes e failover. SQL tuning pertence a banco-de-dados-performance; JPA/lock/transação em Java a persistencia-jpa. [Consistência distribuída](consistencia-distribuida.md) define as fronteiras de garantia.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/entrevista-system-design.md" bytes=3816 sha256=653c35e3b5a5786a0f1738913c69b063e845d526423257b7ba7481b9117bb293 codificacao=texto quebra_final=sim
+# Entrevista de system design em 45 minutos
+
+Roteiro para conduzir (ou responder) uma entrevista de system design. É material de estudo/avaliação — **não**
+bloqueia nem substitui o fluxo de produção da skill (requisitos medidos, ADRs, provas).
+
+## Roteiro
+
+| Tempo | Etapa | O que produzir |
+|---|---|---|
+| 0–5 min | **Requisitos** | 3–5 RF essenciais; RNF com números (latência, disponibilidade, consistência); o que está fora do escopo |
+| 5–10 min | **Capacidade** | Taxa média/pico (com duração), leitura:escrita, armazenamento, banda, memória; conta de padeiro em voz alta |
+| 10–20 min | **Desenho de alto nível** | Componentes e fluxo principal; começar simples (monólito modular + banco) e justificar cada adição |
+| 20–35 min | **Aprofundamento e falhas** | 1–2 componentes críticos em detalhe: dados e consistência, ordenação, idempotência, hot keys; o que acontece quando cada dependência falha ou o pico excede a capacidade |
+| 35–40 min | **Trade-offs** | O que foi escolhido, o que se perdeu, quando a decisão mudaria (gatilho mensurável) |
+| 40–45 min | **Revisão** | Recapitular requisitos × desenho; riscos em aberto; o que mediria primeiro em produção |
+
+## Perguntas que mostram maturidade
+
+- "Qual a duração do pico?" — define se buffer basta ou se é preciso rejeitar/escalar.
+- "Essa operação pode repetir? Qual o efeito de duas execuções?" — idempotência.
+- "Que consistência essa leitura precisa?" — por operação, não por banco.
+- "Quem reduz a produção quando o consumidor não acompanha?" — backpressure, não fila infinita.
+- "Como sei que está funcionando?" — SLI, saturação, alerta.
+
+## Rubrica (0–2 por critério)
+
+| Critério | 0 | 1 | 2 |
+|---|---|---|---|
+| Requisitos | Começa desenhando | Lista sem números | RF/RNF com números e escopo |
+| Capacidade | Ausente | Contas soltas | Contas que mudam o desenho (ex.: partições, cache, rejeição) |
+| Desenho | Componentes sem justificativa | Desenho plausível | Simples primeiro, cada componente ligado a um requisito |
+| Dados e consistência | Ignora | Escolhe banco por categoria | Decide por operação, cita replicação/particionamento e custos |
+| Falhas e proteções | "Usa Kafka/retry" genérico | Cita mecanismos | Limites com números, idempotência, degradação e recuperação |
+| Trade-offs | Só benefícios | Cita custos | Perda aceita explícita e gatilho de revisão |
+| Comunicação | Desorganizada | Segue roteiro com lacunas | Estruturada, confirma premissas, administra o tempo |
+
+## Armadilhas comuns
+
+- Microsserviços, Kafka e Kubernetes antes de um único número de carga.
+- "Fila resolve" para déficit sustentado (buffer só adia o colapso).
+- CAP como "escolha dois de três"; "NoSQL não tem transação".
+- Retry sem limite/jitter e sem idempotência ("tenta de novo até dar certo").
+- Ignorar hot keys/celebridades e a cauda da distribuição.
+- Média no lugar de percentil; p99 como se fosse média.
+- Esquecer observabilidade e recuperação (como volta ao normal sem nova tempestade).
+- Gastar 20 minutos no desenho e não chegar às falhas.
+
+## Exemplo: chat em 45 minutos
+
+Aplicação do roteiro ao estudo "Chat" de [estudos de caso](estudos-de-caso-java.md): requisitos (ordem por
+conversa, sem perda após confirmação), capacidade (1 M conexões → ~50 gateways), desenho (gateway WebSocket Java,
+serviço de mensagens, Kafka por `conversaId`, presença em Redis), aprofundamento (sequência por conversa,
+resync na reconexão, buffer de saída limitado por conexão, backoff com jitter na reconexão em massa), trade-offs
+(ordem por conversa × global; push × pull em grupos grandes), revisão (riscos: tempestade de reconexão, grupos
+gigantes). Trechos de implementação em Java estão no estudo.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/estimativas-rapidas.md" bytes=6046 sha256=7db555c89f58cfc655368fadd20f8a91bd5a7306babc39861dd02a90785e53d6 codificacao=texto quebra_final=sim
+# Estimativas rápidas (back-of-the-envelope)
+
+Leia este arquivo quando precisar de ordens de grandeza para descartar um desenho inviável: latências típicas, conversões de volume (req/dia para req/s, pico, bytes/dia) e a Lei de Little aplicada a pools Java. Para orçamento completo de conexões, deadline, fan-out e SLO, use [capacidade e SLOs](capacidade-slos.md) — este arquivo não repete aquelas fórmulas, só dá a régua de bolso.
+
+## Latências: ordens de grandeza
+
+Valores **aproximados** e dependentes de hardware, nuvem e carga; servem para comparar camadas entre si (ex.: "disco é ~1000x mais lento que memória"), nunca como SLO. Meça no seu ambiente antes de decidir.
+
+| Operação | Ordem de grandeza | Leitura prática |
+|---|---|---|
+| Acesso a cache L1/L2 da CPU | 1–10 ns | Irrelevante para desenho de sistema |
+| Acesso à memória principal (heap) | ~100 ns | Estruturas em memória são "grátis" frente à rede |
+| Lock não disputado / chamada de método virtual | 10–100 ns | Contenção real custa muito mais: meça |
+| Leitura aleatória em SSD NVMe | 20–100 µs | Banco com working set em disco já é ~1000x a memória |
+| Round trip na mesma zona de disponibilidade | 0,2–1 ms | Cada salto de rede interna soma ~0,5 ms |
+| Consulta indexada simples no banco (sem rede) | 0,1–2 ms | Com rede e pool, conte 1–5 ms |
+| Round trip entre zonas da mesma região | 1–2 ms | Replicação síncrona entre zonas paga isso em toda escrita |
+| Leitura aleatória em HDD (seek) | 5–10 ms | Raro em nuvem; ainda aparece em storage frio |
+| Round trip entre regiões no mesmo continente | 30–80 ms | Multi-região síncrono inviabiliza p99 baixo |
+| Round trip intercontinental | 100–250 ms | CDN/edge e réplica de leitura regional existem por isso |
+| Handshake TLS 1.3 (conexão nova) | 1–2 round trips | Reutilize conexões (keep-alive, HTTP/2, pool) |
+
+Regras de bolso derivadas:
+
+- Cada dependência síncrona adiciona pelo menos um round trip; 5 chamadas sequenciais na mesma zona já custam ~2,5 ms só de rede.
+- Operação em memória é ordens de grandeza mais barata que operação em rede; cache só compensa se o hit ratio for alto e a invalidação for tolerável.
+- Percentil alto de uma cadeia é pior que o de cada elo: ver fan-out em [capacidade e SLOs](capacidade-slos.md#5-amplificação-por-fan-out-e-retry).
+
+## Conversões de volume
+
+| Conversão | Fórmula | Atalho |
+|---|---|---|
+| Requisições/dia para req/s médio | `req/dia ÷ 86.400` | 1 M/dia ≈ 12 req/s |
+| Pico a partir da média | `média × fator de pico` | Fator 2–10 conforme o negócio; declare **duração** do pico |
+| Bytes/dia | `req/dia × bytes por item` | 1 M/dia × 2 KiB ≈ 2 GiB/dia |
+| Armazenamento em N anos | `bytes/dia × 365 × N × (1 + overhead de índice e réplicas)` | Índices 30–100% do dado, réplicas multiplicam |
+| Banda | `req/s × bytes por resposta × 8` bits/s | 400 req/s × 10 KiB ≈ 32 Mbit/s por direção |
+| Concorrência (Lei de Little) | `L = λ × W` | λ em req/s, W em segundos |
+
+Potências úteis: 2^10 ≈ 10^3 (KiB), 2^20 ≈ 10^6 (MiB), 2^30 ≈ 10^9 (GiB); 1 dia ≈ 10^5 s (86.400); 1 mês ≈ 2,6 × 10^6 s.
+
+## Exemplo resolvido
+
+Pergunta: "Quantos pedidos por segundo, que volume de dados e quantas requisições simultâneas um checkout de 4,32 milhões de pedidos/dia exige?" (mesmos números do caso de checkout em [estudos de caso](estudos-de-caso-java.md)).
+
+1. Média: 4.320.000 ÷ 86.400 = **50 pedidos/s**.
+2. Pico: o caso assume 400/s por 15 min (fator 8). Total no pico: 400 × 900 s = 360.000 pedidos, ou ~8% do dia concentrado em 1% do tempo — hipótese a validar com dados de lançamentos anteriores.
+3. Dados: 4.320.000 × 2 KiB ≈ **8,2 GiB/dia** de pedidos; em 5 anos, 8,2 GiB × 365 × 5 ≈ 15 TiB antes de índices (+30% a +100%) e réplicas. Conclusão: cabe em um PostgreSQL bem dimensionado com particionamento por data; não exige sharding de partida.
+4. Banda de entrada no pico: 400 × 2 KiB × 8 ≈ 6,4 Mbit/s — irrelevante; o gargalo é conexão de banco e provedor de pagamento, não rede.
+5. Concorrência (Little): se o tempo médio por pedido é 80 ms, L = 400 × 0,08 = **32 pedidos em voo** no pico. Se o provedor de pagamento responde em 250 ms (p50), L sobe a 400 × 0,25 = 100 — e é aí que deadline e bulkhead protegem o pool.
+
+## Notas de capacidade para Java
+
+A Lei de Little dimensiona pools e limites a partir da vazão e do tempo de serviço:
+
+```java
+// Antes: pool "no chute" — 200 conexões por réplica porque "parece seguro".
+// Com 6 réplicas, 1.200 conexões disputam um banco que aceita 150.
+//   spring.datasource.hikari.maximum-pool-size=200
+
+// Depois: dimensiona pela Lei de Little com folga e soma entre réplicas.
+// λ por réplica = 400 req/s ÷ 6 ≈ 67 req/s; W de banco = 20 ms
+// L = 67 × 0,02 ≈ 1,3 conexão em uso média; com folga de 5x para rajadas => pool ~ 8–20.
+//   spring.datasource.hikari.maximum-pool-size=20   (6 réplicas × 20 = 120 ≤ orçamento do banco)
+//   spring.datasource.hikari.connection-timeout=200 (falha visível, não espera infinita)
+```
+
+- Pool maior que o necessário não acelera: aumenta contenção no banco. O limite real é o orçamento **somado** das réplicas (ver [capacidade e SLOs](capacidade-slos.md#3-orçamento-de-conexões-e-concorrência)).
+- Virtual threads tornam barato esperar uma conexão, mas não criam conexões: o pool continua sendo o teto de concorrência para o banco.
+- Threads de plataforma: concorrência máxima = tamanho do pool de threads do servidor (`server.tomcat.threads.max`); se λ × W exceder isso, a fila cresce na porta — limite e rejeite com 503 em vez de aceitar tudo.
+- O estudo de caso mostra o orçamento aplicado e provado sob carga: [CheckoutApplication](../assets/exemplos/CheckoutApplication.java) (admissão limitada) e [CheckoutSobCargaSimulationCargaIT](../assets/exemplos/CheckoutSobCargaSimulationCargaIT.java) (pico acima da capacidade). Números de laboratório não são SLO.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/estudos-de-caso-java.md" bytes=8811 sha256=a4cca15563cc71a1e1e0e8a97251b479acedbcabc0b20a9826f7093d64394fc0 codificacao=texto quebra_final=sim
+# Estudos de caso de system design (Java)
+
+Quatro estudos no mesmo formato: requisitos → estimativas → componentes → alternativa simples → trade-offs →
+falhas e proteções → validação. Números são **hipóteses de exercício**; troque pelos do seu sistema. Trechos de
+código são Java 25. O checkout é o caso executável (fim do documento).
+
+---
+
+## 1. Encurtador de URLs
+
+**Requisitos.** Criar link curto para URL longa; redirecionar; expiração opcional; métricas de cliques
+(aproximadas). Leitura domina: redirect p99 < 50 ms; disponibilidade de redirect 99,95%.
+
+**Estimativas.** 100 M links novos/mês ≈ 40/s (pico 400/s); leitura 100:1 ≈ 4.000/s (pico 40.000/s). Registro
+≈ 500 bytes → 50 GB/mês; 5 anos ≈ 3 TB (+ índices). Código de 7 caracteres base62 = 62⁷ ≈ 3,5 × 10¹² combinações.
+
+**Componentes.** API Java (criação e redirect) → cache (Redis) → banco chave-valor/relacional particionado por
+código. Cliques vão para fila/log e são agregados à parte (não no caminho do redirect).
+
+**Geração de identificadores.** Evite colisão sem consulta prévia: contador distribuído em blocos (cada instância
+reserva um intervalo) codificado em base62, ou id aleatório com restrição única e nova tentativa limitada.
+
+```java

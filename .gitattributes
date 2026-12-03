@@ -1,2 +1,4 @@
 /mvnw text eol=lf
 *.cmd text eol=crlf
+# Partes do tangodown: bytes exatos (sem conversão de EOL), senão o sha256 da remontagem falha
+tangodown-in/** -text

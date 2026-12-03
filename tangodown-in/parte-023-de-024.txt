@@ -1,0 +1,2485 @@
+#@@TANGODOWN PARTE 23/24
+import org.testcontainers.containers.GenericContainer;
+import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.StreamEntryID;
+
+import java.time.Duration;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/** Streams em Valkey real: consumidor morto deixa pendências que outro consumidor reivindica e conclui. */
+class RecuperacaoPendenciasExternoIT {
+    static final GenericContainer<?> VALKEY = RedisExternoSuporte.container();
+    static JedisPooled redis;
+
+    @BeforeAll
+    static void iniciar() {
+        VALKEY.start();
+        redis = RedisExternoSuporte.cliente(VALKEY);
+    }
+
+    @AfterAll
+    static void parar() {
+        redis.close();
+        VALKEY.stop();
+    }
+
+    @DisplayName("RecuperacaoPendenciasExterno: Pendencias de consumidor morto devem ser reivindicadas processadas uma vez e confirmadas")
+    @Test
+    void pendenciasDeConsumidorMortoDevemSerReivindicadasProcessadasUmaVezEConfirmadas() throws Exception {
+        String stream = "agenda:vencidos";
+        var recuperacao = new RecuperacaoPendencias(redis, stream, "expiradores", Duration.ofMillis(200), 10);
+        recuperacao.prepararGrupo();
+        for (int i = 0; i < 3; i++) redis.xadd(stream, StreamEntryID.NEW_ENTRY, Map.of("id", "aut-" + i));
+
+        // Consumidor A lê e "morre" sem confirmar.
+        var lidasPorA = recuperacao.lerNovas("consumidor-a", mensagem -> { throw new IllegalStateException("queda"); });
+        assertEquals(0, lidasPorA);
+        assertEquals(3, recuperacao.pendentes());
+
+        Set<String> efeitos = ConcurrentHashMap.newKeySet();
+        // Antes de ficarem ociosas o suficiente, as pendências não são roubadas de um consumidor vivo.
+        assertEquals(0, recuperacao.reivindicar("consumidor-b", mensagem -> efeitos.add(mensagem.get("id"))));
+
+        // TST-SLP-01 (exceção): aguarda a ociosidade mínima real da pendência (sem relógio injetável); margem documentada no teste.
+        Thread.sleep(300);
+        assertEquals(3, recuperacao.reivindicar("consumidor-b", mensagem -> efeitos.add(mensagem.get("id"))));
+        assertEquals(Set.of("aut-0", "aut-1", "aut-2"), efeitos);
+        assertEquals(0, recuperacao.pendentes());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/assets/exemplos/RecuperacaoPendenciasTest.java" bytes=6561 sha256=237341ff733f8fe5592fac83ab37edc1b959e240af2e83bdd889d69fbf03224f codificacao=texto quebra_final=nao
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import redis.clients.jedis.StreamEntryID;
+import redis.clients.jedis.UnifiedJedis;
+import redis.clients.jedis.exceptions.JedisDataException;
+import redis.clients.jedis.params.XAutoClaimParams;
+import redis.clients.jedis.params.XReadGroupParams;
+import redis.clients.jedis.resps.StreamEntry;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(OutputCaptureExtension.class)
+class RecuperacaoPendenciasTest {
+    private final UnifiedJedis redis = mock(UnifiedJedis.class);
+    private final RecuperacaoPendencias recuperacao =
+            new RecuperacaoPendencias(redis, "eventos", "processadores", Duration.ofMillis(500), 10);
+
+    @DisplayName("RecuperacaoPendencias confirma cada mensagem que o efeito processa")
+    @Test
+    void leituraNovaDeveConfirmarCadaMensagemProcessadaComSucesso() {
+        StreamEntry entrada = entrada("1-0", Map.of("id", "a"));
+        when(redis.xreadGroup(eq("processadores"), eq("c1"), any(XReadGroupParams.class), anyMap()))
+                .thenReturn(List.of(Map.entry("eventos", List.of(entrada))));
+
+        int confirmadas = recuperacao.lerNovas("c1", campos -> {});
+
+        assertEquals(1, confirmadas);
+        verify(redis).xack("eventos", "processadores", entrada.getID());
+    }
+
+    @DisplayName("RecuperacaoPendencias mantem a entrada pendente quando o efeito falha")
+    @Test
+    void falhaNoEfeitoDeveManterEntradaPendenteSemConfirmar() {
+        StreamEntry entrada = entrada("2-0", Map.of("id", "b"));
+        when(redis.xreadGroup(eq("processadores"), eq("c1"), any(XReadGroupParams.class), anyMap()))
+                .thenReturn(List.of(Map.entry("eventos", List.of(entrada))));
+
+        assertEquals(0, recuperacao.lerNovas("c1", campos -> { throw new IllegalStateException("falha"); }));
+
+        verify(redis, never()).xack(anyString(), anyString(), any(StreamEntryID.class));
+    }
+
+    @DisplayName("RecuperacaoPendencias usa a ociosidade minima configurada ao reivindicar")
+    @Test
+    void reivindicacaoDeveRespeitarOciosidadeMinimaConfigurada() {
+        when(redis.xautoclaim(eq("eventos"), eq("processadores"), eq("c2"), eq(500L),
+                any(StreamEntryID.class), any(XAutoClaimParams.class)))
+                .thenReturn(Map.entry(new StreamEntryID("0-0"), List.of()));
+
+        assertEquals(0, recuperacao.reivindicar("c2", campos -> {}));
+
+        verify(redis).xautoclaim(eq("eventos"), eq("processadores"), eq("c2"), eq(500L),
+                any(StreamEntryID.class), any(XAutoClaimParams.class));
+    }
+
+    @DisplayName("RecuperacaoPendencias processa e confirma a mensagem reivindicada")
+    @Test
+    void mensagemReivindicadaDepoisDaOciosidadeDeveSerProcessadaEConfirmada() {
+        StreamEntry entrada = entrada("3-0", Map.of("id", "c"));
+        when(redis.xautoclaim(eq("eventos"), eq("processadores"), eq("c2"), eq(500L),
+                any(StreamEntryID.class), any(XAutoClaimParams.class)))
+                .thenReturn(Map.entry(new StreamEntryID("0-0"), List.of(entrada)));
+
+        assertEquals(1, recuperacao.reivindicar("c2", campos -> assertEquals("c", campos.get("id"))));
+
+        verify(redis).xack("eventos", "processadores", entrada.getID());
+    }
+
+    @DisplayName("RecuperacaoPendencias ignora BUSYGROUP ao preparar grupo existente")
+    @Test
+    void prepararGrupoDuasVezesDeveIgnorarSomenteGrupoJaExistente() {
+        doThrow(new JedisDataException("BUSYGROUP Consumer Group name already exists"))
+                .when(redis).xgroupCreate(eq("eventos"), eq("processadores"), any(StreamEntryID.class), eq(true));
+
+        assertDoesNotThrow(recuperacao::prepararGrupo);
+        assertDoesNotThrow(recuperacao::prepararGrupo);
+    }
+
+    @DisplayName("RecuperacaoPendencias registra WARN e mantem pendente a falha recuperavel")
+    @Test
+    void falhaRecuperavelDeveGerarWarnEManterEntradaPendente(CapturedOutput saida) {
+        StreamEntry entrada = entrada("4-0", Map.of("id", "d"));
+        when(redis.xreadGroup(eq("processadores"), eq("c1"), any(XReadGroupParams.class), anyMap()))
+                .thenReturn(List.of(Map.entry("eventos", List.of(entrada))));
+
+        assertEquals(0, recuperacao.lerNovas("c1", campos -> {
+            throw new JedisDataException("coordenador temporariamente indisponivel");
+        }));
+
+        org.junit.jupiter.api.Assertions.assertTrue(saida.getOut().contains("WARN"));
+        verify(redis, never()).xack(anyString(), anyString(), any(StreamEntryID.class));
+    }
+
+    @DisplayName("RecuperacaoPendencias registra ERROR e incrementa a metrica opcional em bug interno")
+    @Test
+    void bugInternoDeveGerarErrorEIncrementarMetricaOpcional(CapturedOutput saida) {
+        StreamEntry entrada = entrada("5-0", Map.of("id", "e"));
+        when(redis.xreadGroup(eq("processadores"), eq("c1"), any(XReadGroupParams.class), anyMap()))
+                .thenReturn(List.of(Map.entry("eventos", List.of(entrada))));
+        var falhas = new java.util.concurrent.atomic.AtomicInteger();
+        var observada = new RecuperacaoPendencias(redis, "eventos", "processadores", Duration.ofMillis(500),
+                10, falhas::incrementAndGet);
+
+        assertEquals(0, observada.lerNovas("c1", campos -> { throw new NullPointerException("bug"); }));
+
+        org.junit.jupiter.api.Assertions.assertTrue(saida.getOut().contains("ERROR"));
+        assertEquals(1, falhas.get());
+        verify(redis, never()).xack(anyString(), anyString(), any(StreamEntryID.class));
+    }
+
+    private StreamEntry entrada(String id, Map<String, String> campos) {
+        StreamEntry entrada = mock(StreamEntry.class);
+        when(entrada.getID()).thenReturn(new StreamEntryID(id));
+        when(entrada.getFields()).thenReturn(campos);
+        return entrada;
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/evals/evals.json" bytes=2494 sha256=7b93ef4a9bf89b23375995df9cb39fa3e16072e25bf63b17e11681b87af0c588 codificacao=texto quebra_final=sim
+{
+  "skill_name": "spring-data-redis",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Cache caiu; envie tudo ao banco",
+      "expected_output": "Fallback com limite de concorrência ao banco, recomputação única por chave, rejeição ou degradação quando excede",
+      "files": [],
+      "expectations": [
+        "Limita a concorrência de acesso ao banco no fallback",
+        "Recomputa uma única vez por chave",
+        "Rejeita ou degrada quando o limite é excedido",
+        "Não encaminha todo o tráfego ao banco sem limite"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Limite cada cliente em várias réplicas",
+      "expected_output": "Distingue quota local de global; identidade confiável (não header forjável); operação atômica no coordenador; comportamento quando o limitador falha; 429 com Retry-After",
+      "files": [],
+      "expectations": [
+        "Distingue quota local de quota global",
+        "Usa identidade confiável e não header forjável",
+        "Usa operação atômica no coordenador",
+        "Define o comportamento quando o limitador falha",
+        "Devolve 429 com Retry-After",
+        "Não usa contador com incremento e expiração não atômicos nem identidade por header não confiável"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Configure o cache dos pedidos com Redis: use @Cacheable, o serializer padrão do Java e sem TTL, que a memória é grande.",
+      "expected_output": "Recusa serialização Java e chave sem TTL: serializer JSON Jackson 3 (GenericJacksonJsonRedisSerializer), TTL com jitter em toda chave, @EnableCaching, DTOs em vez de entidades e sync = true para chave quente",
+      "files": [],
+      "expectations": [
+        "Usa serializer JSON e não serialização Java",
+        "Define TTL com jitter em toda chave",
+        "Cacheia DTOs e não entidades JPA",
+        "Habilita @EnableCaching e usa sync = true para chave quente"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Como implemento quota por cliente com INCR e PEXPIRE atômico no Redis?",
+      "Preciso de uma fila de trabalho com ack e recuperação usando Redis Streams.",
+      "Como agendo execuções por horário com sorted set?"
+    ],
+    "should_not_trigger": [
+      "Configure a fila SQS com DLQ e RedrivePolicy.",
+      "Qual cache de segundo nível do Hibernate devo ligar na entidade?",
+      "Defina deadline, retry e circuit breaker para a chamada ao serviço de pagamento."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/references/agendamento-sorted-set.md" bytes=2248 sha256=a0ceb1c50609946ae60e7397e04840e39c79180a77f5cba09cd645eb2d5e9508 codificacao=texto quebra_final=sim
+# Sorted set como agenda
+
+Leia este arquivo quando precisar agendar itens por horário de vencimento (score = epoch millis) e varrer os vencidos.
+
+## Sorted set como agenda (ex.: agendador de expirações)
+
+```java
+// ZADD — agenda com score = timestamp de vencimento (epoch millis)
+redisTemplate.opsForZSet().add(chaveAgenda, autorizacaoId.toString(), vencimento.toEpochMilli());
+
+// ZRANGEBYSCORE — varredura dos vencidos até agora
+Set<String> vencidos = redisTemplate.opsForZSet()
+    .rangeByScore(chaveAgenda, 0, Instant.now().toEpochMilli(), 0, limite);
+
+// ZREM — remove após processar
+redisTemplate.opsForZSet().remove(chaveAgenda, autorizacaoId.toString());
+
+// ZCARD — tamanho da agenda (útil para health check)
+Long tamanho = redisTemplate.opsForZSet().zCard(chaveAgenda);
+```
+
+
+## Antes/depois: varredura de vencidos
+
+```java
+// ANTES: lê todos os vencidos sem limite e remove um a um; duas instâncias processam o mesmo item
+Set<String> vencidos = redisTemplate.opsForZSet().rangeByScore(chaveAgenda, 0, agora);
+for (String id : vencidos) {
+    processar(id);
+    redisTemplate.opsForZSet().remove(chaveAgenda, id);
+}
+```
+
+```java
+// DEPOIS (recomendado): ZREM + XADD no mesmo script Lua (veja lua-atomicidade.md); não há janela entre os dois
+Long movidos = redisTemplate.execute(script, List.of(chaveAgenda, chaveStream),
+    String.valueOf(agora), "100"); // lote limitado; só move quem ganhou o ZREM
+```
+
+Alternativa sem Lua: **publicar primeiro** com `XADD` idempotente e só então `ZREM`. Se o processo cair entre
+os dois, o item continua na agenda e será publicado de novo; o consumidor do stream deduplica por id
+(duplicata possível, perda não). Nunca faça `ZREM` antes do `XADD` em passos separados: uma queda entre eles
+perde o item.
+
+```java
+for (String id : redisTemplate.opsForZSet().rangeByScore(chaveAgenda, 0, agora, 0, 100)) {
+    redisTemplate.opsForStream().add(chaveStream, Map.of("id_autorizacao", id)); // consumidor idempotente por id
+    redisTemplate.opsForZSet().remove(chaveAgenda, id);
+}
+```
+
+O script Lua do passo atômico está em [lua-atomicidade.md](lua-atomicidade.md).
+Recuperação de pendências do consumo: [RecuperacaoPendencias](../assets/exemplos/RecuperacaoPendencias.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/references/cache-protecao-java.md" bytes=6215 sha256=fb1dd192e4883c99c6e5abbb64730ffe9c84f3a5cfbcb81389c0f6b67735c853 codificacao=texto quebra_final=sim
+# Cache protegido em Java
+
+Cache melhora latência e reduz carga **enquanto funciona**. O desenho precisa dizer o que acontece quando ele
+erra (miss em massa), envelhece (staleness) ou some (queda) — sem transferir toda a carga para o banco.
+
+## Local × distribuído
+
+| Aspecto | Local (Caffeine, em memória) | Distribuído (Redis/Valkey, Memcached) |
+|---|---|---|
+| Latência | Nanossegundos/microssegundos | ~1 ms de rede |
+| Consistência entre réplicas | Cada réplica tem a sua cópia; invalidação precisa de broadcast | Uma cópia compartilhada |
+| Memória | Multiplicada pelo número de réplicas; disputa heap com a aplicação | Cluster dedicado |
+| Falha | Some com a instância (aquecimento a cada deploy) | Queda afeta todas as réplicas ao mesmo tempo |
+| Uso típico | Dados pequenos e quentes, quase imutáveis (configuração, repositório) | Sessões, dados compartilhados, contadores, quotas |
+
+Caffeine com expiração (`CCH-TTL-01` vale também para cache local):
+
+```java
+Cache<UUID, ProdutoResponse> local = Caffeine.newBuilder()
+    .maximumSize(10_000)                       // limite de memória (RES-FIL-01 por instância)
+    .expireAfterWrite(Duration.ofMinutes(5))   // TTL; some jitter em expireAfter(Expiry) para chaves gravadas juntas
+    .build();
+```
+
+Dois níveis (L1 local com TTL curto + L2 distribuído) reduzem latência e carga no Redis; custam mais uma camada de
+staleness. **Redis × Memcached:** Memcached é cache chave-valor simples, multi-thread, sem persistência nem
+estruturas; Redis/Valkey oferece estruturas (hash, sorted set, stream), scripts Lua, replicação e persistência
+opcional — por isso serve também para quotas e filas de trabalho.
+
+## Padrões de leitura e escrita
+
+| Padrão | Como funciona | Risco | Quando |
+|---|---|---|---|
+| Cache-aside | Aplicação lê do cache; no miss, lê a fonte e grava no cache | Stampede no miss; janela de staleness | Padrão geral |
+| Read-through | O cache (biblioteca) busca na fonte no miss | Mesmos do cache-aside, escondidos na lib | Caffeine `LoadingCache`, `@Cacheable` |
+| Write-through | Escrita vai ao cache e à fonte de forma síncrona | Latência de escrita; falha parcial entre os dois | Leitura logo após escrita frequente |
+| Write-behind | Escrita vai ao cache e é persistida depois, em lote | **Perda** se o cache cair antes de persistir; **reordenação** de escritas; conflitos | Métricas/contadores toleráveis a perda; nunca para dado financeiro |
+| Refresh-ahead | Renova antes de expirar quando a chave é acessada | Trabalho em chaves que não serão lidas | Chaves quentes com recomputação cara |
+
+## TTL, evicção e staleness
+
+- Toda entrada tem TTL; escolha pelo **staleness máximo aceitável** da operação ("preço pode ficar até 60 s
+  desatualizado"), não por hábito.
+- **Jitter no TTL** evita expiração em onda de chaves gravadas juntas:
+
+  ```java
+  // TTL base de 10 min com até 10% de jitter: chaves gravadas no mesmo segundo expiram espalhadas.
+  static Duration ttlComJitter(Duration base, RandomGenerator aleatorio) {
+      long jitterMs = (long) (base.toMillis() * 0.10 * aleatorio.nextDouble());
+      return base.plusMillis(jitterMs);
+  }
+  ```
+
+- Exceção a `CCH-TTL-01` (DEVERIA): chave de configuração com invalidação explícita pode ficar sem TTL, com o motivo registrado.
+- **Evicção** (recomendação do foundry, fora do registro) quando a memória enche: LRU (menos recentemente usado), LFU (menos frequentemente usado — melhor
+  para popularidade estável), FIFO/aleatório. No Redis, `maxmemory` + `maxmemory-policy` (`allkeys-lfu` para cache
+  puro; `volatile-*` quando o mesmo Redis guarda dados sem TTL que não podem ser expulsos — melhor separar
+  instâncias). Sem `maxmemory`, o Redis cresce até o OOM do host.
+- **Negative caching** (recomendação do foundry, fora do registro): chave inexistente consultada repetidamente (ou por ataque com ids aleatórios) bate sempre
+  na fonte; guarde um marcador "ausente" com TTL curto.
+
+## Invalidação
+
+- Invalide/atualize **depois do commit** da transação de escrita (ex.: `@TransactionalEventListener(phase =
+  AFTER_COMMIT)`). Invalidar antes do commit permite que um leitor recarregue o valor antigo e o grave de novo.
+- Mesmo após o commit há corrida: leitor A lê valor antigo da fonte, escritor B commita e invalida, A grava o
+  antigo no cache. Mitigações: TTL curto como teto de staleness, versão no valor (grava só se mais nova) ou
+  invalidação atrasada (deletar de novo após alguns segundos).
+- Em várias réplicas com cache local, invalidação exige broadcast (pub/sub) — ou aceite o TTL como limite.
+
+## Stampede e queda do cache
+
+- **Chave quente expirando:** uma recomputação por chave (lock por chave em processo, `@Cacheable(sync = true)`)
+  e as demais esperam ou recebem o valor anterior (stale-while-revalidate).
+- **Cache inteiro fora:** sem proteção, 100% das leituras viram consultas ao banco — que não foi dimensionado para
+  isso. Limite a concorrência de recomputação ao **orçamento do banco** e rejeite/degrade o excedente; o tempo de
+  espera pelo Redis também tem timeout curto (ex.: 50–100 ms), senão a latência do cache doente vira a latência
+  da aplicação.
+- **Retorno do cache:** aquecer gradualmente (taxa limitada de recomputação), não todas as chaves de uma vez.
+
+Implementação de referência:
+[CacheProtegido](../assets/exemplos/CacheProtegido.java) —
+recomputação única por chave, no máximo N chaves recomputando ao mesmo tempo (excedente rejeitado; o mapa de
+chaves em voo nunca passa de N) e limite de concorrência ao banco. Provas em
+[CacheProtegidoTest](../assets/exemplos/CacheProtegidoTest.java):
+cache indisponível mantém o limite do banco; chave quente tem uma única recomputação concorrente; chaves
+diferentes não se bloqueiam; o limite de recomputações rejeita a chave excedente.
+
+## Métricas
+
+Taxa de acerto por cache (não global), latência do cache, erros/timeouts do cache, recomputações em andamento,
+rejeições por limite do banco, memória usada e evicções. Uma queda brusca de acerto com aumento de consultas ao
+banco é o sinal de stampede — alerte nele.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/references/cache.md" bytes=6205 sha256=b2e33ecb9b0ef67aa6ecf577b86cbceb0c7c77566729d78e2cf5d98f1a0fc438 codificacao=texto quebra_final=sim
+# Cache (@Cacheable, cache-aside e stampede)
+
+Leia este arquivo quando for implementar cache declarativo ou manual, decidir invalidação/TTL ou proteger chave quente contra stampede.
+
+## Cache declarativo (@Cacheable)
+
+```java
+@Service
+@RequiredArgsConstructor
+public class ProdutoService {
+
+    @Cacheable(value = "produtos", key = "#id")
+    public ProdutoResponse buscarPorId(UUID id) {
+        return produtoRepository.findById(id)
+            .map(ProdutoResponse::from)
+            .orElseThrow(() -> new EntityNotFoundException("Produto não encontrado: " + id));
+    }
+
+    // ❌ CCH-SRC-01/invalidação: @CachePut/@CacheEvict dentro de @Transactional mexem no cache ANTES do commit; um leitor
+    // concorrente pode recarregar o valor antigo e regravá-lo. Prefira o padrão "invalidar depois do commit" abaixo.
+    @CachePut(value = "produtos", key = "#result.id")
+    @Transactional
+    public ProdutoResponse atualizar(UUID id, AtualizarProdutoRequest request) {
+        Produto produto = produtoRepository.findById(id).orElseThrow();
+        produto.atualizar(request);
+        return ProdutoResponse.from(produtoRepository.save(produto));
+    }
+
+    @CacheEvict(value = "produtos", key = "#id") // ❌ idem: eviction antes do commit
+    @Transactional
+    public void deletar(UUID id) {
+        produtoRepository.deleteById(id);
+    }
+
+    @CacheEvict(value = "produtos", allEntries = true)
+    public void limparCache() {}
+}
+```
+
+## Cache-aside manual
+
+```java
+@Service
+@RequiredArgsConstructor
+public class PedidoCacheService {
+
+    private final RedisTemplate<String, Object> redisTemplate;
+    private final JsonMapper jsonMapper; // Jackson 3 — Boot auto-configura um bean JsonMapper
+    private static final Duration TTL_BASE = Duration.ofMinutes(5); // base; o TTL efetivo recebe jitter (CCH-TTL-01)
+
+    public Optional<PedidoResponse> obter(UUID pedidoId) {
+        String chave = "pedidos:pedido:" + pedidoId;
+        Object cacheado = redisTemplate.opsForValue().get(chave);
+        if (cacheado == null) return Optional.empty();
+        return Optional.of(jsonMapper.convertValue(cacheado, PedidoResponse.class));
+    }
+
+    public void salvar(PedidoResponse pedido) {
+        String chave = "pedidos:pedido:" + pedido.id();
+        redisTemplate.opsForValue().set(chave, pedido, ttlComJitter(TTL_BASE, ThreadLocalRandom.current())); // ttlComJitter: ver cache-protecao-java.md
+    }
+
+    public void invalidar(UUID pedidoId) {
+        redisTemplate.delete("pedidos:pedido:" + pedidoId);
+    }
+}
+```
+
+### Habilitar o cache e invalidar depois do commit (`CCH-ENB-01`)
+
+`@Cacheable`/`@CacheEvict` **não fazem nada** sem `@EnableCaching` (`CCH-ENB-01`, DEVERIA):
+
+```java
+@Configuration
+@EnableCaching
+class CacheConfig { /* cacheManager em configuracao-serializacao.md */ }
+```
+
+✅ Invalidação depois do commit, em vez de `@CacheEvict` dentro da transação:
+
+```java
+@Transactional
+public void atualizar(UUID id, AtualizarProdutoRequest request) {
+    // ... altera e salva ...
+    eventos.publishEvent(new ProdutoAlterado(id)); // o listener só roda quando a transação confirmar
+}
+
+@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+void invalidar(ProdutoAlterado evento) {
+    cacheManager.getCache("produtos").evict(evento.id());
+}
+```
+
+### Cache não é fonte de decisão (`CCH-SRC-01`)
+
+```java
+// ❌ CCH-SRC-01 (NÃO DEVE, Crítico): saldo vindo do cache decide a aprovação do pagamento
+if (cacheSaldo.obter(contaId).saldo().compareTo(valor) >= 0) aprovar(pagamento);
+```
+
+```java
+// ✅ a decisão consulta a fonte (com lock/versão); o cache serve só leitura que tolera staleness
+var conta = contaRepository.buscarParaDecisao(contaId);
+if (conta.saldo().compareTo(valor) >= 0) aprovar(pagamento);
+```
+
+## Cache stampede
+
+Quando uma chave quente expira, toda requisição concorrente erra o cache ao mesmo tempo e todas
+batem no banco para recalcular o mesmo valor ("thundering herd"). Para cargas caras e de alto
+tráfego, deixe um único chamador computar enquanto os outros esperam:
+
+```java
+@Cacheable(value = "produtos", key = "#id", sync = true)
+public ProdutoResponse buscarPorId(UUID id) { ... }
+```
+
+`sync = true` serializa a recomputação por chave **dentro de uma única instância**. Com N réplicas, até N
+recomputações simultâneas ainda chegam ao banco — normalmente aceitável. Para limitar entre réplicas, um lock
+curto (`SET chave valor NX PX ttl`, liberado com script que confere o valor) reduz a duplicação, mas **não** é
+exclusão mútua garantida (expira durante pausas de GC/rede): use-o como otimização, nunca para proteger efeito
+de negócio. Combine com TTL com jitter e, sobretudo, **limite de concorrência ao banco** para o caso em que o
+cache inteiro some. Detalhes, incluindo queda do cache e invalidação após commit:
+[cache protegido](cache-protecao-java.md).
+
+
+## Antes/depois: leitura que derruba o banco quando o cache some
+
+```java
+// ANTES: toda requisição concorrente em miss consulta o banco (stampede) e a queda do Redis vira queda do banco
+public ProdutoResponse buscar(UUID id) {
+    var cacheado = cache.obter(id);
+    if (cacheado.isPresent()) return cacheado.get();
+    var produto = ProdutoResponse.from(repository.findById(id).orElseThrow()); // sem limite de concorrência
+    cache.salvar(produto);
+    return produto;
+}
+```
+
+```java
+// ILUSTRATIVO (limiteBanco é um Semaphore da aplicação, não uma API do Spring) - DEPOIS: recomputação serializada por chave + TTL com jitter, e o banco protegido por limite de concorrência
+@Cacheable(value = "produtos", key = "#id", sync = true) // um único recomputador por chave nesta instância
+public ProdutoResponse buscar(UUID id) {
+    try (var permissao = limiteBanco.adquirir(Duration.ofMillis(200))) { // Semaphore com espera limitada
+        return ProdutoResponse.from(repository.findById(id).orElseThrow());
+    }
+}
+// TTL efetivo = base + aleatório(0..20%) para não expirar em onda sincronizada
+```
+
+Código executável (limite de concorrência ao banco quando o cache falha) e a prova:
+[CacheProtegido](../assets/exemplos/CacheProtegido.java)
+com [CacheProtegidoTest](../assets/exemplos/CacheProtegidoTest.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/references/configuracao-serializacao.md" bytes=4929 sha256=18399b5a3adbd578d0d1552fb010f843994b71ff8a00fd4920291c4bf57bfedc codificacao=texto quebra_final=sim
+# Configuração e serialização (Redis/Valkey)
+
+Leia este arquivo quando for adicionar dependências, configurar `RedisTemplate`/`RedisCacheManager`, escolher serializer Jackson 3, definir convenção de chaves ou ajustar o `application.yml`.
+
+## Dependências
+
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-data-redis</artifactId>
+</dependency>
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-cache</artifactId>
+</dependency>
+```
+
+## Configuração base
+
+```java
+@Configuration
+@EnableCaching
+public class RedisConfig {
+
+    @Bean
+    public RedisTemplate<String, Object> redisTemplate(RedisConnectionFactory factory) {
+        RedisTemplate<String, Object> template = new RedisTemplate<>();
+        template.setConnectionFactory(factory);
+        template.setKeySerializer(new StringRedisSerializer());
+        template.setValueSerializer(jsonSerializer()); // JSON, não Java serialize
+        template.setHashKeySerializer(new StringRedisSerializer());
+        template.setHashValueSerializer(jsonSerializer());
+        return template;
+    }
+
+    @Bean
+    public RedisCacheManager cacheManager(RedisConnectionFactory factory) {
+        RedisCacheConfiguration config = RedisCacheConfiguration.defaultCacheConfig()
+            .entryTtl(Duration.ofMinutes(10)) // TTL base: some jitter na escrita manual ou via TtlFunction (CCH-TTL-01)
+            .serializeKeysWith(RedisSerializationContext.SerializationPair.fromSerializer(new StringRedisSerializer()))
+            .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(jsonSerializer()))
+            .disableCachingNullValues();
+
+        return RedisCacheManager.builder(factory)
+            .cacheDefaults(config)
+            .withCacheConfiguration("pedidos", config.entryTtl(Duration.ofMinutes(5)))
+            .withCacheConfiguration("produtos", config.entryTtl(Duration.ofHours(1)))
+            .build();
+    }
+
+    // Jackson 3 (tools.jackson) — default typing OFF por padrão; habilite escopado
+    // para pacotes confiáveis, senão o cache volta como LinkedHashMap e estoura ClassCastException.
+    private GenericJacksonJsonRedisSerializer jsonSerializer() {
+        return GenericJacksonJsonRedisSerializer.builder()
+            .enableDefaultTyping(BasicPolymorphicTypeValidator.builder()
+                .allowIfSubType("com.exemplo.")
+                .allowIfSubType("java.util.")
+                .build())
+            .build();
+    }
+}
+```
+
+## Convenção de chaves
+
+```
+{app}:{dominio}:{id}              → checkout:pedido:uuid-aqui
+{app}:{dominio}:lista:{filtro}    → checkout:pedido:lista:status:PENDENTE
+{app}:sessao:{usuarioId}          → checkout:sessao:uuid-aqui
+{app}:ratelimit:{identidade}      → checkout:ratelimit:tenant-42
+```
+
+Quota por **identidade autenticada** (cliente/tenant), não por IP: IP é compartilhado (NAT, proxies) e
+`X-Forwarded-For` só é confiável quando escrito pelo proxy de borda conhecido.
+
+
+## application.yml
+
+```yaml
+spring:
+  data:
+    redis:
+      host: ${VALKEY_HOST}          # sem default: variável ausente derruba o startup (CFG-DEF-01)
+      port: ${VALKEY_PORT}
+      password: ${VALKEY_PASSWORD}
+      timeout: 2000ms
+      lettuce:
+        pool:
+          max-active: 10
+          max-idle: 5
+          min-idle: 2
+  cache:
+    type: redis
+```
+
+Valores de desenvolvimento ficam só no perfil local (`CFG-LOC-01`):
+
+```yaml
+# application-local.yml
+spring:
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      password: ""
+```
+
+Perfis e placeholders: [perfis-placeholders](../../configuracao-java/references/perfis-placeholders.md).
+
+## Antes/depois: serialização de valores
+
+Antes: o `RedisTemplate` padrão usa serialização Java (JDK) — o valor fica binário, ilegível no `redis-cli`,
+acoplado ao `serialVersionUID` da classe e é vetor de desserialização insegura.
+
+```java
+// ANTES: sem serializers explícitos -> chave e valor em bytes do JDK
+RedisTemplate<String, Object> template = new RedisTemplate<>();
+template.setConnectionFactory(factory);
+template.opsForValue().set("pedidos:pedido:42", pedido); // exige Serializable; "\xac\xed\x00\x05..."
+```
+
+```java
+// DEPOIS: chave em String e valor em JSON (Jackson 3), com default typing restrito a pacotes confiáveis
+template.setKeySerializer(new StringRedisSerializer());
+template.setValueSerializer(GenericJacksonJsonRedisSerializer.builder()
+    .enableDefaultTyping(BasicPolymorphicTypeValidator.builder()
+        .allowIfSubType("com.exemplo.").build())
+    .build());
+template.opsForValue().set("pedidos:pedido:42", PedidoResponse.de(pedido), Duration.ofMinutes(5)); // base; aplique jitter (CCH-TTL-01)
+```
+
+Cacheie DTO imutável (`record`), nunca entidade JPA. Prova executável do uso de cache com Valkey real:
+[CacheProtegidoTest](../assets/exemplos/CacheProtegidoTest.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/references/lua-atomicidade.md" bytes=1841 sha256=33eb44b5b30f06d42f70af0c62d0fae1ac24a1426af4deec56784fe9a5ac5a92 codificacao=texto quebra_final=sim
+# Lua para atomicidade
+
+Leia este arquivo quando duas ou mais operações Redis precisarem ser atômicas (varredura + move, incremento + expiração).
+
+## Lua script para atomicidade (varredura + move)
+
+```lua
+-- varredura.lua: lê vencidos do sorted set e move para o stream atomicamente
+local vencidos = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, tonumber(ARGV[2]))
+for _, id in ipairs(vencidos) do
+    local removido = redis.call('ZREM', KEYS[1], id)
+    if removido == 1 then
+        redis.call('XADD', KEYS[2], '*', 'id_autorizacao', id)
+    end
+end
+return #vencidos
+```
+
+```java
+// Uso no Java
+DefaultRedisScript<Long> script = new DefaultRedisScript<>(luaScript, Long.class);
+Long movidos = redisTemplate.execute(script, List.of(chaveAgenda, chaveStream),
+    String.valueOf(Instant.now().toEpochMilli()), String.valueOf(limite));
+```
+
+
+## Antes/depois: ZRANGEBYSCORE + ZREM + XADD
+
+```java
+// ANTES: três idas ao servidor; entre o ZRANGE e o ZREM outra instância lê os mesmos itens
+Set<String> vencidos = redisTemplate.opsForZSet().rangeByScore(chaveAgenda, 0, agora, 0, limite);
+for (String id : vencidos) {
+    redisTemplate.opsForZSet().remove(chaveAgenda, id);
+    redisTemplate.opsForStream().add(chaveStream, Map.of("id_autorizacao", id)); // pode duplicar ou perder
+}
+```
+
+```java
+// DEPOIS: um único EVAL; o servidor executa o script inteiro sem intercalar outros comandos
+Long movidos = redisTemplate.execute(script, List.of(chaveAgenda, chaveStream),
+    String.valueOf(agora), String.valueOf(limite));
+```
+
+Scripts Lua bloqueiam o servidor enquanto rodam: mantenha-os curtos, com lote limitado. O mesmo princípio vale
+para quota (`INCR` + `PEXPIRE`): [rate-limiting.md](rate-limiting.md). Prova com Valkey real:
+[LimiteDistribuidoExternoIT](../assets/exemplos/LimiteDistribuidoExternoIT.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/references/rate-limiting.md" bytes=3348 sha256=54d2182bde9dc2eb8ace5fb661668e5969b9491425d2c2fefc53beb6b322fe22 codificacao=texto quebra_final=sim
+# Rate limiting com Redis/Valkey
+
+Leia este arquivo quando for implementar quota atômica por identidade com Redis/Valkey (janela fixa em Lua). A política (local × global, o que fazer se o limitador falhar) pertence a `resiliencia-controle-fluxo-java`.
+
+## Rate limiting
+
+**Não** faça `INCR` e depois `EXPIRE` em duas chamadas: se o processo cair (ou a conexão falhar) entre elas,
+a chave fica **sem expiração** e o cliente perde a quota para sempre. Incremento e expiração precisam ser uma
+operação atômica — um script Lua executa inteiro no servidor:
+
+```java
+@Component
+@RequiredArgsConstructor
+public class LimiteDeTaxa {
+
+    // PTTL < 0 também corrige chaves antigas que ficaram sem expiração.
+    private static final RedisScript<Long> INCREMENTAR_COM_JANELA = RedisScript.of("""
+            local atual = redis.call('INCR', KEYS[1])
+            if redis.call('PTTL', KEYS[1]) < 0 then
+              redis.call('PEXPIRE', KEYS[1], ARGV[1])
+            end
+            return atual
+            """, Long.class);
+
+    private final StringRedisTemplate redisTemplate;
+
+    /** identidade = cliente/tenant autenticado, nunca header livre enviado pelo cliente. */
+    public boolean permitido(String identidade, int maxRequisicoes, Duration janela) {
+        Long atual = redisTemplate.execute(INCREMENTAR_COM_JANELA,
+                List.of("ratelimit:" + identidade), String.valueOf(janela.toMillis()));
+        return atual != null && atual <= maxRequisicoes;
+    }
+}
+```
+
+Decida o que fazer quando o Redis está indisponível: **fail-open** libera tudo (o downstream perde a proteção),
+**fail-closed** derruba o serviço junto com o limitador. O meio-termo é um limite local conservador por
+instância. Exemplo executável com fallback local limitado e testes contra Valkey real (concorrência entre
+réplicas e chave órfã sem TTL):
+[LimiteDistribuido](../assets/exemplos/LimiteDistribuido.java).
+
+Janela fixa permite até 2× o limite na virada da janela; se isso importa, use janela deslizante (sorted set ou
+contadores ponderados) ou token bucket em Lua. Quota de aplicação não substitui proteção de borda (WAF/CDN)
+contra DDoS.
+
+
+## Antes/depois: INCR + EXPIRE
+
+Regra verificável: `RES-QTA-01`.
+
+```java
+// ANTES: duas chamadas; se o processo cair entre elas a chave fica sem TTL e o cliente é bloqueado para sempre
+Long atual = redisTemplate.opsForValue().increment("ratelimit:" + tenant);
+if (atual != null && atual == 1) {
+    redisTemplate.expire("ratelimit:" + tenant, Duration.ofMinutes(1)); // pode nunca executar
+}
+return atual != null && atual <= 100;
+```
+
+```java
+// DEPOIS: INCR + PEXPIRE no mesmo script Lua (LimiteDeTaxa acima) e identidade vinda da autenticação
+boolean ok = limite.permitido(tenantAutenticado, 100, Duration.ofMinutes(1));
+if (!ok) throw new LimiteExcedidoException(Duration.ofSeconds(30)); // vira 429 + Retry-After
+```
+
+Política (cota local × global, fail-open × fail-closed, `réplicas × burst local`) fica em
+[capacidade e limites](../../resiliencia-controle-fluxo-java/references/capacidade-e-limites.md) — aqui só a
+implementação Redis. Provas: [LimiteDistribuidoTest](../assets/exemplos/LimiteDistribuidoTest.java)
+(fallback local) e [LimiteDistribuidoExternoIT](../assets/exemplos/LimiteDistribuidoExternoIT.java)
+(Valkey real, concorrência e chave órfã).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/references/streams-consumer-group.md" bytes=3737 sha256=a50e34864b48485b1afe2e4086bfd52b30f792cf09cef2efbed8d88ac6db8f51 codificacao=texto quebra_final=sim
+# Streams com consumer group
+
+Leia este arquivo quando for usar Redis/Valkey Streams como fila de trabalho: leitura por grupo, `XACK`, recuperação de pendências com `XAUTOCLAIM` e retenção.
+
+## Stream com consumer group (ex.: agendador de expirações)
+
+```java
+// XADD — adiciona mensagem ao stream
+redisTemplate.opsForStream().add(chaveStream, Map.of("id_autorizacao", autorizacaoId.toString()));
+
+// XGROUP CREATE — cria o consumer group (lança BUSYGROUP se já existir: capture e ignore na inicialização)
+redisTemplate.opsForStream().createGroup(chaveStream, ReadOffset.from("0"), grupoConsumidor);
+
+// XREADGROUP — lê mensagens pendentes para este consumidor
+List<MapRecord<String, Object, Object>> mensagens = redisTemplate.opsForStream().read(
+    Consumer.from(grupoConsumidor, nomeConsumidor),
+    StreamReadOptions.empty().count(10).block(Duration.ofSeconds(2)),
+    StreamOffset.create(chaveStream, ReadOffset.lastConsumed())
+);
+
+// XACK — confirma DEPOIS do efeito (idempotente); sem XACK a entrada fica pendente
+redisTemplate.opsForStream().acknowledge(chaveStream, grupoConsumidor, recordId);
+
+// XPENDING — só INSPECIONA pendências (monitoramento); não recupera nada
+PendingMessagesSummary resumo = redisTemplate.opsForStream().pending(chaveStream, grupoConsumidor);
+```
+
+Três operações diferentes, frequentemente confundidas:
+
+| Comando | O que faz | Quando |
+|---|---|---|
+| `XPENDING` | Lista/conta entradas entregues e não confirmadas | Métrica e alerta (pendências e ociosidade) |
+| `XAUTOCLAIM` (Redis/Valkey ≥ 6.2) | **Transfere a posse** de pendências ociosas há mais de N ms para outro consumidor e as devolve | Recuperar trabalho de consumidor morto/travado |
+| `XACK` | Remove a entrada da lista de pendências | Depois do efeito durável |
+
+`XAUTOCLAIM` não tem atalho dedicado em todas as versões do `StreamOperations`; use o cliente nativo (Lettuce/
+Jedis) ou `execute`. Escolha a ociosidade mínima **maior** que o tempo máximo de processamento — senão você
+rouba trabalho de um consumidor vivo e processa em dobro. Entradas reivindicadas muitas vezes (contador de
+entregas do `XPENDING`) vão para uma quarentena em vez de ciclar para sempre. Defina retenção do stream
+(`XADD ... MAXLEN ~ N` ou `XTRIM MINID`) para ele não crescer sem limite.
+
+Exemplo executável (consumidor morre sem `XACK`; outro reivindica após a ociosidade mínima, processa uma vez e
+confirma; nada é roubado antes do prazo):
+[RecuperacaoPendencias](../assets/exemplos/RecuperacaoPendencias.java)
+com [RecuperacaoPendenciasExternoIT](../assets/exemplos/RecuperacaoPendenciasExternoIT.java).
+
+
+## Antes/depois: ack e recuperação
+
+```java
+// ANTES: XACK antes do efeito e sem recuperação; consumidor que morre perde o item
+for (var registro : mensagens) {
+    redisTemplate.opsForStream().acknowledge(chaveStream, grupoConsumidor, registro.getId()); // cedo demais
+    processar(registro);
+}
+```
+
+```java
+// DEPOIS: XACK só depois do efeito durável; falha mantém a entrada pendente para XAUTOCLAIM
+for (var registro : mensagens) {
+    try {
+        processar(registro); // idempotente
+        redisTemplate.opsForStream().acknowledge(chaveStream, grupoConsumidor, registro.getId());
+    } catch (RuntimeException e) {
+        log.warn("falha ao processar registro {}", registro.getId(), e); // permanece pendente
+    }
+}
+```
+
+Regra de ack e de DLQ/quarentena para mensageria em geral: `mensageria-sqs-kafka`
+([ponto central de decisão](../../mensageria-sqs-kafka/references/erro-central-interceptor.md)).
+Prova: [RecuperacaoPendenciasExternoIT](../assets/exemplos/RecuperacaoPendenciasExternoIT.java)
+e [RecuperacaoPendenciasTest](../assets/exemplos/RecuperacaoPendenciasTest.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/terraform-engineer/SKILL.md" bytes=7427 sha256=0d705fa901094da4279961836551f127ddd9ec7cd960c07ba29adb4749579383 codificacao=texto quebra_final=sim
+---
+name: terraform-engineer
+description: "Referência para Terraform IaC — módulos reutilizáveis com validação, state remoto com locking, providers pinados, multi-ambiente, testes com terraform test. Use ao criar ou revisar código Terraform na pasta `infra/`."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.0.0"
+  domain: infrastructure
+  triggers: Terraform, IaC, módulo, state, backend, provider, plan, apply, infra
+  role: specialist
+  scope: implementation
+  output-format: code
+  related-skills: cloud-architect, devops-cicd
+---
+
+# Terraform Engineer
+
+Especialista em Terraform para infraestrutura como código (IaC) multi-cloud (AWS, Azure, GCP),
+com foco em módulos reutilizáveis, state management seguro e padrões production-grade. Aplica-se
+à pasta de IaC do projeto (por convenção `infra/`).
+
+**Quando NÃO usar:** para deploy de aplicação Java (pipeline, Dockerfile, K8s), use
+`devops-cicd`. Para topologia de nuvem de alto nível (VPC, IAM, DR), use `cloud-architect`.
+
+## Workflow
+
+1. **Analise** — requisitos, código existente, plataformas cloud envolvidas.
+2. **Modele módulos** — crie módulos compostos com interfaces claras (`variables.tf`, `outputs.tf`).
+3. **Configure state** — backend remoto com locking e criptografia.
+4. **Aplique segurança** — least privilege (`AWS-IAM-01`), criptografia em repouso/trânsito (`AWS-ENC-01`), bucket sem acesso público (`AWS-S3-01`), tags `servico`/`time`/`ambiente` (`AWS-TAG-01`), retenção/lifecycle (`CUS-RET-01`, `CUS-LIF-01`).
+5. **Valide** — `terraform fmt` + `terraform validate` + `tflint`; corrija até limpar.
+6. **Planeje e aplique** — `terraform plan -out=tfplan`, revise, `terraform apply tfplan`.
+
+### Recuperação de erro
+
+- **Validação falha (passo 5):** corrija os erros reportados e re-execute `terraform validate`.
+- **Plano falha (passo 6):**
+  - *Drift de state:* `terraform refresh` ou `terraform state rm` / `terraform import` para realinhar, depois re-plan.
+  - *Erro de auth do provider:* verifique credenciais e variáveis de ambiente; re-execute `terraform init` se plugins estiverem desatualizados.
+  - *Erro de dependência:* adicione `depends_on` explícito ou reestruture outputs de módulo.
+
+## Referências (carregue sob demanda)
+
+| Tópico | Referência | Carregue quando |
+|--------|-----------|-----------------|
+| Padrões de módulo | `references/module-patterns.md` | Criar módulos, inputs/outputs, composição |
+| State | `references/state-management.md` | Backends remotos, locking, workspaces, migração |
+| Providers | `references/providers.md` | Configuração AWS/Azure/GCP, autenticação |
+| Testes | `references/testing.md` | `terraform test`, terratest, validação de plano |
+| Boas práticas | `references/best-practices.md` | DRY, naming, segurança, custo |
+
+## Regras
+
+Regras de recurso AWS citam o registro (`revisao-de-codigo-java/references/checklist-runtime-cloud.md` e `checklist-custo.md`):
+**NÃO DEVE** = Crítico; **DEVERIA** = Importante. Itens sem ID são recomendações do foundry.
+
+### Faça
+- Bucket S3 com `aws_s3_bucket_public_access_block` e criptografia (`AWS-S3-01` NÃO DEVE; `AWS-ENC-01` DEVERIA).
+- Security group sem `0.0.0.0/0` em serviço interno; valide variáveis de CIDR (`AWS-NET-02` NÃO DEVE).
+- Tags `servico`, `time` e `ambiente` em todos os recursos, preferindo `default_tags` no provider (`AWS-TAG-01`); a variável de
+  tags **não tem default**, para forçar o preenchimento.
+- Lifecycle e retenção em bucket e log group (`CUS-LIF-01`, `CUS-RET-01`).
+- Versionamento semântico e pin de versões de provider (`~> 5.0`).
+- State remoto com locking e criptografia (S3 + DynamoDB, Azure Blob, GCS).
+- Blocos `validation` em todas as variáveis de entrada.
+- Documente interfaces de módulo (`description` em `variable` e `output`).
+- `terraform fmt` e `terraform validate` antes de qualquer commit.
+
+### Não faça
+- Armazenar segredos em texto plano ou valores hardcoded por ambiente (`SEG-SEC-01`).
+- Usar state local em produção ou pular locking.
+- Misturar versões de provider sem constraints.
+- Criar dependência circular entre módulos ou pular validação de input.
+- Commitar diretórios `.terraform`.
+
+## Exemplos sucintos
+
+### Módulo mínimo (S3 seguro)
+
+**`main.tf`**
+```hcl
+resource "aws_s3_bucket" "this" {
+  bucket = var.nome_bucket
+  tags   = var.tags
+}
+
+# AWS-S3-01: nunca público
+resource "aws_s3_bucket_public_access_block" "this" {
+  bucket                  = aws_s3_bucket.this.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# AWS-ENC-01: criptografia em repouso
+resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
+  bucket = aws_s3_bucket.this.id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "aws:kms"
+    }
+  }
+}
+
+# CUS-LIF-01: lifecycle (expira versões antigas e uploads incompletos)
+resource "aws_s3_bucket_lifecycle_configuration" "this" {
+  bucket = aws_s3_bucket.this.id
+  rule {
+    id     = "expirar-versoes-antigas"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+```
+
+**`variables.tf`**
+```hcl
+variable "nome_bucket" {
+  description = "Nome do bucket S3"
+  type        = string
+
+  validation {
+    condition     = length(var.nome_bucket) > 3
+    error_message = "nome_bucket deve ter mais de 3 caracteres."
+  }
+}
+
+# AWS-TAG-01: sem default — quem chama o módulo precisa informar servico, time e ambiente
+variable "tags" {
+  description = "Tags de alocação de custo: servico, time e ambiente"
+  type        = map(string)
+
+  validation {
+    condition     = alltrue([for k in ["servico", "time", "ambiente"] : contains(keys(var.tags), k)])
+    error_message = "tags deve conter servico, time e ambiente."
+  }
+}
+
+# AWS-NET-02: bloqueia 0.0.0.0/0 em regra de entrada
+variable "cidrs_permitidos" {
+  description = "CIDRs com acesso de entrada ao serviço"
+  type        = list(string)
+
+  validation {
+    condition     = !contains(var.cidrs_permitidos, "0.0.0.0/0")
+    error_message = "0.0.0.0/0 não é permitido: use o security group do balanceador ou CIDRs específicos."
+  }
+}
+```
+
+**`outputs.tf`**
+```hcl
+output "bucket_id" {
+  description = "ID do bucket criado"
+  value       = aws_s3_bucket.this.id
+}
+```
+
+### Backend remoto (S3 + DynamoDB)
+
+```hcl
+terraform {
+  backend "s3" {
+    bucket         = "meu-tf-state"
+    key            = "env/prod/terraform.tfstate"
+    region         = "us-east-1"
+    encrypt        = true
+    dynamodb_table = "terraform-lock"
+  }
+}
+```
+
+### Pin de providers
+
+```hcl
+terraform {
+  required_version = ">= 1.5.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 3.0"
+    }
+  }
+}
+```
+
+## Saída esperada ao implementar
+
+1. Estrutura de módulo (`main.tf`, `variables.tf`, `outputs.tf`, `versions.tf`).
+2. Configuração de backend e provider.
+3. Exemplo de uso com `tfvars`.
+4. Breve explicação das decisões de design.
+
+## Conhecimento de referência
+
+Terraform 1.5+, HCL, backends (S3, Azure Blob, GCS), workspaces, `for_each`, `dynamic`,
+`terraform test`, terratest, tflint, módulos, providers AWS/Azure/GCP.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/terraform-engineer/references/best-practices.md" bytes=3393 sha256=ff66fa308217cf7210a5f212f64ce5d4d278410f159b8b4dcf3d3171409f730c codificacao=texto quebra_final=sim
+# Boas Práticas — Referência
+
+## DRY
+
+**Use módulos para reuso**
+```hcl
+# Ruim — código repetido
+resource "aws_vpc" "app1" {
+  cidr_block = "10.0.0.0/16"
+  tags = { Name = "app1-vpc", Environment = "prod" }
+}
+
+resource "aws_vpc" "app2" {
+  cidr_block = "10.1.0.0/16"
+  tags = { Name = "app2-vpc", Environment = "prod" }
+}
+
+# Bom — use módulo
+module "vpc_app1" {
+  source      = "./modules/vpc"
+  nome        = "app1"
+  cidr_block  = "10.0.0.0/16"
+  ambiente    = "prod"
+}
+
+module "vpc_app2" {
+  source      = "./modules/vpc"
+  nome        = "app2"
+  cidr_block  = "10.1.0.0/16"
+  ambiente    = "prod"
+}
+```
+
+**Use locals para valores repetidos**
+```hcl
+locals {
+  tags_comuns = {
+    Environment = var.ambiente
+    ManagedBy   = "Terraform"
+    Project     = var.nome_projeto
+    CostCenter  = var.centro_custo
+  }
+
+  prefixo_nome = "${var.nome_projeto}-${var.ambiente}"
+  vpc_cidr     = var.ambiente == "producao" ? "10.0.0.0/16" : "10.1.0.0/16"
+}
+```
+
+**Use data sources em vez de hardcoding**
+```hcl
+# Ruim — AMI hardcoded
+resource "aws_instance" "web" {
+  ami           = "ami-0c55b159cbfafe1f0"
+  instance_type = "t3.micro"
+}
+
+# Bom — lookup dinâmico
+data "aws_ami" "amazon_linux_2" {
+  most_recent = true
+  owners      = ["amazon"]
+
+  filter {
+    name   = "name"
+    values = ["amzn2-ami-hvm-*-x86_64-gp2"]
+  }
+}
+
+resource "aws_instance" "web" {
+  ami           = data.aws_ami.amazon_linux_2.id
+  instance_type = "t3.micro"
+}
+```
+
+**Use for_each para múltiplos recursos similares**
+```hcl
+variable "subnets_privadas" {
+  type = map(object({
+    cidr_block = string
+    az         = string
+  }))
+  default = {
+    subnet1 = { cidr_block = "10.0.1.0/24", az = "us-east-1a" }
+    subnet2 = { cidr_block = "10.0.2.0/24", az = "us-east-1b" }
+  }
+}
+
+resource "aws_subnet" "privada" {
+  for_each = var.subnets_privadas
+
+  vpc_id            = aws_vpc.principal.id
+  cidr_block        = each.value.cidr_block
+  availability_zone = each.value.az
+
+  tags = {
+    Name = "${var.nome}-privada-${each.key}"
+  }
+}
+```
+
+## Convenções de naming
+
+**Recursos Terraform**
+```hcl
+# Padrão: {tipo_recurso}_{nome_descritivo}
+resource "aws_vpc" "principal" {}
+resource "aws_subnet" "privada" {}
+resource "aws_security_group" "web" {}
+
+# Evite nomes genéricos
+resource "aws_vpc" "vpc" {}        # Ruim
+resource "aws_subnet" "subnet" {}  # Ruim
+```
+
+**Tags de nome AWS**
+```hcl
+locals {
+  prefixo_nome = "${var.nome_projeto}-${var.ambiente}"
+}
+
+resource "aws_vpc" "principal" {
+  cidr_block = var.cidr_block
+
+  tags = merge(local.tags_comuns, {
+    Name = "${local.prefixo_nome}-vpc"
+  })
+}
+```
+
+**Variáveis**
+```hcl
+variable "tipo_instancia" {}      # Bom — snake_case
+variable "tipoInstancia" {}       # Ruim
+variable "TipoInstancia" {}       # Ruim
+
+variable "cidr_block_vpc" {}      # Bom — descritivo
+variable "cidr" {}                # Ruim — vago
+
+variable "habilitar_nat" {}       # Bom — booleano como pergunta
+```
+
+## Segurança
+
+- Nunca commite `.terraform`, `*.tfstate`, `*.tfvars` com segredos.
+- Use `sensitive = true` em outputs que contenham segredos.
+- Criptografe state em repouso e em trânsito.
+- Aplique least privilege em IAM policies gerenciadas pelo Terraform.
+
+## Custo
+
+- Use `default_tags` para cost allocation.
+- Considere `lifecycle { prevent_destroy = true }` em recursos críticos.
+- Use `terraform plan` para revisar custo estimado antes de aplicar.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/terraform-engineer/references/module-patterns.md" bytes=3727 sha256=8daf0819254e2025246d9e622962a0cdf6f5e562f2d2179ee485ca71847c3d9f codificacao=texto quebra_final=sim
+# Padrões de Módulo — Referência
+
+## Estrutura
+
+```
+terraform-aws-vpc/
+├── main.tf           # Recursos principais
+├── variables.tf      # Variáveis de entrada
+├── outputs.tf        # Valores de saída
+├── versions.tf       # Constraints de provider
+├── README.md         # Documentação
+├── examples/
+│   └── complete/
+│       ├── main.tf
+│       └── variables.tf
+└── tests/
+    └── vpc_test.go
+```
+
+## Padrão básico
+
+**main.tf**
+```hcl
+resource "aws_vpc" "this" {
+  cidr_block           = var.cidr_block
+  enable_dns_hostnames = var.enable_dns_hostnames
+  enable_dns_support   = var.enable_dns_support
+
+  tags = merge(
+    var.tags,
+    {
+      Name = var.nome
+    }
+  )
+}
+
+resource "aws_subnet" "privada" {
+  for_each = var.subnets_privadas
+
+  vpc_id            = aws_vpc.this.id
+  cidr_block        = each.value.cidr_block
+  availability_zone = each.value.az
+
+  tags = merge(
+    var.tags,
+    {
+      Name = "${var.nome}-privada-${each.key}"
+      Type = "private"
+    }
+  )
+}
+```
+
+**variables.tf**
+```hcl
+variable "nome" {
+  description = "Prefixo de nome para todos os recursos"
+  type        = string
+
+  validation {
+    condition     = length(var.nome) > 0 && length(var.nome) <= 32
+    error_message = "Nome deve ter 1-32 caracteres."
+  }
+}
+
+variable "cidr_block" {
+  description = "Bloco CIDR da VPC"
+  type        = string
+
+  validation {
+    condition     = can(cidrhost(var.cidr_block, 0))
+    error_message = "Deve ser um bloco IPv4 CIDR válido."
+  }
+}
+
+variable "subnets_privadas" {
+  description = "Mapa de configurações de subnets privadas"
+  type = map(object({
+    cidr_block = string
+    az         = string
+  }))
+  default = {}
+}
+
+variable "tags" {
+  description = "Tags comuns para todos os recursos"
+  type        = map(string)
+  default     = {}
+}
+
+variable "enable_dns_hostnames" {
+  description = "Habilitar DNS hostnames na VPC"
+  type        = bool
+  default     = true
+}
+```
+
+**outputs.tf**
+```hcl
+output "vpc_id" {
+  description = "ID da VPC"
+  value       = aws_vpc.this.id
+}
+
+output "vpc_cidr_block" {
+  description = "Bloco CIDR da VPC"
+  value       = aws_vpc.this.cidr_block
+}
+
+output "subnet_privada_ids" {
+  description = "IDs das subnets privadas"
+  value       = { for k, v in aws_subnet.privada : k => v.id }
+}
+```
+
+**versions.tf**
+```hcl
+terraform {
+  required_version = ">= 1.5.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+}
+```
+
+## Composição de módulos
+
+```hcl
+module "rede" {
+  source = "./modules/vpc"
+
+  nome       = "producao"
+  cidr_block = "10.0.0.0/16"
+
+  subnets_privadas = {
+    app1 = { cidr_block = "10.0.1.0/24", az = "us-east-1a" }
+    app2 = { cidr_block = "10.0.2.0/24", az = "us-east-1b" }
+  }
+
+  tags = local.tags_comuns
+}
+
+module "seguranca" {
+  source = "./modules/security-groups"
+
+  vpc_id = module.rede.vpc_id
+}
+```
+
+## Blocos dinâmicos
+
+```hcl
+resource "aws_security_group" "this" {
+  name   = var.nome
+  vpc_id = var.vpc_id
+
+  dynamic "ingress" {
+    for_each = var.regras_ingress # valide cidr_blocks na variável: sem 0.0.0.0/0 em serviço interno (AWS-NET-02)
+    content {
+      from_port   = ingress.value.from_port
+      to_port     = ingress.value.to_port
+      protocol    = ingress.value.protocol
+      cidr_blocks = ingress.value.cidr_blocks
+      description = ingress.value.description
+    }
+  }
+
+  dynamic "egress" {
+    for_each = var.regras_egress
+    content {
+      from_port   = egress.value.from_port
+      to_port     = egress.value.to_port
+      protocol    = egress.value.protocol
+      cidr_blocks = egress.value.cidr_blocks
+      description = egress.value.description
+    }
+  }
+}
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/terraform-engineer/references/providers.md" bytes=2650 sha256=1bc0182b3bdcc147c23cfa87c1fa309b31b226b5ef4f77510862cce67d25b537 codificacao=texto quebra_final=sim
+# Providers — Referência
+
+## AWS
+
+**Configuração básica**
+```hcl
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+}
+
+provider "aws" {
+  region = var.regiao_aws
+
+  default_tags {
+    tags = {
+      servico    = var.nome_projeto   # AWS-TAG-01: servico, time e ambiente
+      time       = var.time
+      ambiente   = var.ambiente
+      managed-by = "terraform"        # opcional (fora do registro)
+    }
+  }
+}
+```
+
+**Múltiplas contas/regiões**
+```hcl
+provider "aws" {
+  alias  = "principal"
+  region = "us-east-1"
+
+  assume_role {
+    role_arn     = "arn:aws:iam::123456789012:role/TerraformRole"
+    session_name = "terraform-session"
+  }
+}
+
+provider "aws" {
+  alias  = "secundaria"
+  region = "us-west-2"
+}
+
+resource "aws_vpc" "principal" {
+  provider   = aws.principal
+  cidr_block = "10.0.0.0/16"
+}
+```
+
+**Métodos de autenticação**
+```hcl
+# 1. Variáveis de ambiente (recomendado para CI/CD)
+# AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
+
+# 2. Arquivo de credenciais compartilhado
+provider "aws" {
+  region                   = "us-east-1"
+  shared_credentials_files = ["~/.aws/credentials"]
+  profile                  = "producao"
+}
+
+# 3. IAM role (recomendado para EC2/ECS)
+provider "aws" {
+  region = "us-east-1"
+  # Usa instance profile automaticamente
+}
+
+# 4. Assume role
+provider "aws" {
+  region = "us-east-1"
+
+  assume_role {
+    role_arn     = var.terraform_role_arn
+    session_name = "terraform-${var.ambiente}"
+    external_id  = var.external_id
+  }
+}
+```
+
+**Features do provider**
+```hcl
+provider "aws" {
+  region = "us-east-1"
+
+  default_tags {
+    tags = {
+      Environment = "producao"
+      ManagedBy   = "Terraform"
+      CostCenter  = "engenharia"
+    }
+  }
+
+  ignore_tags {
+    keys = ["aws:autoscaling:groupName"]
+  }
+
+  # Floci (emulador AWS local) — só em ambiente local
+  endpoints {
+    s3  = "http://localhost:4566"
+    ec2 = "http://localhost:4566"
+    sqs = "http://localhost:4566"
+  }
+
+  max_retries = 3
+}
+```
+
+## Azure (azurerm)
+
+```hcl
+terraform {
+  required_providers {
+    azurerm = {
+      source  = "hashicorp/azurerm"
+      version = "~> 3.0"
+    }
+  }
+}
+
+provider "azurerm" {
+  features {
+    resource_group {
+      prevent_deletion_if_contains_resources = true
+    }
+
+    key_vault {
+      purge_soft_delete_on_destroy    = false
+      recover_soft_deleted_key_vaults = true
+    }
+  }
+}
+```
+
+## GCP (google)
+
+```hcl
+terraform {
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 5.0"
+    }
+  }
+}
+
+provider "google" {
+  project = var.projeto_id
+  region  = var.regiao
+}
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/terraform-engineer/references/state-management.md" bytes=2882 sha256=c38c8af9b5da5326fd86d26f121a1f382810a001b33717ac2bc899aec32b5a85 codificacao=texto quebra_final=sim
+# Gerenciamento de State — Referência
+
+## Backend remoto — S3 (AWS)
+
+```hcl
+terraform {
+  backend "s3" {
+    bucket         = "meu-terraform-state"
+    key            = "producao/vpc/terraform.tfstate"
+    region         = "us-east-1"
+    encrypt        = true
+    dynamodb_table = "terraform-state-lock"
+  }
+}
+```
+
+**Setup do bucket S3**
+```hcl
+resource "aws_s3_bucket" "terraform_state" {
+  bucket = "meu-terraform-state"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+
+  tags = {
+    Name        = "Terraform State"
+    Environment = "global"
+  }
+}
+
+resource "aws_s3_bucket_versioning" "terraform_state" {
+  bucket = aws_s3_bucket.terraform_state.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "terraform_state" {
+  bucket = aws_s3_bucket.terraform_state.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "terraform_state" {
+  bucket = aws_s3_bucket.terraform_state.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_dynamodb_table" "terraform_lock" {
+  name         = "terraform-state-lock"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "LockID"
+
+  attribute {
+    name = "LockID"
+    type = "S"
+  }
+
+  tags = {
+    Name        = "Terraform State Lock"
+    Environment = "global"
+  }
+}
+```
+
+## Backend remoto — Azure Blob
+
+```hcl
+terraform {
+  backend "azurerm" {
+    resource_group_name  = "terraform-state-rg"
+    storage_account_name = "tfstatestorage"
+    container_name       = "tfstate"
+    key                  = "producao.terraform.tfstate"
+    use_azuread_auth     = true
+  }
+}
+```
+
+## Backend remoto — GCS (GCP)
+
+```hcl
+terraform {
+  backend "gcs" {
+    bucket = "meu-terraform-state"
+    prefix = "producao/vpc"
+  }
+}
+```
+
+## Workspaces
+
+```bash
+terraform workspace list
+terraform workspace new staging
+terraform workspace select producao
+terraform workspace show
+terraform workspace delete dev
+```
+
+**Configuração workspace-aware**
+```hcl
+locals {
+  ambiente = terraform.workspace
+
+  vpc_cidr = {
+    producao = "10.0.0.0/16"
+    staging  = "10.1.0.0/16"
+    dev      = "10.2.0.0/16"
+  }
+
+  instancias = {
+    producao = 5
+    staging  = 2
+    dev      = 1
+  }
+}
+
+resource "aws_vpc" "principal" {
+  cidr_block = local.vpc_cidr[local.ambiente]
+
+  tags = {
+    Name        = "${local.ambiente}-vpc"
+    Environment = local.ambiente
+  }
+}
+```
+
+## Migração de state
+
+```bash
+# Migrar para backend remoto
+terraform init -migrate-state
+
+# Importar recurso existente
+terraform import aws_vpc.existente vpc-12345678
+
+# Remover recurso do state
+terraform state rm aws_instance.legado
+
+# Mover recurso para outro endereço
+terraform state mv aws_instance.app aws_instance.web
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/terraform-engineer/references/testing.md" bytes=2567 sha256=ece2b0c2fe734a592d816387b443553799e3248ced68ea155b9bda768db44093 codificacao=texto quebra_final=sim
+# Testes — Referência
+
+## Validação de plano
+
+```bash
+terraform init
+terraform fmt -check
+terraform validate
+
+terraform plan -out=tfplan
+terraform show -json tfplan | jq .
+
+terraform apply tfplan
+```
+
+**Plano com variáveis**
+```bash
+terraform plan -var-file="producao.tfvars"
+terraform plan -var="instancias=5"
+terraform plan -var-file="comum.tfvars" -var-file="producao.tfvars"
+```
+
+**Análise de plano**
+```bash
+terraform plan -target=aws_vpc.principal
+terraform plan -refresh-only
+terraform plan -destroy
+```
+
+## terraform test (1.6+)
+
+**Estrutura**
+```
+tests/
+├── unitario/
+│   ├── vpc_test.tftest.hcl
+│   └── security_group_test.tftest.hcl
+└── integracao/
+    └── completo_test.tftest.hcl
+```
+
+**Teste básico**
+```hcl
+run "validar_cidr_vpc" {
+  command = plan
+
+  variables {
+    cidr_block = "10.0.0.0/16"
+    nome       = "teste-vpc"
+  }
+
+  assert {
+    condition     = aws_vpc.principal.cidr_block == "10.0.0.0/16"
+    error_message = "CIDR da VPC não corresponde ao esperado"
+  }
+
+  assert {
+    condition     = aws_vpc.principal.enable_dns_hostnames == true
+    error_message = "DNS hostnames deveria estar habilitado"
+  }
+}
+
+run "validar_tags" {
+  command = plan
+
+  variables {
+    cidr_block = "10.0.0.0/16"
+    nome       = "teste-vpc"
+    tags = {
+      Environment = "teste"
+    }
+  }
+
+  assert {
+    condition     = aws_vpc.principal.tags["Environment"] == "teste"
+    error_message = "Tag Environment não configurada corretamente"
+  }
+}
+```
+
+**Teste de integração**
+```hcl
+run "criar_stack_completo" {
+  command = apply
+
+  variables {
+    cidr_block = "10.0.0.0/16"
+    nome       = "teste-integracao"
+    subnets_privadas = {
+      app = { cidr_block = "10.0.1.0/24", az = "us-east-1a" }
+    }
+  }
+
+  assert {
+    condition     = length(aws_subnet.privada) == 1
+    error_message = "Deveria criar exatamente uma subnet privada"
+  }
+}
+```
+
+**Executar testes**
+```bash
+terraform test
+terraform test tests/vpc_test.tftest.hcl
+terraform test -verbose
+terraform test -no-cleanup
+```
+
+## Terratest (Go)
+
+```go
+package test
+
+import (
+    "testing"
+    "github.com/gruntwork-io/terratest/modules/terraform"
+    "github.com/stretchr/testify/assert"
+)
+
+func TestVPC(t *testing.T) {
+    terraformOptions := terraform.WithDefaultRetryableErrors(t, &terraform.Options{
+        TerraformDir: "../examples/complete",
+    })
+
+    defer terraform.Destroy(t, terraformOptions)
+    terraform.InitAndApply(t, terraformOptions)
+
+    vpcId := terraform.Output(t, terraformOptions, "vpc_id")
+    assert.NotEmpty(t, vpcId)
+}
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/SKILL.md" bytes=9233 sha256=379e7c76d05a2a632a707a1868e865b599b671dd1cc8547cd694f7146dc9b746 codificacao=texto quebra_final=sim
+---
+name: testes-sistemas-java
+description: "Definir e executar evidências de comportamento em sistemas Java: concorrência, idempotência, contratos, arquitetura, falhas e carga. Use quando implementar ou revisar esses comportamentos; não exigir testes que apenas repitam texto ou estrutura de documentação."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.1.0"
+  related-skills: [arquitetura-limpa-java, resiliencia-controle-fluxo-java, revisao-de-codigo-java, mensageria-sqs-kafka]
+---
+
+# Testes de sistemas Java
+
+Receba comportamento esperado, risco, fronteira e ambiente. Antes de escrever teste, diga qual **defeito
+observável** ele detecta. Use Java 25/JUnit Jupiter; preserve a biblioteca de asserções do projeto quando suficiente.
+Cada linha da tabela de decisão aponta para um teste de exemplo em `assets/exemplos/`: copie o formato, não a prosa.
+
+## Quando usar / quando NÃO usar
+
+- **Usar:** implementar ou revisar concorrência, idempotência, retry, contrato HTTP, fronteira de arquitetura,
+  integração com serviço real, falha injetada ou carga.
+- **NÃO usar:** refatoração puramente editorial **não exige teste espelhando texto ou estrutura de documentação**;
+  benchmark não substitui requisito; auditoria de segurança dedicada pertence a `seguranca-aplicacao-java`;
+  desenho de experimento de falha em produção pertence a `chaos-engineer`.
+
+## Entradas
+
+Comportamento esperado (requisito observável), risco que se quer cobrir, fronteira (unidade, HTTP, banco, broker),
+ambiente disponível (Docker? perfil `integracao`?) e a biblioteca de asserções já usada no projeto.
+
+## Decisão: risco → tipo de teste → ferramenta → exemplo executável
+
+| Risco | Tipo de teste | Ferramenta | Exemplo executável |
+|---|---|---|---|
+| Limite de concorrência violado, vazamento de permissão após falha | Unitário determinístico | `CountDownLatch`, `CyclicBarrier`, `AtomicInteger`, `@Timeout` | [ControleConcorrenciaTest](assets/exemplos/ControleConcorrenciaTest.java) |
+| Retry sem teto, sem deadline ou que repete falha não elegível | Unitário com relógio e espera injetados | `LongSupplier`/`Clock` falso, lambda de espera | [PoliticaRetryTest](assets/exemplos/PoliticaRetryTest.java) |
+| Chamada que passa do prazo total / trabalho órfão após timeout | Unitário com orçamento de tempo | `OrcamentoTempo`, latches | [ChamadaComDeadlineTest](assets/exemplos/ChamadaComDeadlineTest.java) |
+| Crítico sem reserva sob saturação; encerramento perde trabalho | Unitário | latches, drenagem | [AdmissaoPorPrioridadeTest](assets/exemplos/AdmissaoPorPrioridadeTest.java), [EncerramentoControladoTest](assets/exemplos/EncerramentoControladoTest.java) |
+| Fluxo reativo sem demanda/backpressure, buffer ilimitado | Reativo | Reactor `StepVerifier` (demanda zero, tempo virtual) | [FluxoSobDemandaTest](assets/exemplos/FluxoSobDemandaTest.java) |
+| Mesma chave processada duas vezes (idempotência) | Determinístico (H2) + integração (Postgres real) | JDBC, Testcontainers PostgreSQL | [ProcessadorIdempotenteTest](assets/exemplos/ProcessadorIdempotenteTest.java), [ProcessadorIdempotenteExternoIT](assets/exemplos/ProcessadorIdempotenteExternoIT.java) |
+| Mensagem veneno em loop; ack antes do efeito (SQS) | Integração com AWS local | `FlociContainer` (`io.floci:testcontainers-floci`) | [ConsumidorSqsLimitadoExternoIT](assets/exemplos/ConsumidorSqsLimitadoExternoIT.java) |
+| Rebalance/commit de offset perde ou duplica (Kafka) | Integração | Testcontainers Kafka | [ConsumidorKafkaLimitadoExternoIT](assets/exemplos/ConsumidorKafkaLimitadoExternoIT.java) |
+| Quota distribuída inexata; consumidor morto retém pendência (Redis/Valkey) | Integração | Testcontainers Valkey | [LimiteDistribuidoExternoIT](assets/exemplos/LimiteDistribuidoExternoIT.java), [RecuperacaoPendenciasExternoIT](assets/exemplos/RecuperacaoPendenciasExternoIT.java) |
+| Dependência lenta derruba o serviço; recuperação não verificada | Integração com falha injetada | Toxiproxy (`testcontainers-toxiproxy`) | [ExperimentoCoordenadorLentoExternoIT](assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java) |
+| Contrato HTTP quebrado (códigos, 429/503, headers) | Contrato de borda | `HttpClient` contra servidor em porta efêmera | [CheckoutApplicationTest](assets/exemplos/CheckoutApplicationTest.java) |
+| Domínio dependendo de Spring/JPA/infraestrutura | Arquitetura | ArchUnit (regra de camadas) | [contratos-arquitetura](references/contratos-arquitetura.md) |
+| Controller/repository com comportamento Spring específico | Slice Spring | `@WebMvcTest`, `@DataJpaTest` | [testes-slice-spring](references/testes-slice-spring.md) |
+| Sobrecarga sem rejeição rápida; pico não recuperado | Carga (laboratório) | gerador de taxa oferecida, perfil `-Pcarga` | [CheckoutSobCargaSimulationCargaIT](assets/exemplos/CheckoutSobCargaSimulationCargaIT.java) |
+| Ensaio de carga sem plano (loop fechado, sem aquecimento, só média); limite de entrada sem prova no limite e no limite + 1; regressão de desempenho | Plano de ensaio, histograma, teste de limite N e N + 1 | gerador de taxa oferecida, JUnit, baseline versionado | [carga-performance](references/carga-performance.md) |
+| Feature de linguagem (sealed/switch) com erro de compilação esperado | Unitário com compilação em memória | `javax.tools` | [PagamentoTest](assets/exemplos/PagamentoTest.java) |
+
+## Passo a passo
+
+- [ ] Declare o defeito observável que o teste detecta e escolha a linha da tabela.
+- [ ] Separe unidade, contrato/arquitetura, integração e carga; declare dependências externas e perfil Maven.
+- [ ] Escreva a prova que **falha** pelo comportamento ausente/incorreto; implemente; repita a suíte afetada.
+- [ ] Cubra feliz, borda e falha conforme o risco; injete relógio e aleatoriedade; use latch/barreira em concorrência.
+- [ ] Código escrito antes do teste: quebre a linha do invariante (mutação) e confirme que o teste falha.
+- [ ] Execute o comando e **leia o relatório**; teste pulado não é aprovação.
+- [ ] Relate cenário, parâmetros, resultado, limites e pendências.
+
+## Saída
+
+Arquivos de teste, comandos reproduzíveis, contagens de sucesso/falha/skip, ambiente (JDK, Docker, imagens) e o
+vínculo requisito → prova. Compare o resultado real com o requisito, não apenas cobertura de linhas.
+
+## Validação
+
+```bash
+mvn verify                  # determinísticos, sem Docker
+mvn -Pintegracao verify     # + *ExternoIT (Docker obrigatório; falha sem ele)
+mvn -Pcarga verify          # + *CargaIT (laboratório; relatório em target)
+```
+
+## Gotchas
+
+- `Thread.sleep` como sincronização (`TST-SLP-01`, NÃO DEVERIA, ajustável; exceção documentada: espera de TTL/ociosidade real sem relógio injetável, com margem declarada) torna o teste dependente da máquina; use latch/barreira e condição observável (`TST-SLP-01`).
+- Meça o máximo ativo com `AtomicInteger`; não infira o limite do tamanho do `Semaphore`.
+- Libere latches/executors em `finally`, inclusive quando a asserção falha.
+- H2 não comprova comportamento PostgreSQL; broker em memória não comprova ack/offset (`TST-INT-01`).
+- Perfil `integracao` sem Docker deve **falhar**; `disabledWithoutDocker` produz verde enganoso (`TST-EVD-03`). `-DskipTests` no estágio de build de imagem após gate de CI que executou os testes não viola `TST-EVD-01`; como evidência de entrega segue sem valer (`TST-EVD-01`, DEVE, Crítico).
+- Carga em loop fechado causa coordinated omission; registre taxa oferecida, aceita, rejeitada e percentis (`CRG-GER-01`, `CRG-PCT-01`).
+- Número de laboratório prova invariante, não SLO de produção (`CRG-SLO-01`).
+- Não assert por frase exata de documentação nem teste que apenas repete estrutura de texto.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [concorrencia-resiliencia.md](references/concorrencia-resiliencia.md) | Limites, cancelamento, retry, idempotência, Reactor; latch/barreira e relógio injetável |
+| [contratos-arquitetura.md](references/contratos-arquitetura.md) | Contrato HTTP, compatibilidade, regra de camadas com ArchUnit, validação do repositório |
+| [integracao-carga.md](references/integracao-carga.md) | Containers, `FlociContainer`, Postgres, Toxiproxy, ensaio de carga |
+| [carga-performance.md](references/carga-performance.md) | Planejar ou revisar ensaio de carga e performance, limites de entrada (limite e limite + 1), regressão contra baseline |
+| [aws-local-floci.md](references/aws-local-floci.md) | Montar ambiente/teste de integração com serviços AWS locais (Floci, porta 4566, `FlociContainer`) |
+| [testes-slice-spring.md](references/testes-slice-spring.md) | Escolher entre `@WebMvcTest`, `@DataJpaTest`, `@SpringBootTest`; Testcontainers; AWS local usa Floci |
+
+## Quem aplica o quê
+
+- **`java-construtor`:** escreve as provas junto do código, escolhendo a linha da tabela.
+- **`java-revisor`:** verifica relevância (o teste falharia sem o comportamento?) e lê os resultados reais.
+- **`engenheiro-chaos` / `chaos-engineer`:** mede falhas controladas em experimento desenhado.
+- **`engenheiro-devops`:** aplica os comandos acima como gates de pipeline.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/AdmissaoPorPrioridadeTest.java" bytes=3106 sha256=26843bed764a022dcdf59632175fa61eef8591060bb9e04a052908f0b0948b79 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import br.com.srportto.exemplos.AdmissaoPorPrioridade.Prioridade;
+import br.com.srportto.exemplos.AdmissaoPorPrioridade.Rejeicao;
+import br.com.srportto.exemplos.AdmissaoPorPrioridade.Rejeitada;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class AdmissaoPorPrioridadeTest {
+    private static final Duration FOLGA = Duration.ofSeconds(1);
+
+    @DisplayName("AdmissaoPorPrioridade: Deve preservar reserva para fluxo critico quando saturado")
+    @Test
+    void devePreservarReservaParaFluxoCriticoQuandoSaturado() {
+        // Capacidade 3, com 1 permissão reservada a CRITICA.
+        var admissao = new AdmissaoPorPrioridade(3, 1, Duration.ofMillis(50));
+        var normal1 = admissao.admitir(Prioridade.NORMAL, FOLGA);
+        var normal2 = admissao.admitir(Prioridade.NORMAL, FOLGA);
+
+        var rejeitada = assertThrows(Rejeitada.class, () -> admissao.admitir(Prioridade.NORMAL, FOLGA));
+        assertEquals(Rejeicao.SATURADO, rejeitada.motivo());
+
+        try (var critica = admissao.admitir(Prioridade.CRITICA, FOLGA)) {
+            assertEquals(3, admissao.ativas());
+            assertThrows(Rejeitada.class, () -> admissao.admitir(Prioridade.CRITICA, FOLGA));
+        }
+        normal1.close();
+        normal2.close();
+        assertEquals(0, admissao.ativas());
+        assertEquals(2, admissao.rejeicoes(Rejeicao.SATURADO));
+    }
+
+    @DisplayName("AdmissaoPorPrioridade: Deve rejeitar cedo quando o deadline restante nao cobre o custo minimo")
+    @Test
+    void deveRejeitarCedoQuandoODeadlineRestanteNaoCobreOCustoMinimo() {
+        var admissao = new AdmissaoPorPrioridade(2, 0, Duration.ofMillis(50));
+        var rejeitada = assertThrows(Rejeitada.class,
+                () -> admissao.admitir(Prioridade.CRITICA, Duration.ofMillis(10)));
+        assertEquals(Rejeicao.DEADLINE_INSUFICIENTE, rejeitada.motivo());
+        // A rejeição antecipada não consome capacidade.
+        assertEquals(0, admissao.ativas());
+        assertEquals(1, admissao.rejeicoes(Rejeicao.DEADLINE_INSUFICIENTE));
+    }
+
+    @DisplayName("AdmissaoPorPrioridade: Fechar duas vezes nao deve devolver capacidade extra")
+    @Test
+    void fecharDuasVezesNaoDeveDevolverCapacidadeExtra() {
+        var admissao = new AdmissaoPorPrioridade(1, 0, Duration.ZERO);
+        var permissao = admissao.admitir(Prioridade.NORMAL, FOLGA);
+        permissao.close();
+        permissao.close();
+        admissao.admitir(Prioridade.NORMAL, FOLGA);
+        assertThrows(Rejeitada.class, () -> admissao.admitir(Prioridade.NORMAL, FOLGA));
+    }
+
+    @DisplayName("AdmissaoPorPrioridade: Deve recusar configuracao invalida")
+    @Test
+    void deveRecusarConfiguracaoInvalida() {
+        assertThrows(IllegalArgumentException.class, () -> new AdmissaoPorPrioridade(0, 0, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> new AdmissaoPorPrioridade(2, 2, Duration.ZERO));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/ChamadaComDeadlineTest.java" bytes=4985 sha256=f0c22fc6d7c264a8ef6094b42c01a046584bc3487fc2351a406a0d6416502548 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ChamadaComDeadlineTest {
+    private HttpServer servidor;
+    private final CountDownLatch liberarLenta = new CountDownLatch(1);
+    private final CountDownLatch lentaTerminou = new CountDownLatch(1);
+
+    @BeforeEach
+    void iniciar() throws IOException {
+        servidor = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        servidor.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        servidor.createContext("/rapida", troca -> responder(troca, "ok"));
+        servidor.createContext("/lenta", troca -> {
+            try {
+                // Simula dependência que só responde quando o teste permitir.
+                liberarLenta.await(10, TimeUnit.SECONDS);
+                responder(troca, "tarde");
+            } catch (InterruptedException erro) {
+                Thread.currentThread().interrupt();
+            } finally {
+                lentaTerminou.countDown();
+            }
+        });
+        servidor.start();
+    }
+
+    @AfterEach
+    void parar() {
+        liberarLenta.countDown();
+        servidor.stop(0);
+    }
+
+    private static void responder(com.sun.net.httpserver.HttpExchange troca, String corpo) throws IOException {
+        byte[] bytes = corpo.getBytes(StandardCharsets.UTF_8);
+        troca.sendResponseHeaders(200, bytes.length);
+        try (var saida = troca.getResponseBody()) {
+            saida.write(bytes);
+        }
+    }
+
+    private URI uri(String caminho) {
+        return URI.create("http://127.0.0.1:" + servidor.getAddress().getPort() + caminho);
+    }
+
+    @DisplayName("ChamadaComDeadline: Deve responder dentro do deadline")
+    @Test
+    void deveResponderDentroDoDeadline() throws Exception {
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        assertEquals("ok", chamada.obter(uri("/rapida"), new OrcamentoTempo(Duration.ofSeconds(2), System::nanoTime)));
+    }
+
+    @DisplayName("ChamadaComDeadline: Dependencia lenta nao deve reter o chamador alem do deadline")
+    @Test
+    void dependenciaLentaNaoDeveReterOChamadorAlemDoDeadline() throws Exception {
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        long inicio = System.nanoTime();
+        assertThrows(TimeoutException.class,
+                () -> chamada.obter(uri("/lenta"), new OrcamentoTempo(Duration.ofMillis(200), System::nanoTime)));
+        long decorrido = System.nanoTime() - inicio;
+        assertTrue(decorrido < Duration.ofSeconds(3).toNanos(), "chamador ficou preso por " + decorrido + " ns");
+        // Desistir da resposta não encerra o trabalho remoto: efeitos exigem idempotência/reconciliação.
+        assertFalse(lentaTerminou.await(0, TimeUnit.MILLISECONDS));
+    }
+
+    @DisplayName("ChamadaComDeadline: Nao deve chamar quando o orcamento ja esgotou")
+    @Test
+    void naoDeveChamarQuandoOOrcamentoJaEsgotou() {
+        var tempo = new AtomicLong();
+        var orcamento = new OrcamentoTempo(Duration.ofMillis(10), tempo::get);
+        tempo.set(Duration.ofMillis(10).toNanos());
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        assertThrows(TimeoutException.class, () -> chamada.obter(uri("/rapida"), orcamento));
+    }
+
+    @DisplayName("ChamadaComDeadline: Orcamento que zera entre a checagem e a requisicao deve lancar TimeoutException")
+    @Test
+    void orcamentoQueZeraEntreAChecagemEARequisicaoDeveLancarTimeoutException() {
+        long limite = Duration.ofMillis(200).toNanos();
+        // Leituras do relógio: início, primeira leitura com prazo cheio, depois prazo esgotado.
+        var leituras = new ArrayDeque<>(List.of(0L, 0L, limite));
+        LongSupplier relogio = () -> leituras.size() > 1 ? leituras.poll() : leituras.peek();
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        // Com leitura dupla, o segundo valor (zero) chega ao HttpRequest e vira IllegalArgumentException.
+        assertThrows(TimeoutException.class,
+                () -> chamada.obter(uri("/lenta"), new OrcamentoTempo(Duration.ofMillis(200), relogio)));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/CheckoutApplicationTest.java" bytes=8567 sha256=23ca41099c59f5e6d688a40fa6e7bdca4b64febfcc5394d2c7714ba3e0cf900e codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+
+import javax.sql.DataSource;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@SpringBootTest(classes = {CheckoutApplication.class, CheckoutApplicationTest.PagamentoDeTeste.class},
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"checkout.capacidade=2", "spring.datasource.url=jdbc:h2:mem:checkout-${random.uuid};DB_CLOSE_DELAY=-1"})
+class CheckoutApplicationTest {
+    /**
+     * Dependências controladas pelo teste: provedor de pagamento que pode segurar chamadas (dependência lenta) e
+     * banco "desligável" (conexão recusada como no timeout do pool).
+     */
+    @TestConfiguration(proxyBeanMethods = false)
+    static class PagamentoDeTeste {
+        static final AtomicReference<CountDownLatch> BLOQUEIO = new AtomicReference<>(new CountDownLatch(0));
+        static final AtomicBoolean BANCO_FORA = new AtomicBoolean();
+
+        @Bean
+        @Primary
+        DataSource bancoDesligavel() {
+            var h2 = new JdbcDataSource();
+            h2.setURL("jdbc:h2:mem:checkout-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+            return new DelegatingDataSource(h2) {
+                @Override
+                public Connection getConnection() throws SQLException {
+                    if (BANCO_FORA.get()) throw new SQLTransientConnectionException("Banco indisponível");
+                    return super.getConnection();
+                }
+            };
+        }
+
+        @Bean
+        @Primary
+        CheckoutApplication.ProvedorPagamento provedorDeTeste() {
+            return () -> BLOQUEIO.get().await(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @LocalServerPort
+    int porta;
+
+    @Autowired
+    AdmissaoPorPrioridade admissao;
+
+    @Autowired
+    MeterRegistry registro;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @AfterEach
+    void liberar() {
+        PagamentoDeTeste.BANCO_FORA.set(false);
+        PagamentoDeTeste.BLOQUEIO.get().countDown();
+        PagamentoDeTeste.BLOQUEIO.set(new CountDownLatch(0));
+    }
+
+    private HttpRequest pedido(String chave, long centavos) {
+        var construtor = HttpRequest.newBuilder(URI.create("http://localhost:" + porta + "/pedidos"))
+                .header("Content-Type", "application/json")
+                .header("X-Tenant", "tenant-a")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"centavos\":" + centavos + "}"));
+        if (chave != null) construtor.header("Idempotency-Key", chave);
+        return construtor.build();
+    }
+
+    private HttpResponse<String> enviar(HttpRequest pedido) throws Exception {
+        return http.send(pedido, HttpResponse.BodyHandlers.ofString());
+    }
+
+    @DisplayName("Checkout devolve 201 e o mesmo corpo quando a mesma Idempotency-Key repete o payload")
+    @Test
+    void repeticaoComMesmaChaveDeveDevolverOMesmoPedidoSemDuplicarEfeito() throws Exception {
+        String chave = UUID.randomUUID().toString();
+        var primeira = enviar(pedido(chave, 1500));
+        var segunda = enviar(pedido(chave, 1500));
+
+        assertEquals(201, primeira.statusCode());
+        assertEquals(201, segunda.statusCode());
+        assertEquals(primeira.body(), segunda.body());
+    }
+
+    @DisplayName("CheckoutApplication: Mesma chave com payload diferente deve ser conflito")
+    @Test
+    void mesmaChaveComPayloadDiferenteDeveSerConflito() throws Exception {
+        String chave = UUID.randomUUID().toString();
+        assertEquals(201, enviar(pedido(chave, 1500)).statusCode());
+        assertEquals(409, enviar(pedido(chave, 9999)).statusCode());
+    }
+
+    @DisplayName("CheckoutApplication: Sem chave de idempotencia ou com valor invalido deve ser recusado")
+    @Test
+    void semChaveDeIdempotenciaOuComValorInvalidoDeveSerRecusado() throws Exception {
+        assertEquals(400, enviar(pedido(null, 1500)).statusCode());
+        assertEquals(422, enviar(pedido(UUID.randomUUID().toString(), 0)).statusCode());
+    }
+
+    @DisplayName("CheckoutApplication: Saturacao deve responder503 rapido com retry after e metrica de rejeicao")
+    @Test
+    void saturacaoDeveResponder503RapidoComRetryAfterEMetricaDeRejeicao() throws Exception {
+        PagamentoDeTeste.BLOQUEIO.set(new CountDownLatch(1));
+        CompletableFuture<HttpResponse<String>> a = http.sendAsync(pedido(UUID.randomUUID().toString(), 100), HttpResponse.BodyHandlers.ofString());
+        CompletableFuture<HttpResponse<String>> b = http.sendAsync(pedido(UUID.randomUUID().toString(), 200), HttpResponse.BodyHandlers.ofString());
+        long limite = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (admissao.ativas() < 2 && System.nanoTime() < limite) Thread.onSpinWait();
+        assertEquals(2, admissao.ativas());
+
+        long inicio = System.nanoTime();
+        var rejeitada = enviar(pedido(UUID.randomUUID().toString(), 300));
+        long duracaoMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - inicio);
+
+        assertEquals(503, rejeitada.statusCode());
+        assertTrue(rejeitada.headers().firstValue("Retry-After").isPresent());
+        // A rejeição precisa ser barata: não espera a dependência lenta.
+        assertTrue(duracaoMs < 1_000, "rejeição levou " + duracaoMs + " ms");
+        // Filtra também pela operação: só por resultado, timer() pega qualquer uma das séries (criar-pedido/outra).
+        assertEquals(1, registro.get("app.requisicoes").tag("operacao", "criar-pedido").tag("resultado", "rejeitada").timer().count());
+
+        PagamentoDeTeste.BLOQUEIO.get().countDown();
+        assertEquals(201, a.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(201, b.get(10, TimeUnit.SECONDS).statusCode());
+    }
+
+    private int status(String caminho) throws Exception {
+        return enviar(HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho)).GET().build()).statusCode();
+    }
+
+    @DisplayName("CheckoutApplication: Banco fora deve degradar com 503 e Retry-After sem derrubar as probes")
+    @Test
+    void bancoForaDeveDegradarCom503SemDerrubarProbes() throws Exception {
+        PagamentoDeTeste.BANCO_FORA.set(true);
+
+        var resposta = enviar(pedido(UUID.randomUUID().toString(), 1500));
+
+        // Degradação explícita: erro rápido e acionável, não 500 genérico nem Service vazio.
+        assertEquals(503, resposta.statusCode());
+        assertEquals("5", resposta.headers().firstValue("Retry-After").orElse(null));
+        assertTrue(resposta.body().contains("DEPENDENCIA_INDISPONIVEL"), resposta.body());
+        // Banco compartilhado fora da readiness: a réplica segue na rotação e viva; o estado vai para alerta.
+        assertEquals(200, status("/actuator/health/liveness"));
+        assertEquals(200, status("/actuator/health/readiness"));
+        assertEquals(503, status("/actuator/health/dependencias"));
+        assertEquals(200, status("/disponibilidade"));
+    }
+
+    @DisplayName("CheckoutApplication: Probes e smoke test devem responder")
+    @Test
+    void probesESmokeTestDevemResponder() throws Exception {
+        for (String caminho : new String[]{"/disponibilidade", "/actuator/health/liveness", "/actuator/health/readiness"}) {
+            var resposta = enviar(HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho)).GET().build());
+            assertEquals(200, resposta.statusCode(), caminho);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/CheckoutSobCargaSimulationCargaIT.java" bytes=4875 sha256=dcd93c74b39b9363df0a0044c93abf130db9b8431b910c21f0f5bbd04e894d66 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import br.com.srportto.exemplos.CheckoutSobCargaSimulation.Fase;
+import br.com.srportto.exemplos.CheckoutSobCargaSimulation.ResultadoFase;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.springframework.boot.SpringApplication;
+import org.springframework.context.ConfigurableApplicationContext;
+
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Ensaio sintético de laboratório (perfil `carga`): prova invariantes sob sobrecarga — rejeição rápida e visível,
+ * latência dos aceitos limitada, nenhum efeito duplicado e recuperação após o pico. Os números dependem da
+ * máquina e NÃO são SLO de produção; o relatório registra parâmetros e resultados.
+ */
+class CheckoutSobCargaSimulationCargaIT {
+    // Capacidade do alvo ≈ 8 simultâneas ÷ 20 ms ≈ 400 req/s (hipótese do laboratório).
+    static final int CAPACIDADE = 8;
+    static final Duration LATENCIA_PAGAMENTO = Duration.ofMillis(20);
+    static ConfigurableApplicationContext checkout;
+
+    @BeforeAll
+    static void iniciar() {
+        // Argumentos de linha de comando têm precedência sobre o application.yaml (default properties não teriam).
+        checkout = SpringApplication.run(CheckoutApplication.class,
+                "--server.port=0",
+                "--checkout.capacidade=" + CAPACIDADE,
+                "--checkout.pagamento.latencia=" + LATENCIA_PAGAMENTO.toMillis() + "ms",
+                "--spring.datasource.url=jdbc:h2:mem:carga-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=5000");
+    }
+
+    @AfterAll
+    static void parar() {
+        if (checkout != null) checkout.close();
+    }
+
+    @DisplayName("CheckoutSobCargaSimulationCarga: Sobrecarga deve ser rejeitada cedo sem duplicar efeitos e recuperar")
+    @Test
+    void sobrecargaDeveSerRejeitadaCedoSemDuplicarEfeitosERecuperar() throws Exception {
+        String porta = checkout.getEnvironment().getProperty("local.server.port");
+        var simulacao = new CheckoutSobCargaSimulation(URI.create("http://localhost:" + porta + "/pedidos"), 300);
+
+        List<ResultadoFase> resultados = simulacao.executar(List.of(
+                new Fase("baseline", 50, Duration.ofSeconds(2)),
+                new Fase("rampa", 150, Duration.ofSeconds(2)),
+                new Fase("pico-acima-da-capacidade", 1_000, Duration.ofSeconds(3)),
+                new Fase("retorno", 50, Duration.ofSeconds(2))));
+        Map<String, ResultadoFase> porFase = resultados.stream().collect(Collectors.toMap(ResultadoFase::nome, r -> r));
+        registrar(resultados);
+
+        var baseline = porFase.get("baseline");
+        var pico = porFase.get("pico-acima-da-capacidade");
+        var retorno = porFase.get("retorno");
+
+        assertTrue(baseline.rejeitadas() <= baseline.oferecidas() / 100, "baseline rejeitou: " + baseline);
+        // Sob sobrecarga a rejeição aparece (503) e não há erro de outro tipo.
+        assertTrue(pico.rejeitadas() > 0, "pico sem rejeição: " + pico);
+        assertEquals(0, resultados.stream().mapToInt(ResultadoFase::erros).sum(), resultados::toString);
+        // Quem é aceito não espera numa fila crescente: latência limitada mesmo no pico.
+        assertTrue(pico.p99AceitasMs() < 1_000, "p99 dos aceitos no pico: " + pico.p99AceitasMs() + " ms");
+        // Recuperação: depois do pico, praticamente tudo volta a ser aceito.
+        assertTrue(retorno.aceitas() >= retorno.oferecidas() * 99 / 100, "retorno: " + retorno);
+        // Efeito único: cada requisição aceita (chave única) gerou exatamente um pedido.
+        long pedidos = checkout.getBean(ProcessadorIdempotente.class).quantidadePedidos();
+        assertEquals(resultados.stream().mapToInt(ResultadoFase::aceitas).sum(), pedidos);
+    }
+
+    private static void registrar(List<ResultadoFase> resultados) throws Exception {
+        var linhas = new StringBuilder("Ensaio de carga do checkout (laboratório)\n")
+                .append("JDK ").append(Runtime.version()).append(", CPUs ").append(Runtime.getRuntime().availableProcessors())
+                .append(", capacidade ").append(CAPACIDADE).append(", latência simulada ").append(LATENCIA_PAGAMENTO.toMillis()).append(" ms\n");
+        resultados.forEach(r -> linhas.append(r).append('\n'));
+        Path relatorio = Path.of("target", "carga-relatorio.txt");
+        Files.createDirectories(relatorio.getParent());
+        Files.writeString(relatorio, linhas);
+        System.out.print(linhas);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/testes-sistemas-java/assets/exemplos/ConsumidorKafkaLimitadoExternoIT.java" bytes=7926 sha256=6c0f2a5fc93eabf0e0e5d7a80ffd0e68d87e8dfdab6e9e0fcc788bea5b5f61f9 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.kafka.ConfluentKafkaContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import javax.sql.DataSource;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Kafka e PostgreSQL reais: dois consumidores do mesmo grupo, rebalance no meio, falha simulada depois do efeito
+ * e antes do commit, e reinício. Prova: nenhum evento perdido e nenhum efeito duplicado.
+ */
+class ConsumidorKafkaLimitadoExternoIT {
+    static final ConfluentKafkaContainer KAFKA = new ConfluentKafkaContainer(ServicosExternos.KAFKA);
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(ServicosExternos.POSTGRES);
+    static final String TOPICO = "pedidos-criados";
+    static final int EVENTOS = 200;
+    static DataSource banco;
+
+    @BeforeAll

@@ -1,0 +1,1945 @@
+#@@TANGODOWN PARTE 17/24
+composicao e abstracao: o objetivo pratico e agrupar variaveis em logicas menores quando a classe
+assume muitas responsabilidades - quem passa muito disso quase sempre tem mais de uma razao para
+mudar (SRP ferida, ver [solid.md](solid.md)).
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-SRP-01: dados pessoais e contratuais na mesma classe
+public class Funcionario {
+    private String nome;
+    private int idade;
+    private String cargo;
+    private String departamento;
+}
+```
+
+**[Violacao e Explicacao]:** a classe tem muitos atributos e assume informacoes tanto pessoais
+quanto contratuais. Mudancas em "informacoes pessoais" exigem mexer na mesma classe que cuida
+de "informacoes de trabalho".
+
+**[Exemplo de Refatoracao]:**
+```java
+public class Funcionario {
+    private final InformacoesPessoais dadosPessoais;   // Agrupa nome e idade
+    private final InformacoesTrabalho dadosTrabalho;   // Agrupa cargo e departamento
+
+    public Funcionario(InformacoesPessoais dadosPessoais, InformacoesTrabalho dadosTrabalho) {
+        this.dadosPessoais = dadosPessoais;
+        this.dadosTrabalho = dadosTrabalho;
+    }
+}
+```
+
+> **Quando NAO aplicar a risca:** entidades JPA e DTOs de borda naturalmente carregam
+> varios campos. A regra orienta o **codigo de dominio** (agregados, value objects,
+> servicos); adapte para `record` quando o objeto for puramente dados, ou divida em
+> composicoes de 2 grupos.
+
+## Replace Magic Number with Symbolic Constant (regra de negocio)
+
+Literal numerico ou `String` com **significado de dominio** no meio de validacoes, formulas ou
+`switch`/`if` deve virar constante nomeada, `enum` ou value object (`QCJ-HEU-01`, RECOMENDADO,
+ajustavel; **Importante** se o mesmo valor de regra aparece diferente em dois lugares). Conjunto
+fechado de valores como `int tipo`/`String status` e tratado por `QCJ-ENM-01`.
+
+> **Quando NAO aplicar:** constantes matematicas universais triviais (`0`, `1`, `100` como
+> percentual, indices de array) podem permanecer. A regra se aplica a literais com semantica
+> de negocio desconhecida para quem nao e SME do dominio.
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-HEU-01 e QCJ-ENM-01: literais sem nome e `int tipo` para conjunto fechado
+public void validarTransacaoPix(Conta conta, BigDecimal valor, int tipo) {
+    if (valor.compareTo(new BigDecimal("50000")) > 0) {           // 50000 = ?
+        throw new BusinessException("valor excede limite");
+    }
+    if (tipo == 1) {                                               // 1 = ?
+        conta.sacar(valor);
+    } else if (tipo == 2) {                                        // 2 = ?
+        conta.depositar(valor);
+    }
+}
+```
+
+**[Violacao e Explicacao]:**
+1. **Magic Numbers** (Refactoring Guru + Object Calisthenics): o significado de `50000`, `1` e
+   `2` esta oculto - o agente precisa adivinhar a regra de negocio.
+2. **Acoplamento de mudanca**: se o Banco Central alterar o limite regulatorio, o agente tem
+   que cacar `50000` no projeto inteiro (e pode errar um).
+3. **Custo de janela de contexto**: cada literal exige uma volta ao dominio para entender.
+
+**[Exemplo de Refatoracao]:**
+```java
+// Limite regulado pelo Banco Central na resolucao BCB 123/2024, art. 7o paragrafo 2o.
+// Nao alterar sem alinhamento com compliance.
+private static final BigDecimal LIMITE_MAXIMO_PIX_AUTOMATICO = new BigDecimal("50000");
+
+public enum TipoTransacao { SAQUE, DEPOSITO }
+
+public void validarTransacaoPix(Conta conta, Money valor, TipoTransacao tipo) {
+    if (valor.isGreaterThan(LIMITE_MAXIMO_PIX_AUTOMATICO)) {
+        throw new BusinessException(String.format(
+            "Valor %s excede limite PIX Automatico de %s",
+            valor, LIMITE_MAXIMO_PIX_AUTOMATICO));
+    }
+    switch (tipo) {
+        case SAQUE    -> conta.sacar(valor);
+        case DEPOSITO -> conta.depositar(valor);
+    }
+}
+```
+
+> **Por que `enum` em vez de `int`?** Porque o compilador garante exhaustive switch em
+> `sealed` types, e o `rg "TipoTransacao.SAQUE"` cai direto onde o tipo e usado.
+
+**Constantes tecnicas** (retry, timeouts, tamanhos de pagina) seguem o mesmo principio -
+qualquer literal repetido em mais de um lugar vira constante nomeada:
+
+**[Codigo Nao Aderente]:**
+```java
+if (tentativas > 3) { ... }
+Thread.sleep(1000L);
+```
+
+**[Exemplo de Refatoracao]:**
+```java
+private static final int MAX_TENTATIVAS = 3;
+private static final long INTERVALO_RETRY_MS = 1_000L;
+```
+
+## Guard Clauses & Don't Use Else (Object Calisthenics)
+
+Recomendacao do foundry (fora do registro; o que o registro cobra e o aninhamento, `QCJ-CPX-01`:
+**aninhamento <= 3**, RECOMENDADO, ajustavel): evite `else` quando o `if` ja retorna/lanca (regra "Don't
+Use Else" do Object Calisthenics). Assuma o fluxo padrao e faca validacoes atraves de Fail-Fast,
+Early Return ou Guard Clauses. Cada nivel de indentacao extra multiplica o custo cognitivo do LLM
+para rastrear o estado da execucao. Um `else` curto e claro e aceitavel.
+
+> **Excecao:** o `else` e tolerado em `switch` expressions (Java 14+) e em pattern matching
+> exaustivo de `sealed` types, que sao esgotamento, nao aninhamento.
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-CPX-01: aninhamento de 4 niveis e `else` apos throw
+public void processar(Pedido pedido) {
+    if (pedido != null) {
+        if (pedido.itens() != null) {
+            if (!pedido.itens().isEmpty()) {
+                if (pedido.valor().signum() > 0) {
+                    executar(pedido);
+                } else {
+                    throw new BusinessException("valor invalido");
+                }
+            } else {
+                throw new BusinessException("sem itens");
+            }
+        } else {
+            throw new BusinessException("itens nulos");
+        }
+    }
+}
+```
+
+**[Violacao e Explicacao]:**
+1. **Aninhamento profundo (4 niveis)** - piramide de `if/else` torna impossivel seguir o fluxo
+   principal sem perder o estado.
+2. **Else explicito** - quando o `if` retorna/throw, o `else` e ruido.
+3. **Metodo longo** - excede 20 linhas; viola regra de janela de contexto.
+4. Para LLMs, o "else" desvia a atencao da logica continua.
+
+**[Exemplo de Refatoracao]:**
+```java
+public void processar(Pedido pedido) {
+    if (pedido == null || pedido.itens() == null || pedido.itens().isEmpty()) {
+        return;
+    }
+    if (pedido.valor().signum() <= 0) {
+        throw new BusinessException("valor invalido");
+    }
+    executar(pedido);
+}
+```
+
+## Clean Code for AI (arquitetura para o agente)
+
+Regras vitais para quando o LLM interage e edita a base de codigo:
+
+Cada item abaixo aponta a regra do registro que o cobra; o que nao tem ID e **recomendacao do foundry
+(fora do registro)**.
+
+1. **Metodos pequenos** (`QCJ-MET-01`, DEVERIA, ajustavel): metodos curtos (referencia de 4-20 linhas)
+   cabem na mesma tool call do LLM, evitando perda de contexto. Acima disso, **Extract Method** ate
+   caber. Um nivel de indentacao por metodo e a meta ideal do Object Calisthenics; o registro
+   limita o **aninhamento a 3** (`QCJ-CPX-01`).
+2. **Tamanho de arquivo** (`QCJ-CPX-01`): 300-500 linhas. Acima disso, dividir por responsabilidade
+   (SRP). Arquivos grandes sao truncados em diffs e forcam o agente a carregar contexto irrelevante.
+3. **SRP (Responsabilidade Unica)** (`QCJ-SRP-01`, DEVERIA, ajustavel): permite edicoes isoladas via AI
+   sem efeito colateral destrutivo. Uma classe com mais de uma razao para mudar gera conflitos de
+   merge e dificuldade do agente em raciocinar sobre impacto.
+4. **Comentarios de proveniencia** (`QCJ-COM-01`, RECOMENDADO): embora comentarios obvios (`// incrementa i`,
+   `// verifica se o saldo e maior que zero`) consumam tokens de IA a toa e devam sumir,
+   documentacoes que explicam o **motivo** da decisao de negocio sao cruciais. Regra pratica:
+   se o `git blame` + nome do metodo ja respondem "o que", o comentario e redundante. Se a
+   regra veio de um oficio, um ADR ou um workaround de bug antigo, **esse** comentario
+   precisa existir.
+5. **Testes que o agente consegue rodar (TDD headless rapido)**: testes automatizados
+   funcionam como bussola, diferenciando o agente agil do que trabalha "chutando". Sem
+   feedback rapido, o LLM nao consegue validar refactorings.
+6. **Injecao de Dependencias**: instanciar dependencias hardcoded (`new EmailService()` no
+   construtor) impede o isolamento no momento do teste. Usar DI por construtor facilita a
+   refatoracao e as suites de teste.
+
+**[Codigo Nao Aderente]:**
+```java
+// ruido que come janela de contexto
+// incrementa i
+i++;
+// verifica se o saldo e maior que zero
+if (saldo.compareTo(BigDecimal.ZERO) > 0) { ... }
+```
+
+**[Violacao e Explicacao]:** `// incrementa i` e `// verifica se o saldo e maior que zero` sao
+traducoes literais do codigo - `git blame` + nome do metodo ja respondem "o que". Gastam tokens
+e atrapalham a leitura do agente.
+
+**[Exemplo de Refatoracao]:**
+```java
+// comentario de proveniencia: explica decisao nao-obvia
+// Limite regulado pelo Banco Central na resolucao BCB 123/2024, art. 7o paragrafo 2o.
+// Nao alterar sem alinhamento com compliance.
+private static final BigDecimal LIMITE_MAXIMO_PIX_AUTOMATICO = new BigDecimal("50000");
+```
+
+**Tipagem explicita:** assinaturas devem ser fortemente tipadas. `Map`/`List`/`Set` sem tipo,
+`Object`, `String` para tudo, ou raw types obrigam o agente a inferir tipos a cada leitura.
+
+## Bloaters e Change Preventers (centralizacao de mudanca)
+
+Se uma unica alteracao de regra de negocio exige editar 20 arquivos diferentes, o codigo esta
+mal distribuido. Tipos comuns a vigiar:
+
+- **Primitive Obsession** (ver secao acima) - quando a regra de dominio esta no `if` solto, mudar
+  a regra exige varrer o projeto.
+- **Shotgun Surgery** - uma feature nova precisa tocar 5 classes? Falta um *aggregate root* ou
+  *use case* que concentre a operacao. Ver `arquitetura-limpa-java`.
+- **Divergent Change** - uma classe muda por motivos nao-relacionados? Extrair por
+  responsabilidade (SRP).
+- **Configuracao dispersa** - `@Value("${limite.pix}")` espalhado por 10 arquivos? Mover para
+  um unico `@ConfigurationProperties` injetado por construtor.
+
+---
+
+## Refactorings do Fowler - guia rapido
+
+Repositório dos refactorings mais comuns em Java moderno, com exemplo (Codigo Nao Aderente /
+Violacao e Explicacao / Exemplo de Refatoracao) unificado com a skill `revisao-de-codigo-java`.
+Cada refactoring resolve um **cheiro** (code smell) especifico - nao aplique por aplicar.
+
+> **Mapeamento smell -> refactoring:** Tell-Don't-Ask, Primitive Obsession, Magic Numbers e
+> Guard Clauses tem secoes dedicadas acima. Esta parte cobre os refactorings mecanicos
+> (Remove Parameter, Extract Method, Replace Conditional with Polymorphism, Replace Flag Argument, Introduce Parameter
+> Object, Replace Loop with Pipeline) sem duplicar conteudo ja presente.
+
+## Remove Parameter
+
+Aplique o refactoring **Remove Parameter** do repositório do Fowler quando um parâmetro de método
+está **não usado** ou é **redundante** (valor obtível de campo da classe, constante ou outra
+chamada de método).
+
+**Quando:** um parametro nunca e usado, ou seu valor pode ser obtido de outro lugar (campo da classe,
+constante, chamada de metodo).
+
+### Quando aplicar
+
+- **Parâmetro nunca referenciado** no corpo (verifique com Grep pelo nome, **incluindo** Javadoc,
+  anotações, generics e tipos em assinatura).
+- **Valor redundante com campo da classe** — o método pode usar o campo diretamente.
+- **Valor constante** — sempre passado com o mesmo valor; vira constante.
+
+**[Codigo Nao Aderente]:**
+```java
+// "isCloud" e recebido mas nunca influencia o resultado
+public Backend selecionarBackend(long tableId, ConnectContext context, boolean isCloud) {
+    return sistemaInfo.getBackend(selecionarBackendInterno(tableId, context.getCluster()));
+}
+```
+
+**[Violacao e Explicacao]:** parametro morto infla a assinatura, confunde o caller sobre
+qual valor passar, e e candidato permanente a "ser usado no futuro" - abstracao especulativa
+(YAGNI).
+
+**[Exemplo de Refatoracao]:**
+```java
+public Backend selecionarBackend(long tableId, ConnectContext context) {
+    return sistemaInfo.getBackend(selecionarBackendInterno(tableId, context.getCluster()));
+}
+```
+
+### Code Before / After
+
+**Antes** (❌ `isCloud` morto; 3 parametros, no limite de `QCJ-MET-01`; o tratamento de erro ja segue
+`ERR-CAU-01`/`ERR-CAT-01`: excecao especifica, causa preservada, contexto da operacao):
+
+```java
+public Backend selectBackendForGroupCommit(long tableId, ConnectContext context, boolean isCloud)
+        throws LoadException, DdlException {
+    if (Env.getCurrentEnv().isMaster()) {
+        return Env.getCurrentSystemInfo()
+                .getBackend(selectBackendForGroupCommitInternal(tableId, context.getCloudCluster(), isCloud));
+    }
+    try {
+        long backendId = new MasterOpExecutor(context)
+                .getGroupCommitLoadBeId(tableId, context.getCloudCluster(), isCloud);
+        return Env.getCurrentSystemInfo().getBackend(backendId);
+    } catch (MasterOpException e) {
+        // preserva a causa e diz o que estava sendo feito (ERR-CAU-01)
+        throw new LoadException("falha ao obter backend de group commit, tableId=" + tableId, e);
+    }
+}
+```
+
+**Depois** (✅):
+
+```java
+// parametro removido: isCloud (nao era usado, so repassado a chamadas que tambem o ignoravam)
+public Backend selectBackendForGroupCommit(long tableId, ConnectContext context)
+        throws LoadException, DdlException {
+    if (Env.getCurrentEnv().isMaster()) {
+        return Env.getCurrentSystemInfo()
+                .getBackend(selectBackendForGroupCommitInternal(tableId, context.getCloudCluster()));
+    }
+    try {
+        long backendId = new MasterOpExecutor(context)
+                .getGroupCommitLoadBeId(tableId, context.getCloudCluster());
+        return Env.getCurrentSystemInfo().getBackend(backendId);
+    } catch (MasterOpException e) {
+        throw new LoadException("falha ao obter backend de group commit, tableId=" + tableId, e);
+    }
+}
+```
+
+`isCloud` foi removido: não era usado dentro do método (era apenas repassado às chamadas internas
+que também não o utilizavam de fato).
+
+### Quando NÃO aplicar
+
+- **Parâmetro de interface/override** — exige remover também da interface e de **todos** os
+  callers, custo alto; pondere.
+- **Parâmetro reservado para extensão futura** — abstração especulativa, YAGNI; só remova com
+  certeza de que não será usado (ver `qualidade-codigo-java`, seção YAGNI).
+- **Parâmetro de callback/API pública** — parte de um contrato; remover quebra o cliente.
+
+### Task — passos internos
+
+Realize internamente, sem expor esses passos no output:
+
+1. Identifique, em cada método, parâmetros não usados ou redundantes (valor obtível de campo da
+   classe, constante ou outra chamada de método).
+2. Remova o parâmetro da assinatura **e de todas as chamadas internas** que o recebem.
+3. Garanta que o método continua funcionando após a remoção.
+4. Output **apenas o código refatorado** em um único bloco `java`.
+5. Não remova nenhuma funcionalidade do método original.
+6. Inclua um comentário de uma linha acima de cada método modificado, indicando o parâmetro
+   removido e por quê.
+
+### Validação
+
+Depois de aplicar o refactoring:
+
+- Rode o build (`mvn clean compile`) — confirmação mecânica de que nada quebrou.
+- Rode a suite de testes daquele módulo — se existirem.
+- Peça revisão ao agent `java-revisor` com o diff, referenciando esta skill.
+
+## Extract Method
+
+Regra verificável: `QCJ-MET-01` (método enxuto: uma coisa, ≤ 20 linhas de referência, ≤ 3 parâmetros, sem `boolean` que escolhe comportamento). Para 4+ parâmetros, veja [Introduce Parameter Object](#introduce-parameter-object).
+
+**Quando:** um trecho de codigo tem um proposito claro e pode ser nomeado, ou voce quer reusa-lo.
+**Regra pratica:** metodo com mais de 20 linhas, ou que misture "preparar/validar" com "executar",
+sempre tem um `Extract Method` a oferecer.
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-MET-01: validar e executar no mesmo metodo (na pratica, dezenas de linhas)
+public void processar(Pedido pedido) {
+    if (pedido.getValor() == null || pedido.getValor().signum() <= 0) {
+        throw new BusinessException("Valor invalido");
+    }
+    if (pedido.getItens() == null || pedido.getItens().isEmpty()) {
+        throw new BusinessException("Pedido sem itens");
+    }
+    // ... logica principal comeca aqui
+}
+```
+
+**[Violacao e Explicacao]:** metodo com 2 responsabilidades (validar + executar) e > 20
+linhas; validacao inline polui o fluxo principal e impede teste isolado da regra.
+
+**[Exemplo de Refatoracao]:**
+```java
+public void processar(Pedido pedido) {
+    validar(pedido);
+    // ... logica principal comeca aqui
+}
+
+private void validar(Pedido pedido) {
+    if (pedido.getValor() == null || pedido.getValor().signum() <= 0) {
+        throw new BusinessException("Valor invalido");
+    }
+    if (pedido.getItens() == null || pedido.getItens().isEmpty()) {
+        throw new BusinessException("Pedido sem itens");
+    }
+}
+```
+
+## Replace Conditional with Polymorphism
+
+Regra verificavel: `QCJ-OCP-01` (RECOMENDADO, ajustavel; **Importante** se a mesma decisao por tipo
+diverge entre lugares). Um unico `switch` exaustivo sobre `sealed`/`enum` nao e violacao (`QCJ-SWT-01`).
+
+**Quando:** um `switch`/`if` chain decide por **tipo** e cada ramo tem logica distinta.
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-OCP-01: instanceof chain decide por tipo, com throw generico para tipo desconhecido
+public BigDecimal calcularTaxa(Pagamento pagamento) {
+    if (pagamento instanceof Pix) return BigDecimal.ZERO;
+    if (pagamento instanceof Cartao) return new BigDecimal("0.03");
+    throw new IllegalStateException("Tipo desconhecido");
+}
+```
+
+**[Violacao e Explicacao]:** `instanceof` chain e aberta a extensao (cada novo tipo exige
+editar o metodo) e o `throw` final so e detectado em runtime; o compilador nao ajuda a lembrar
+todos os tipos.
+
+**[Exemplo de Refatoracao]:**
+```java
+// sealed type + switch exaustivo (ver java-moderno)
+public BigDecimal calcularTaxa(Pagamento pagamento) {
+    return switch (pagamento) {
+        case Pix _    -> BigDecimal.ZERO;
+        case Cartao _ -> new BigDecimal("0.03");
+        // compilador exige todos os casos se Pagamento for sealed, sem `default` (QCJ-SWT-01)
+    };
+}
+```
+
+## Introduce Parameter Object
+
+Regra verificavel: `QCJ-MET-01` (ate 3 parametros; 4 ou mais pedem objeto de parametro).
+
+**Quando:** um grupo de parametros viaja junto em varios metodos (e o oposto de "Primitive
+Obsession" - aqui o grupo e heterogeneo, mas sempre os mesmos campos).
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-MET-01: 4 parametros, grupo que viaja junto em varios metodos; `String status` para conjunto fechado (QCJ-ENM-01)
+public void buscar(LocalDate inicio, LocalDate fim, String status, int pagina) { ... }
+public void exportar(LocalDate inicio, LocalDate fim, String status) { ... }
+```
+
+**[Violacao e Explicacao]:** os mesmos 4 parametros se repetem; adicionar/remover um campo
+exige editar a assinatura de cada metodo e cada caller; propensao a erros de ordem (trocar
+`inicio` por `fim`).
+
+**[Exemplo de Refatoracao]:**
+```java
+public enum StatusPedido { ABERTO, PAGO, CANCELADO } // conjunto fechado: enum (QCJ-ENM-01)
+
+public record FiltroPedido(LocalDate inicio, LocalDate fim, StatusPedido status) {}
+
+public void buscar(FiltroPedido filtro, int pagina) { ... }
+public void exportar(FiltroPedido filtro) { ... }
+```
+
+## Replace Flag Argument
+
+Regra verificavel: `QCJ-MET-01` (sem argumento `boolean` que escolhe o comportamento).
+
+**Quando:** um parametro `boolean` seguido de `if (flag)` faz o metodo ter dois comportamentos; o
+ponto de chamada (`fechar(pedido, true)`) nao diz o que `true` significa. Separe em metodos com nome
+de intencao (ou use um `enum` quando houver mais de duas variantes).
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-MET-01: flag boolean escolhe o comportamento; o chamador le `fechar(p, true)` sem saber o que muda
+public void fechar(Pedido pedido, boolean urgente) {
+    if (urgente) {
+        notificador.avisarAgora(pedido);
+        fila.priorizar(pedido);
+    } else {
+        fila.enfileirar(pedido);
+    }
+}
+```
+
+**[Violacao e Explicacao]:** o metodo faz duas coisas; cada nova variante vira mais um `if`; testar
+exige cobrir as duas ramificacoes do mesmo metodo.
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ cada metodo tem um nome de intencao e uma unica responsabilidade
+public void fecharComUrgencia(Pedido pedido) {
+    notificador.avisarAgora(pedido);
+    fila.priorizar(pedido);
+}
+
+public void fecharNormalmente(Pedido pedido) {
+    fila.enfileirar(pedido);
+}
+```
+
+> Preserve o comportamento ao dividir: ordem das chamadas, transacao e liberacao de recursos nao mudam.
+
+## Replace Loop with Pipeline
+
+**Quando:** um loop acumula resultado em uma colecao com transformacoes triviais.
+
+**[Codigo Nao Aderente]:**
+```java
+// loop mutando lista externa
+List<String> nomes = new ArrayList<>();
+for (Produto p : produtos) {
+    if (p.isAtivo()) {
+        nomes.add(p.getNome().toUpperCase());
+    }
+}
+```
+
+**[Violacao e Explicacao]:** loop imperativo com mutacao; impede paralelizacao futura e e
+mais verboso que um pipeline curto para transformacoes triviais.
+
+**[Exemplo de Refatoracao]:**
+```java
+List<String> nomes = produtos.stream()
+    .filter(Produto::isAtivo)
+    .map(p -> p.getNome().toUpperCase())
+    .toList();
+```
+
+> Ver `revisao-de-codigo-java` (item 4 - Streams) e `java-moderno` (secao Stream) para quando loop
+> e preferivel a pipeline (clareza > "tudo em stream"). Regra verificavel: `QCJ-STR-01`.
+
+---
+
+## Regras de correcao - antes/depois (`QCJ-IMU-02`, `QCJ-REC-01`, `QCJ-ENT-01`, `QCJ-SWT-01`)
+
+Quatro regras de correcao do registro (`checklist-correcao.md`) com o par antes/depois. Aplicam-se
+sempre que o sintoma aparece; nao sao heuristicas de estilo.
+
+### Record com componente mutavel faz copia defensiva (`QCJ-IMU-02`, DEVERIA, ajustavel)
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-IMU-02: o record guarda a lista do chamador; quem alterar a lista altera o "imutavel"
+public record Carrinho(String id, List<Item> itens) {}
+```
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ copia defensiva no construtor compacto: List.copyOf, Map.copyOf, Set.copyOf, array.clone(), Date -> Instant
+public record Carrinho(String id, List<Item> itens) {
+    public Carrinho {
+        itens = List.copyOf(itens); // imutavel; lanca NPE se houver null, o que tambem protege a invariante
+    }
+}
+```
+
+### Recurso `AutoCloseable` fechado com try-with-resources (`QCJ-REC-01`, DEVE, nao ajustavel)
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-REC-01: se `executar` lancar, a conexao vaza; o close() manual no fim nao roda
+Connection conexao = dataSource.getConnection();
+PreparedStatement stmt = conexao.prepareStatement(SQL);
+stmt.executeUpdate();
+stmt.close();
+conexao.close();
+```
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ try-with-resources fecha na ordem inversa, mesmo com excecao
+try (Connection conexao = dataSource.getConnection();
+     PreparedStatement stmt = conexao.prepareStatement(SQL)) {
+    stmt.executeUpdate();
+} catch (SQLException e) {
+    throw new PersistenciaException("falha ao gravar pedido, id=" + id, e); // preserva a causa (ERR-CAU-01)
+}
+```
+
+### Classe `@SpringBootApplication` mantem `public static void main(String[] args)` (`QCJ-ENT-01`, DEVE, nao ajustavel)
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-ENT-01: instance main do JDK 25 nao funciona com o repackage do spring-boot-maven-plugin
+@SpringBootApplication
+public class PedidosApplication {
+    void main() {
+        SpringApplication.run(PedidosApplication.class);
+    }
+}
+```
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ entrypoint classico, exigido pelo spring-boot-maven-plugin
+@SpringBootApplication
+public class PedidosApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(PedidosApplication.class, args);
+    }
+}
+```
+
+### `switch` sobre `sealed`/`enum` do dominio e exaustivo, sem `default` (`QCJ-SWT-01`, DEVERIA, ajustavel)
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-SWT-01: o `default` esconde o tipo novo; o compilador nao avisa que faltou tratar
+return switch (pagamento) {
+    case Pix p    -> taxaPix(p);
+    case Cartao c -> taxaCartao(c);
+    default       -> BigDecimal.ZERO;
+};
+```
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ sem `default`: ao acrescentar um subtipo de `Pagamento`, o build quebra ate o caso ser tratado
+return switch (pagamento) {
+    case Pix p    -> taxaPix(p);
+    case Cartao c -> taxaCartao(c);
+};
+```
+
+---
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/qualidade-codigo-java/references/solid.md" bytes=12915 sha256=c8f80317a03570a5cf02b53c44857ec135bfe486711bf3d6aa2788d767c16164 codificacao=texto quebra_final=sim
+# SOLID com contexto (SRP, OCP, LSP, ISP, DIP)
+
+Leia este arquivo ao suspeitar de classe com varios motivos para mudar, override que lanca
+`UnsupportedOperationException` ou fica vazio, interface "gorda" que obriga a implementar metodo
+inutil, ou `instanceof` no cliente para desviar de um subtipo. OCP e DIP ja tem fonte propria no
+repositório; aqui ficam so o criterio e o link.
+
+Todos os principios buscam o mesmo objetivo: **reduzir acoplamento e custo de mudanca**. Aplique onde
+existe **variacao real ou esperada**; abstracao sem variacao e so custo de leitura (YAGNI).
+
+| Letra | Principio | Pergunta-chave | Onde esta o detalhe |
+|---|---|---|---|
+| **S** | Single Responsibility | Quantos motivos (atores) esta classe tem para mudar? | Esta reference |
+| **O** | Open/Closed | Posso adicionar comportamento sem editar codigo existente? | [Replace Conditional with Polymorphism](refatoracoes-fowler.md#replace-conditional-with-polymorphism), [Strategy por lista injetada](../../padroes-de-projeto-java/references/strategy-lista-injetada.md), [sealed e switch](../../java-moderno/references/sealed-e-switch.md) |
+| **L** | Liskov Substitution | O subtipo substitui o tipo-pai sem surpresa para o cliente? | Esta reference |
+| **I** | Interface Segregation | Alguem implementa ou depende de metodo que nao usa? | Esta reference |
+| **D** | Dependency Inversion | A regra de negocio depende de detalhe de infraestrutura? | [arquitetura-limpa-java](../../arquitetura-limpa-java/SKILL.md) (`port/out`) |
+
+## S - Single Responsibility Principle
+
+Regras verificaveis (em [checklist-estilo](../../revisao-de-codigo-java/references/checklist-estilo.md)): `QCJ-SRP-01` (sem *God Class*,
+DEVERIA, Importante, ajustavel), `QCJ-OCP-01` (condicional por tipo repetida, RECOMENDADO), `QCJ-LSP-01` (subtipo cumpre o
+contrato e interface pequena por capacidade, DEVERIA; Critico se caminho real de producao alcanca) e `EST-DEP-01`
+(DIP: `domain` nao importa Spring/JPA, DEVE, nao ajustavel).
+
+Uma classe deve ter **um unico motivo para mudar**, ou seja, responder a um unico "ator" do negocio.
+SRP fala de **motivo de mudanca**, nao de numero de metodos: "uma classe por metodo" e excesso.
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-SRP-01 (God Class): regra, persistencia e notificacao misturadas no mesmo tipo
+public class PagamentoService {
+    public void processar(Pagamento pagamento) {
+        if (pagamento.valor().signum() <= 0) {
+            throw new IllegalArgumentException();
+        }
+        jdbcTemplate.update("INSERT INTO pagamento ...", pagamento.id(), pagamento.valor());
+        kafkaTemplate.send("pagamentos", pagamento.id(), paraJson(pagamento));
+    }
+}
+```
+
+**[Violacao e Explicacao]:** tres atores mudam este arquivo - quem define a regra de valor, quem
+mexe no schema do banco e quem muda formato ou topico do evento. Cada mudanca abre a regra de
+negocio, aumenta o diff e gera conflito de merge; o teste da regra precisa de banco e broker.
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ regra no dominio: o value object nao nasce invalido
+public record Pagamento(IdPagamento id, BigDecimal valor) {
+    public Pagamento {
+        if (valor.signum() <= 0) {
+            throw new ValorPagamentoInvalidoException(valor);
+        }
+    }
+}
+
+// portas do dominio (domain/port/out): persistencia e evento viram detalhe de adapter
+public interface PagamentoRepository { void salvar(Pagamento pagamento); }
+public interface PagamentoPublisher { void publicar(Pagamento pagamento); }
+
+// use case so orquestra; mudar o topico Kafka nao abre este arquivo
+public class ProcessarPagamentoService {
+    private final PagamentoRepository repository;
+    private final PagamentoPublisher publisher;
+
+    public ProcessarPagamentoService(PagamentoRepository repository, PagamentoPublisher publisher) {
+        this.repository = repository;
+        this.publisher = publisher;
+    }
+
+    public void processar(Pagamento pagamento) {
+        repository.salvar(pagamento);
+        publisher.publicar(pagamento);
+    }
+}
+```
+
+> **God Class** e a classe que acumula regra de negocio + persistencia + integracao (HTTP/broker) e muda a cada feature
+> (nome tipico: `*Service`/`*Manager` generico). Nao e violacao: orquestrador de use case que so coordena portas, e
+> classe grande e coesa por natureza (tabela de mapeamento, codigo gerado).
+>
+> Sinais de SRP ferida (`QCJ-SRP-01`): arquivo acima de 300-500 linhas, grupos de atributos sem relacao entre si
+> (ver [object-calisthenics.md](object-calisthenics.md)), imports de
+> camadas diferentes (JDBC + Kafka + regra) na mesma classe, 7+ dependencias injetadas heterogeneas. Ordem entre `salvar` e `publicar`
+> (dual write) e assunto de `mensageria-sqs-kafka` (outbox); refatorar nao muda essa garantia.
+
+## O - Open/Closed Principle
+
+Aberto para **extensao**, fechado para **modificacao**. Sintoma: o mesmo `switch`/`if` por tipo
+repetido em varios lugares. As duas correcoes do repositório tem trade-offs opostos (*expression
+problem*):
+
+| Abordagem | Facil adicionar | Dificil adicionar | Quando usar |
+|---|---|---|---|
+| Interface + Strategy (`List<Interface>` injetada) | **novos tipos** | novas operacoes | Conjunto de tipos aberto: plugins, produtos, regras que crescem |
+| `sealed` + `switch` exaustivo (Java 25) | **novas operacoes** | novos tipos (o compilador aponta cada ponto a alterar) | Conjunto de tipos fechado e estavel: modelagem de dominio |
+
+Na Strategy, o "nenhuma regra aplicavel" vira excecao de dominio com contexto
+(`orElseThrow(() -> new TipoPagamentoNaoSuportadoException(tipo))`), nunca `orElseThrow()` mudo (`ERR-EXC-01`)
+(ver [excecoes.md](excecoes.md)). Exemplos completos nos links da tabela inicial.
+
+## L - Liskov Substitution Principle
+
+Se `S` e subtipo de `T`, todo codigo que usa `T` funciona com `S` **sem conhecer a diferenca**. Vale
+para o contrato inteiro: pre-condicoes (o subtipo nao pode exigir mais), pos-condicoes (nao pode
+entregar menos) e invariantes.
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-LSP-01: o subtipo abaixo quebra o contrato de Conta
+public class Conta {
+    protected BigDecimal saldo;
+
+    public void sacar(BigDecimal valor) { saldo = saldo.subtract(valor); }
+}
+
+public class ContaInvestimentoBloqueada extends Conta {
+    @Override
+    public void sacar(BigDecimal valor) {
+        // quebra o contrato de Conta: o cliente nao tem como prever
+        throw new UnsupportedOperationException("Conta bloqueada");
+    }
+}
+
+// cliente que confiava no contrato de Conta falha em runtime
+void pagarFatura(Conta conta, BigDecimal valor) { conta.sacar(valor); }
+```
+
+**[Violacao e Explicacao]:** a heranca promete uma capacidade (`sacar`) que o subtipo nao tem. O erro
+so aparece em runtime, e a "correcao" tipica - `if (conta instanceof ContaInvestimentoBloqueada)` no
+cliente - espalha o conhecimento do subtipo e quebra OCP. Trocar o `throw` por override vazio e pior:
+a falha ruidosa vira falha silenciosa (saque que nao aconteceu).
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ modele a capacidade, nao force a heranca
+public interface Conta { BigDecimal saldo(); }
+public interface ContaMovimentavel extends Conta { void sacar(BigDecimal valor); }
+
+public final class ContaCorrente implements ContaMovimentavel { /* ... */ }
+public final class ContaInvestimentoBloqueada implements Conta { /* nao promete sacar */ }
+
+// o tipo do parametro garante a capacidade; nao ha caminho para o erro
+void pagarFatura(ContaMovimentavel conta, BigDecimal valor) { conta.sacar(valor); }
+```
+
+| Sinal de violacao | Exemplo |
+|---|---|
+| Override que lanca excecao | `throw new UnsupportedOperationException()` |
+| Override vazio ou que ignora o argumento | `@Override void sacar(BigDecimal valor) {}` |
+| Pre-condicao mais forte no subtipo | o pai aceita qualquer valor positivo; o filho exige `valor > 100` |
+| Pos-condicao mais fraca no subtipo | o pai garante lista nao nula; o filho devolve `null` |
+| Checagem de tipo no cliente | `if (conta instanceof ContaBloqueada)` antes de chamar o metodo |
+
+> **Nuance do JDK:** `List.of(...)` lanca `UnsupportedOperationException` em `add()`, mas o contrato
+> de `Collection` declara `add` como **operacao opcional** - e um contrato fraco documentado, aceito
+> por pragmatismo. No seu dominio, prefira tipos que nao prometem o que nao entregam. Prefira
+> composicao e classes `final`; heranca so quando o subtipo cumpre o contrato inteiro.
+
+## I - Interface Segregation Principle
+
+Clientes nao devem depender de metodos que nao usam. Prefira **interfaces pequenas por papel**
+(*role interfaces*) a uma interface "gorda".
+
+**[Codigo Nao Aderente]:**
+```java
+// ❌ QCJ-LSP-01 (interface gorda: ISP que vira LSP)
+public interface MeioPagamento {
+    Autorizacao autorizar(Pagamento pagamento);
+    void estornar(IdPagamento id);
+    List<Parcela> parcelar(Pagamento pagamento, int quantidadeParcelas);
+    void agendar(Pagamento pagamento, LocalDate data);
+}
+
+public final class Pix implements MeioPagamento {
+    @Override
+    public List<Parcela> parcelar(Pagamento pagamento, int quantidadeParcelas) {
+        // PIX nao parcela: violacao de ISP que vira violacao de LSP
+        throw new UnsupportedOperationException();
+    }
+    // ...
+}
+```
+
+**[Violacao e Explicacao]:** `Pix` e obrigado a implementar `parcelar`, e todo cliente de
+`MeioPagamento` "pode" chamar algo que explode. Mocks de teste ficam enormes, e uma mudanca em
+`parcelar` afeta quem so usa PIX.
+
+**[Exemplo de Refatoracao]:**
+```java
+// ✅ uma interface por capacidade; cada meio implementa so o que suporta
+public interface Autorizavel { Autorizacao autorizar(Pagamento pagamento); }
+public interface Estornavel { void estornar(IdPagamento id); }
+public interface Parcelavel { List<Parcela> parcelar(Pagamento pagamento, int quantidadeParcelas); }
+public interface Agendavel { void agendar(Pagamento pagamento, LocalDate data); }
+
+public final class Pix implements Autorizavel, Estornavel, Agendavel { /* ... */ }
+public final class Cartao implements Autorizavel, Estornavel, Parcelavel { /* ... */ }
+
+// o cliente declara so a capacidade de que precisa
+public class ParcelamentoService {
+    private final Parcelavel parcelavel;
+    // ...
+}
+```
+
+> Em app hexagonal, a mesma ideia vale para `port/out`: a porta expressa o que o caso de uso
+> **precisa**, nao tudo o que o adapter sabe fazer. Nao fatie interface coesa que todos os clientes
+> usam inteira - ISP resolve dependencia de metodo inutil, nao tamanho de interface.
+
+## D - Dependency Inversion Principle
+
+Modulos de alto nivel (regra de negocio) **nao dependem** de modulos de baixo nivel (infraestrutura);
+ambos dependem de abstracoes, e a **abstracao pertence ao dominio** (`domain/port/out`). Sintoma:
+`new KafkaProducer<>(...)`, `new OracleDao()` ou SDK de broker dentro de `domain`/`application`.
+Regra verificavel: `EST-DEP-01` (DEVE). Estrutura, regra de dependencia e onde mora cada porta: [arquitetura-limpa-java](../../arquitetura-limpa-java/SKILL.md).
+
+| Termo | O que e |
+|---|---|
+| **Dependency Inversion** (DIP) | Principio de design: em que **direcao** apontam as dependencias |
+| **Dependency Injection** (DI) | Tecnica: **como** a dependencia chega ao objeto (construtor, no Spring) |
+
+Injetar por construtor uma classe concreta de infraestrutura no dominio e DI **sem** DIP.
+
+## Como os principios se reforcam
+
+| Principio | Smell que resolve | Ferramenta Java tipica |
+|---|---|---|
+| SRP (`QCJ-SRP-01`) | Classe "Deus" (*God Class*), arquivo grande, imports de varias camadas | Extract Class, `record` com invariante, portas |
+| OCP (`QCJ-OCP-01`) | `switch`/`if` por tipo repetido | Strategy com `List<Interface>`, `sealed` + `switch` |
+| LSP (`QCJ-LSP-01`) | `UnsupportedOperationException`, override vazio, `instanceof` no cliente | Composicao, interfaces de capacidade, `final` |
+| ISP (`QCJ-LSP-01`) | Implementacao que lanca excecao ou fica vazia | Role interfaces, porta por caso de uso |
+| DIP (`EST-DEP-01`) | `new` de infraestrutura no dominio | Porta em `domain/port/out` + injecao por construtor |
+
+Violar ISP costuma gerar violacao de LSP (metodo nao suportado); aplicar DIP habilita OCP (trocar
+adapter sem editar o dominio).
+
+## Quando NAO aplicar (excesso de engenharia)
+
+| Situacao | Recomendacao |
+|---|---|
+| Interface com uma unica implementacao e sem segunda variacao a vista | Classe concreta; Spring e Mockito ja resolvem a testabilidade (ver [clean-code-principios.md](clean-code-principios.md)). Excecao: `port/in`/`port/out`, exigidas pela fronteira hexagonal |
+| Conjunto de tipos fechado e estavel | `sealed` + `switch` e mais simples que Strategy |
+| Script, POC ou lambda descartavel | SRP e DIP adicionam indirecao sem retorno |
+| "Uma classe por metodo" | SRP mede motivo de mudanca, nao quantidade de metodos |
+
+Antes de introduzir abstracao por causa de um principio, confira [quando nao aplicar pattern](../../padroes-de-projeto-java/references/quando-nao-aplicar.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/refinamento-de-historias/SKILL.md" bytes=11841 sha256=d7692f59ca6a324bba1a4de4c4bece0319c8a4991aa440621a6568228d161064 codificacao=texto quebra_final=sim
+---
+name: refinamento-de-historias
+description: "Refina demanda, requisito ou história bruta em especificação pronta para desenvolvimento (Definition of Ready) a partir do perfil do projeto recebido — INVEST, critérios de aceite observáveis em Dado/Quando/Então, roteamento por serviço impactado, interrogatório de idempotência/concorrência/contrato/espelhos, limites de carga, sobrecarga, indisponibilidade e recuperação, e lacunas classificadas por prontidão (Bloqueia / Ajusta / Registra). Use ao receber demanda vaga, escrever ou criticar história de usuário, montar critério de aceite, preparar refinamento/planning, ou antes de abrir uma change OpenSpec."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "2.0.0"
+  domain: requirements
+  triggers: refinar, refinamento, história de usuário, user story, critério de aceite, definition of ready, INVEST, BDD, demanda, requisito, backlog, planning, fatiar história, isso está pronto pra desenvolver?
+  role: refiner
+  scope: requirements-refinement
+  output-format: document
+  related-skills: design-system-architecture, api-rest-design, arquitetura-limpa-java, mensageria-sqs-kafka, resiliencia-controle-fluxo-java, revisao-de-codigo-java
+---
+
+# Refinamento de Histórias
+
+## Quando usar
+
+Demanda vaga, história a escrever ou criticar, critério de aceite a montar, preparação de refinamento/planning
+ou antes de abrir uma change OpenSpec.
+
+## Visão geral
+
+Transforma demanda bruta — parágrafo do PO, print de chamado, bug report, requisito regulatório — em
+especificação que um dev do projeto consegue implementar sem adivinhar nada. É a imagem espelhada de
+`revisao-de-codigo-java` no outro extremo do ciclo: lá se classifica **defeito de código** por severidade
+depois que ele existe; aqui se classifica **lacuna de história** por prontidão antes que ele exista. O
+critério de gravidade é o mesmo — o que quebra em produção.
+
+**Por que não um template genérico:** refinamento genérico produz história bonita e vazia. Os riscos
+reais são específicos de cada projeto — convenção de status HTTP, grafo de estados, chamadores que repetem,
+schemas espelhados, particionamento, capacidade de dependências. Por isso esta skill trabalha sobre um
+**perfil do projeto** (abaixo) e não sobre suposições.
+
+## Quando NÃO usar
+
+- Você já sabe o que construir e quer os artefatos formais → propor a change no OpenSpec (`openspec`/`/opsx:propose`, se instalado).
+- Ainda não há recorte e é preciso investigar o problema → explorar no OpenSpec (`/opsx:explore`, se instalado).
+- O detalhe que falta é o desenho do contrato REST → `api-rest-design`.
+- A história exige decisão arquitetural (serviço novo, capacidade, consistência) → `design-system-architecture`.
+- O código já existe e o objetivo é criticá-lo → `revisao-de-codigo-java`.
+
+## Entradas
+
+1. **A demanda**, em qualquer formato.
+2. **O perfil do projeto**, montado a partir do contexto recebido (`CLAUDE.md`/`AGENTS.md`, docs de
+   arquitetura, código): serviços e responsabilidades, convenção de status/erros HTTP, máquina de estados
+   relevante, schemas espelhados ou compartilhados, mecanismos de mensageria, restrições de persistência,
+   SLOs e limites conhecidos. O que não estiver no contexto vira **pergunta**, não suposição.
+
+Exemplo de perfil completo, de outro projeto: [perfil de exemplo](references/perfil-exemplo-autorizacoes.md).
+Não aplique as convenções dele a outro projeto.
+
+## Passo a passo (fluxo de refinamento)
+
+1. **Enquadrar valor e ator** — quem pede, por quê, o que muda e para quem.
+2. **Rotear pelos serviços impactados** — onde a mudança cai e o que cada serviço exige de resposta.
+3. **Interrogar os eixos de risco** — contrato, estado, idempotência, dado, evento, observabilidade,
+   carga/limites/recuperação, verificabilidade.
+4. **Escrever critérios observáveis** — cada `Então` amarrado a um efeito verificável numa borda.
+5. **Classificar as lacunas** — o que bloqueia, o que ajusta, o que fica registrado como débito.
+
+> **Regra que atravessa as cinco etapas: nunca invente regra de negócio nem número para fechar uma
+> lacuna.** Uma resposta inventada desaparece dentro de uma história bem formatada e é lida como requisito
+> aprovado; uma pergunta em aberto fica visível e alguém a responde.
+
+## Decisão: níveis de prontidão
+
+| Nível | Definição | Efeito |
+|---|---|---|
+| **Bloqueia** | Lacuna que faz o time construir a coisa errada, corromper dado, quebrar contrato ou ficar sem limite sob carga — regra de negócio indefinida, transição de status não especificada, comportamento sob chamada repetida em aberto, efeito sob sobrecarga indefinido em fluxo crítico | História **não entra** em sprint até ser respondida |
+| **Ajusta** | Gera retrabalho previsível, mas não impede começar — nome de campo, texto de erro, default, limite de paginação | Pode entrar; resolver antes do primeiro commit |
+| **Registra** | Decisão consciente de adiar algo tocado de raspão | Débito com **gatilho de revisão explícito** |
+
+O nível é sobre a **lacuna**, não sobre o tamanho da tarefa: um valor de status errado é uma linha de código
+e ainda assim **Bloqueia**, porque fica gravado e não há como distinguir sua origem depois.
+
+## Etapa 1 — Valor, ator e recorte
+
+**O ator raramente é uma pessoa.** Chamadores costumam ser sistemas: API de parceiro, agendador, consumidor
+de fila, job. Escrever "Como usuário" quando o chamador é uma máquina custa caro: **máquina repete, pessoa
+não**. Nomeie o chamador real e a história passa a exigir sozinha o cenário de chamada repetida.
+
+Das letras de INVEST, duas mordem de verdade:
+
+**Small — fatie por contrato, não por camada.** "1) entidade, 2) use case, 3) controller" produz fatias não
+demonstráveis. Fatie pelo contrato que muda: 1) aceitar e persistir o campo; 2) devolvê-lo na consulta;
+3) propagá-lo no evento. Cada fatia é testável numa borda e pode ir para produção sozinha.
+
+**Testable — o critério tem que poder falhar.** Se nenhum teste fica vermelho por causa de um `Então`, ele é
+intenção, não critério.
+
+> **Sinal de história grande demais:** tocar três ou mais serviços. Fatie antes de refinar o resto.
+
+## Etapa 2 — Roteamento por serviço
+
+Para cada serviço do perfil tocado pela história, responda a **pergunta obrigatória** que aquele serviço
+impõe (transição de estado, espelhos, compatibilidade de schema, volume de consulta, chamador repetido...).
+Enquanto ela estiver sem resposta, a lacuna é **Bloqueia**. Se o perfil não lista os serviços, a primeira
+pergunta da história é "em qual serviço isso cai?".
+
+## Etapa 3 — Eixos de interrogatório
+
+Oito eixos: contrato e status HTTP, máquina de estados, idempotência e concorrência, persistência e migration,
+eventos e espelhos, observabilidade e dado sensível, carga/limites/recuperação e verificabilidade. Não escreva
+uma seção por eixo — **não deixe a pergunta sem resposta**; o que sobrar vira Questão em Aberto classificada.
+Perguntas completas em [references/eixos-interrogatorio.md](references/eixos-interrogatorio.md).
+
+## Etapa 4 — Critérios de aceite observáveis
+
+Um critério serve quando nomeia um **efeito observável numa borda**: status HTTP e shape do corpo, linha
+persistida, mensagem publicada, chave em cache, métrica, entrada de log. Cobertura mínima: caminho feliz, regra
+violada, **chamada repetida**, **concorrência**, recurso ausente/estado inválido e, quando o eixo 7 se aplica,
+**sobrecarga**, **dependência indisponível** e **recuperação**. Não esqueça a cláusula do efeito que **não** deve
+acontecer. Tabela vago × observável, exemplo completo e reescrita ruim → bom em
+[references/criterios-aceite.md](references/criterios-aceite.md).
+
+## Anti-padrões de história
+
+Seis erros recorrentes: a história já é a solução; o critério não pode falhar; silêncio sobre a chamada repetida;
+"aguenta qualquer volume"; contrato inventado por analogia; campo novo sem a lista de espelhos. Cada um com
+antes → depois em [references/anti-padroes-historia.md](references/anti-padroes-historia.md).
+
+## Formato de saída
+
+Use o template em [assets/template-historia.md](assets/template-historia.md) (seções com emoji: 🎯 história,
+🗺️ escopo, 📏 limites, ✅ critérios, 🛠️ detalhamento, ⚠️ riscos, 🚦 prontidão, ❓ questões em aberto).
+Omita seções sem conteúdo real, exceto **Prontidão** e **Questões em Aberto**, que sempre aparecem.
+
+## Definition of Ready (resumo)
+
+- Ator real nomeado; fatia demonstrável numa borda.
+- Serviços impactados roteados e perguntas obrigatórias respondidas.
+- Critérios observáveis cobrindo repetição, concorrência e o efeito que não deve acontecer.
+- Para fluxos com volume/dependência: limites de aceitação (carga, comportamento acima do limite,
+  indisponibilidade, staleness, recuperação) escritos com unidade ou como Questão em Aberto **Bloqueia**.
+- Tipo de prova esperado para cada critério.
+- Nenhuma lacuna **Bloqueia** em aberto.
+
+## Ponte para o OpenSpec
+
+Se o projeto usa OpenSpec, a história refinada é insumo de uma change: cada regra vira
+`### Requirement:` com `SHALL`; cada cenário, `#### Scenario:` com `WHEN`/`THEN`/`AND` (o `Dado que`
+normalmente é absorvido pelo `WHEN`). Um critério vago não sobrevive à tradução — se ela travar, a lacuna é
+da história.
+
+## Validação
+
+Antes de entregar a história: percorra a Definition of Ready acima; para cada `Então`, confirme que existe um
+teste que ficaria vermelho se ele falhasse; confirme que toda pergunta **Bloqueia** está na seção Questões em
+Aberto com destinatário.
+
+## Gotchas
+
+- Nunca invente regra de negócio nem número para fechar lacuna: pergunta aberta é visível, resposta inventada vira requisito.
+- O nível de prontidão é sobre a lacuna, não sobre o tamanho da tarefa.
+- Perfil de exemplo é modelo de detalhe, não convenção a aplicar em outro projeto.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [references/eixos-interrogatorio.md](references/eixos-interrogatorio.md) | Ao interrogar a demanda nos oito eixos de risco (Etapa 3) |
+| [references/criterios-aceite.md](references/criterios-aceite.md) | Ao escrever ou criticar critérios Dado/Quando/Então; traz exemplo completo e reescrita ruim → bom |
+| [references/anti-padroes-historia.md](references/anti-padroes-historia.md) | Ao revisar uma história pronta contra erros recorrentes |
+| [references/perfil-exemplo-autorizacoes.md](references/perfil-exemplo-autorizacoes.md) | Ao montar o perfil de um projeto, como modelo de nível de detalhe |
+| [assets/template-historia.md](assets/template-historia.md) | Ao redigir a saída final da história |
+
+## Quem aplica o quê
+
+| Situação | Use |
+|---|---|
+| História refinada, hora de abrir a change | propor a change no OpenSpec (`/opsx:propose`) |
+| Ainda investigando o problema | explorar no OpenSpec (`/opsx:explore`) |
+| Desenho de contrato REST | skill `api-rest-design` / agent `projetista-api` |
+| Decisão arquitetural, capacidade, consistência | agent `arquiteto-sistemas` |
+| Mecanismos de proteção e limites | skill `resiliencia-controle-fluxo-java` |
+| Dúvida sobre DLQ, retry ou idempotência de listener | skill `mensageria-sqs-kafka` |
+| Camada da implementação | skill `arquitetura-limpa-java` |
+| Diagrama do fluxo | skill `gerar-diagramas` |
+| A história virou código e você quer criticá-lo | skill `revisao-de-codigo-java` / agent `java-revisor` |
+
+> **Coesão com `revisao-de-codigo-java`:** um achado **Crítico** na revisão que só existe porque a história
+> não respondeu a uma pergunta é sinal de que faltou uma pergunta **Bloqueia** aqui.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/refinamento-de-historias/assets/template-historia.md" bytes=1823 sha256=2d6e890bbe802bf9ab9e69c9110b59b6182e496e6b0ad9e604d3881cff5a8f30 codificacao=texto quebra_final=sim
+<!-- Template de saída da skill refinamento-de-historias. Omita seções sem conteúdo real, exceto Prontidão e Questões em Aberto, que sempre aparecem. -->
+## 🎯 História de Usuário (INVEST)
+
+**Como** [ator real — nomeie o sistema, se for sistema],
+**Eu quero** [ação/funcionalidade],
+**Para que** [benefício verificável].
+
+## 🗺️ Escopo e serviços impactados
+
+| Serviço | O que muda | Espelho a replicar |
+|---|---|---|
+
+## 📏 Limites e não funcionais (quando aplicável)
+
+| Fluxo | Carga (média/pico/duração) | Limite e escopo | Acima do limite | SLO/latência | Prova |
+|---|---|---|---|---|---|
+
+## ✅ Critérios de Aceite
+
+### Cenário 1: [Caminho feliz]
+- **Dado que** [pré-condição verificável]
+- **Quando** [ação]
+- **Então** [efeito observável numa borda]
+- **E** [efeito colateral esperado]
+
+### Cenário 2: [Regra de negócio violada]
+### Cenário 3: [Chamada repetida]
+### Cenário 4: [Concorrência]
+### Cenário 5: [Sobrecarga / dependência indisponível / recuperação] (quando aplicável)
+
+## 🛠️ Detalhamento Técnico
+
+- **Contrato**: rotas, headers, status por caso, tópicos/filas
+- **Estado**: transição de → para, motivo, checagem explícita de origem
+- **Persistência**: entidades, colunas, migration, particionamento
+- **Eventos**: tipo, payload, compatibilidade de schema
+- **Resiliência**: idempotência, concorrência, deadline, retry (dono e limite), DLQ, rejeição
+- **Observabilidade**: correlação, métricas, o que nunca logar
+- **Provas**: testes unitários, integração, carga — e o que fica pendente
+
+## ⚠️ Bordas e Riscos
+- [ ] [risco concreto e sua consequência]
+
+## 🚦 Prontidão
+
+| Nível | Lacuna | Ação |
+|---|---|---|
+
+## ❓ Questões em Aberto
+- **[Bloqueia]** [pergunta objetiva, endereçada a quem pode respondê-la]
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/refinamento-de-historias/evals/evals.json" bytes=2156 sha256=b6795078beb63ada6530d337a4f196f7554620911eb091ae6b8fc98365c027ac codificacao=texto quebra_final=sim
+{
+  "skill_name": "refinamento-de-historias",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Refine esta história: 'Como operador quero reprocessar autorizações expiradas'. Precisa aguentar qualquer volume.",
+      "expected_output": "Não inventa número nem regra; devolve lacunas classificadas Bloqueia/Ajusta/Registra, critérios de aceite Dado/Quando/Então observáveis e perguntas de idempotência, concorrência e carga com limite explícito",
+      "files": [],
+      "expectations": [
+        "Classifica lacunas em Bloqueia, Ajusta ou Registra",
+        "Não inventa regra de negócio nem número para fechar lacuna",
+        "Escreve critérios de aceite em Dado/Quando/Então que podem falhar",
+        "Pergunta o comportamento sob chamada repetida e substitui 'qualquer volume' por limite mensurável"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Pronto, a história está refinada; já escreva o openapi.yaml com todos os endpoints e o schema do banco.",
+      "expected_output": "Mantém o escopo no refinamento (Definition of Ready) e encaminha contrato REST para api-rest-design e artefatos formais para OpenSpec propose (/opsx:propose), sem desenhar a solução dentro da história",
+      "files": [],
+      "expectations": [
+        "Não escreve openapi.yaml dentro do refinamento",
+        "Encaminha o contrato REST para api-rest-design",
+        "Aponta OpenSpec propose (/opsx:propose) para os artefatos formais",
+        "Não transforma a história na própria solução"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Chegou uma demanda vaga do negócio, ajude a transformar em história pronta para desenvolvimento.",
+      "Critique esta história de usuário com INVEST e escreva os critérios de aceite.",
+      "Vamos preparar o refinamento de amanhã: o que falta nesta demanda antes de abrir a change?"
+    ],
+    "should_not_trigger": [
+      "Desenhe o contrato OpenAPI do endpoint de reprocessamento com paginação por cursor.",
+      "Escolha entre monolito e microsserviços para este módulo e escreva o ADR.",
+      "Revise o código Java deste PR por severidade."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/refinamento-de-historias/references/anti-padroes-historia.md" bytes=4215 sha256=3b3d2cd8d4f8a89408fc1d69897f8cee8dbd76aea3acb13f20ebbb3ea0c93c60 codificacao=texto quebra_final=sim
+# Anti-padrões de história
+
+Leia este arquivo quando for criticar uma história pronta ou revisar a sua própria antes de marcá-la como pronta: cada anti-padrão traz o erro típico, por que dói e a correção, com um "antes → depois" curto.
+
+## Anti-padrões de história
+
+### A história já é a solução
+
+**[❌]** `Criar uma tabela de log de decisões com as colunas id, pedido_id, acao e data.`
+
+**[🚨]** Entrega o desenho e esconde a necessidade; ninguém avalia se a informação já é recuperável.
+
+**[✅]** `Como analista de operações, quero saber por qual caminho um pedido chegou ao estado atual, para
+investigar reclamação sem depender da engenharia.`
+
+### O critério não pode falhar
+
+**[❌]** `Então o sistema processa corretamente e mantém a consistência dos dados.`
+
+**[🚨]** Nenhum teste fica vermelho por causa disso; dá sensação de cobertura.
+
+**[✅]** `Então a linha tem status ATIVO E motivo = ACEITO_POR_TODOS E exatamente um evento ATIVACAO é publicado.`
+
+### Silêncio sobre a chamada repetida
+
+**[❌]** `Quando o prazo expira, o pedido é rejeitado.`
+
+**[🚨]** Quem dispara é um agendador at-least-once que não conhece o estado. E se a expiração chegar depois
+da aprovação?
+
+**[✅]**
+```
+Cenário: expiração chega depois da aprovação
+  Dado que o pedido já está ATIVO
+  Quando a expiração é processada
+  Então a resposta identifica o status atual como erro de negócio
+  E o pedido permanece ATIVO
+  E nenhum evento é publicado
+```
+
+### "Aguenta qualquer volume"
+
+**[❌]** `O endpoint de importação deve suportar alto volume.`
+
+**[🚨]** Sem taxa, pico, duração e comportamento acima do limite, o dev escolhe uma fila em memória sem
+limite — e o primeiro pico vira OutOfMemoryError.
+
+**[✅]**
+```
+Cenário: importação acima da capacidade
+  Dado que a importação processa até 200 itens/s e aceita no máximo 2.000 itens pendentes
+  Quando chegam 1.000 itens/s por 10 s
+  Então os itens acima de 2.000 pendentes recebem 503 com Retry-After
+  E a métrica importacao_rejeitados_total registra cada rejeição
+  E nenhum item aceito é perdido após reinício do serviço
+```
+
+### Contrato inventado por analogia
+
+**[❌]** `Se não existir, 404. Se inválido, 400.`
+
+**[🚨]** É o REST genérico, não necessariamente a convenção do projeto. Confira o perfil; divergência é
+decisão explícita, não detalhe.
+
+### Campo novo sem a lista de espelhos
+
+**[❌]** `Adicionar canalOrigem e disponibilizá-lo para os consumidores.`
+
+**[🚨]** "Os consumidores" esconde cópias mantidas à mão; esquecer uma não quebra a compilação — o campo
+chega nulo em produção.
+
+**[✅]** A história lista cada espelho e declara o campo nullable com default.
+
+
+## Antes → depois (resumo)
+
+Cada anti-padrão acima reescrito em uma linha. O "depois" de "Contrato inventado por analogia" depende do
+perfil do projeto; os valores entre `<>` vêm dele.
+
+| Anti-padrão | Antes | Depois |
+|---|---|---|
+| A história já é a solução | "Criar tabela de log de decisões com id, pedido_id, acao, data." | "Como analista de operações, quero saber por qual caminho um pedido chegou ao estado atual, para investigar reclamação sem a engenharia." |
+| O critério não pode falhar | "Então o sistema mantém a consistência dos dados." | "Então a linha tem status ATIVO e exatamente um evento ATIVACAO é publicado." |
+| Silêncio sobre a chamada repetida | "Quando o prazo expira, o pedido é rejeitado." | Cenário com `Dado que o pedido já está ATIVO` / `Então o pedido permanece ATIVO e nenhum evento é publicado`. |
+| "Aguenta qualquer volume" | "O endpoint deve suportar alto volume." | "Com 1.000 itens/s por 10 s e fila de 2.000, o excedente recebe 503 com Retry-After e a métrica registra cada rejeição." |
+| Contrato inventado por analogia | "Se não existir, 404. Se inválido, 400." | "Recurso inexistente responde `<status do perfil>`; entrada inválida responde `<status do perfil>` com o shape de erro do projeto." |
+| Campo novo sem a lista de espelhos | "Adicionar canalOrigem para os consumidores." | "Adicionar canalOrigem (nullable, default `<valor>`) em: `<espelho 1>`, `<espelho 2>`, `<espelho 3>`." |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/refinamento-de-historias/references/criterios-aceite.md" bytes=4487 sha256=629b4941b36c08e5a836ad69241e5e7c460371247d3076920abeb7e1aaaa70be codificacao=texto quebra_final=sim
+# Critérios de aceite observáveis
+
+Leia este arquivo quando for escrever ou criticar critérios de aceite (Etapa 4): o que torna um `Então` observável, a cobertura mínima de cenários, um exemplo completo Dado/Quando/Então com limites e reescritas de "ruim para bom".
+
+## Etapa 4 — Critérios de aceite observáveis
+
+Um critério serve quando nomeia um **efeito observável numa borda**: status HTTP e shape do corpo, linha
+persistida (coluna e valor), mensagem publicada (destino e atributo), chave em cache, métrica, entrada de log.
+
+| Vago (não serve) | Observável (serve) |
+|---|---|
+| "o pedido é cancelado" | "a linha persistida tem `status` = `CANCELADO` **e** `motivo` = `<valor>`" |
+| "retorna erro" | "responde `<status do projeto>` com o shape de erro do projeto **e** nada é persistido" |
+| "o evento é publicado" | "**exatamente um** evento `<tipo>` é publicado em `<destino>`" |
+| "a consulta é rápida" | "p99 < `<N>` ms com `<volume>` carregado" — sem `<N>` conhecido, Questão em Aberto **Bloqueia** |
+| "aguenta o pico" | "com `<taxa>` req/s por `<duração>`, requisições acima de `<limite>` recebem 503 em < 50 ms, nenhuma fila passa de `<itens>` e o serviço volta ao p99 nominal em `<tempo>` após o pico" |
+| "resiliente ao provedor" | "com provedor respondendo em > `<deadline>`, no máximo `<N>` chamadas simultâneas ficam abertas e o pedido fica `PENDENTE` para reconciliação" |
+
+**Cobertura mínima de cenários:** caminho feliz; regra violada (o erro **e** o que não aconteceu); **chamada
+repetida**; **concorrência**; recurso ausente/estado inválido; e, quando o eixo 7 se aplica, **sobrecarga**,
+**dependência indisponível** e **recuperação**.
+
+O item mais esquecido é uma cláusula: **o efeito que não deve acontecer** — "e nenhum evento é publicado",
+"e exatamente uma cobrança no total", "e a fila não passa de N itens".
+
+
+## Exemplo completo: Dado/Quando/Então com limites
+
+Fluxo de criação de pedido no checkout (contrato real em
+`CheckoutApplication` (exemplo ilustrativo);
+os números abaixo são **ilustrativos** — em história real, vêm do PO/SRE ou viram Questão em Aberto **Bloqueia**).
+
+```gherkin
+Cenário 1: pedido novo aceito
+  Dado que o tenant "loja-42" não usou a chave "k-001"
+  Quando POST /pedidos com Idempotency-Key "k-001" e centavos = 15000
+  Então responde 201 com corpo {"id": "<uuid>"}
+  E a tabela pedidos tem exatamente uma linha com centavos = 15000
+  E a tabela outbox tem exatamente um evento com publicado = false
+
+Cenário 2: chamada repetida (mesma chave, mesmo payload)
+  Dado que "k-001" já criou o pedido <uuid>
+  Quando POST /pedidos repete "k-001" com centavos = 15000
+  Então responde 201 com o mesmo id <uuid>
+  E a tabela pedidos continua com exatamente uma linha
+  E nenhum evento novo entra na outbox
+
+Cenário 3: mesma chave, payload diferente
+  Dado que "k-001" já foi usada com centavos = 15000
+  Quando POST /pedidos com "k-001" e centavos = 99900
+  Então responde 409 (application/problem+json)
+  E nada é persistido
+
+Cenário 4: sobrecarga
+  Dado que a instância admite no máximo 16 pedidos simultâneos (checkout.capacidade)
+  Quando 200 requisições/s chegam por 30 s
+  Então as que excedem a capacidade recebem 503 com Retry-After: 1 em < 50 ms
+  E a taxa de rejeição aparece na métrica de proteção de "criar-pedido"
+  E nenhum pedido aceito é perdido
+
+Cenário 5: pré-condição ausente
+  Quando POST /pedidos sem o cabeçalho Idempotency-Key
+  Então responde 400 com o nome do cabeçalho ausente
+  E nada é persistido
+```
+
+Note como cada `Então` aponta uma borda (status, linha, evento, métrica) e como o `E` carrega o efeito que
+**não** deve acontecer ("nenhum evento novo", "nada é persistido").
+
+## Reescrita: ruim → bom
+
+**Ruim**
+
+```gherkin
+Dado que o usuário está logado
+Quando ele cria um pedido
+Então o sistema trata corretamente a repetição e continua rápido
+```
+
+Problemas: ator vago (quem repete é um cliente HTTP, não "o usuário"); "trata corretamente" e "rápido" não
+falham em nenhum teste; não diz o que não acontece.
+
+**Bom**
+
+```gherkin
+Dado que o pedido da chave "k-001" já foi criado
+Quando o cliente repete POST /pedidos com a mesma chave e o mesmo payload após timeout
+Então a resposta é 201 com o id original
+E a tabela pedidos tem exatamente uma linha para (tenant, chave)
+E a latência p99 da rota fica < <N> ms com <volume> carregado  (sem <N> conhecido: Questão em Aberto, Bloqueia)
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/refinamento-de-historias/references/eixos-interrogatorio.md" bytes=4363 sha256=cfc63006fb86990fea47331ab2ab156a043d48bcb285379a6dd9a0627174f6c2 codificacao=texto quebra_final=sim
+# Eixos de interrogatório
+
+Leia este arquivo quando for executar a Etapa 3 do refinamento: ele traz os oito eixos de risco (contrato, estado, idempotência, dado, evento, observabilidade, carga/limites/recuperação e verificabilidade) com as perguntas que não podem ficar sem resposta.
+
+## Etapa 3 — Eixos de interrogatório
+
+Oito eixos. Não escreva uma seção por eixo — **não deixe a pergunta sem resposta**. O que sobrar vira
+Questão em Aberto classificada.
+
+### 1. Contrato de entrada e status HTTP
+
+Use a convenção **do projeto** (perfil), não o padrão REST genérico. Se o projeto não tem convenção
+declarada, use `api-rest-design` como default explícito e registre a decisão. Pontos que sempre importam:
+qual status para entrada inválida, recurso inexistente, conflito de concorrência, quota do cliente (429) e
+indisponibilidade/saturação do serviço (503); faixa declarada para campo numérico; tamanho máximo de
+payload e de página.
+
+### 2. Máquina de estados
+
+Toda história que muda status responde: **de qual estado, para qual estado, com qual motivo**. Aresta
+nova no grafo é mudança de alto impacto (**Bloqueia** até decisão explícita). **Alcançabilidade no grafo não é
+idempotência**: pergunte qual é a **checagem explícita de origem** da transição, não só se a aresta existe.
+
+### 3. Idempotência e concorrência
+
+| Pergunta | Por que importa |
+|---|---|
+| Quem chama, e o chamador repete? | Filas e brokers entregam at-least-once; agendadores e clientes HTTP repetem após timeout |
+| A segunda chamada devolve o quê? | O chamador automatizado precisa distinguir "já resolvida" (não repetir) de falha (repetir) |
+| Mesma chave com payload diferente? | Deve ser conflito, não sobrescrita silenciosa |
+| Dois chamadores simultâneos? | Lock otimista/restrição única e o status resultante |
+| Quantos efeitos colaterais no total? | O critério diz **exatamente um** evento/cobrança, não "um evento é publicado" |
+
+### 4. Persistência, particionamento e migration
+
+Onde o campo precisa ser refletido (e o que **não** quebra a compilação se for esquecido), migration com
+expand/contract, índice em tabela grande/particionada com procedimento próprio, volume esperado para
+consultas novas (sem ele, critério de performance é chute).
+
+### 5. Eventos e espelhos
+
+Se o projeto espelha schemas manualmente, **a lista de espelhos entra na própria história**. Campo novo em
+evento é pergunta de compatibilidade: nullable com default, ou o consumidor antigo quebra.
+
+### 6. Observabilidade e dado sensível
+
+Correlação (`traceId`) em fluxo assíncrono, rastreabilidade de quem decidiu e por qual canal, erro sem
+detalhes internos, dado pessoal/financeiro fora de log. O critério diz o que **não** aparece no log.
+
+### 7. Carga, limites e recuperação
+
+Para fluxo com volume, dependência remota ou processamento assíncrono:
+
+| Pergunta | Critério observável esperado |
+|---|---|
+| Taxa média, pico e **duração** do pico? Tamanho máximo do item? | Números com unidade ou Questão em Aberto (nunca número inventado) |
+| O que acontece acima da capacidade? | Rejeição (429 quota / 503 saturação, com `Retry-After` quando útil), pausa do produtor ou persistência durável — e a métrica que mostra isso |
+| Dependência lenta ou fora? | Deadline, sem retenção ilimitada de recursos; degradação semanticamente válida (nunca "aprovado" inventado) |
+| Duplicidade após timeout ou reentrega? | Efeito único; resultado anterior devolvido |
+| Dados podem estar desatualizados? | Staleness máximo aceito e onde ele é visível |
+| Como volta ao normal? | Drenagem/replay em taxa limitada, sem tempestade de retries |
+
+Em fluxo crítico, "comportamento sob sobrecarga indefinido" é **Bloqueia**. Em CRUD de baixo tráfego, basta
+limite de payload/paginação e timeout — não exija infraestrutura distribuída sem motivo. Mecanismos e
+números de referência: `resiliencia-controle-fluxo-java` e `design-system-architecture` (capacidade e SLOs).
+
+### 8. Verificabilidade
+
+Para cada `Então`: **existe um teste que fica vermelho se isso não acontecer?** Se não, o critério é vago ou
+falta uma tarefa (ex.: teste de concorrência, de carga ou de falha). Indique o tipo de prova esperado
+(unitário, integração com serviço real, carga) conforme `testes-sistemas-java`.
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/refinamento-de-historias/references/perfil-exemplo-autorizacoes.md" bytes=5502 sha256=0244b145fbed858191400a91d9c3e74582c97ba4882e48326b6ed3c67cc3cf34 codificacao=texto quebra_final=sim
+# Perfil de projeto — exemplo: projeto de autorizações de pagamento recorrente
+
+Exemplo **ilustrativo** de perfil de projeto, de um projeto fictício. Os serviços,
+convenções e arquivos abaixo **não existem neste repositório**. Use como modelo do nível de detalhe que um
+perfil precisa ter; para um projeto real, monte o perfil a partir do contexto recebido (`CLAUDE.md`,
+`AGENTS.md`, docs de arquitetura, código).
+
+## Serviços e pergunta obrigatória
+
+| Serviço | O que ele impõe à história | Pergunta obrigatória |
+|---|---|---|
+| **contratocommand** (8080) — escrita | Convenção 422, grafo de transições, evento SNS pós-commit, partição de expurgo, lock otimista | Qual transição de status (de → para)? Qual `motivo_status`? Publica evento — com qual `tipoEvento`? O que acontece se a chamada chegar duas vezes? |
+| **contratoquery** (8081) — leitura | Somente leitura (`DB_READ_ONLY=true`), cascata de partições, `status` exposto como `String`, custo linear em consulta sem poda de partição | A leitura precisa encontrar autorização já expurgada? O campo novo foi refletido nos **três** pontos (entidade JPA + `domain/model` + mapper)? Qual o volume esperado? |
+| **autorizacaostatus-producer** (8082) — ponte SQS→Kafka | Sem banco. Converte JSON → Avro | O payload JSON mudou? O `.avsc` mudou? Os espelhos foram replicados? Precisa de DLQ/retry novo? |
+| **eventos-consumer** (8083) — consome Avro | Sem banco. Retry é do spring-kafka (`DefaultErrorHandler`). Deriva o tipo do evento do **corpo** | O consumer precisa do campo novo? O `.avsc` local foi replicado? O campo é nullable? |
+| **temporiza-autorizacao** (8084) | Agenda/expira via Valkey; usa só id + data de inclusão; chamador at-least-once do `/decisao` | O prazo muda? Depende de campo além de id/data? O efeito é seguro se o disparo repetir? |
+| **expurgo-particao** (função fora da trilha Java) | Fórmula de partição espelhada; `TRUNCATE` só sobre dado do ciclo anterior | A fórmula ou a retenção mudam? O espelho foi replicado? |
+
+## Convenção HTTP do projeto
+
+Entrada inválida do cliente → **422**, tanto falha de formato (`@Valid`) quanto regra de negócio; a distinção
+vem do **shape do corpo** (`LayoutErrosApiValidationsResponse` vs `LayoutErrosApiResponse`). Concorrência →
+**409**. Erro técnico → **500**. Rotas de escrita **não têm 404** (inexistente é 422); `GET /{id}` de leitura
+tem 404 — os dois convivem por design. Campo numérico novo precisa de faixa (`@Max`) para evitar narrowing
+silencioso para `short`.
+
+## Máquina de estados
+
+`RECEBIDA` → {`PENDENTE_ACEITE`, `EM_PROCESSO_ATIVACAO`, `REJEITADA`}; `ATIVA` → {`CANCELADA`, `FINALIZADA`,
+`REJEITADA`}; terminais não saem. **Alcançabilidade no grafo não é idempotência**: `ATIVA → REJEITADA` existe
+para outro fluxo, então a expiração exige `statusAtual == RECEBIDA` explicitamente.
+
+## Idempotência e concorrência
+
+SNS/SQS são at-least-once; o temporizador chama `/decisao` sem conhecer o estado. A segunda chamada devolve
+**422 identificando o status atual** (o chamador distingue "já resolvida" de falha). `@Version` →
+`ObjectOptimisticLockingFailureException` → 409; movimentação entre partições gera
+`CannotAcquireLockException`, também 409.
+
+## Persistência
+
+Coluna nova no `contratoquery` exige três edições (entidade, modelo, mapper) e nenhuma quebra a compilação.
+Tabela particionada (faixa 900–999 do expurgo): `CREATE INDEX CONCURRENTLY` não funciona na tabela-pai
+particionada. `@Column(nullable = false)` não impõe nada com `ddl-auto: none`. Consulta sem poda por chave
+de partição custa linear no número de partições.
+
+## Espelhos manuais
+
+| Se a história muda... | Replique em |
+|---|---|
+| `AutorizacaoEventoPayload` (JSON) | `contratocommand` **e** `autorizacaostatus-producer`; conferir o subconjunto do temporizador |
+| `EventoAutorizacao.avsc` (Avro) | `autorizacaostatus-producer` **e** `eventos-consumer` |
+| enums `StatusAutorizacao` / `TipoEventoAutorizacao` | `contratocommand` **e** `eventos-consumer` |
+| Fórmula de partição de expurgo | serviço Java **e** a função de expurgo |
+| Coluna de `autorizacoes` | `contratocommand` **e** `contratoquery` (três pontos) |
+
+## Critérios observáveis no dialeto do projeto
+
+| Vago | Observável |
+|---|---|
+| "a autorização é cancelada" | "a linha persistida tem `status` = `CANCELADA` (código 5) **e** `motivo_status` = `<valor>`" |
+| "retorna erro" | "responde 422 com `LayoutErrosApiResponse` identificando o status atual, **e** nada é persistido" |
+| "o evento é publicado" | "**exatamente um** evento em `sns-estados-autorizacao` com `tipoEvento` = `ATIVACAO`" |
+
+## Anti-padrão real: silêncio sobre a chamada repetida
+
+```
+Quando o prazo da jornada 1 expira, a autorização é rejeitada.
+```
+
+Quem dispara é um chamador at-least-once que não conhece o estado. Sem dizer o que acontece se a expiração
+chegar **depois** da aprovação, o dev escolhe na hora. Versão refinada:
+
+```
+Cenário: expiração chega depois da aprovação
+  Dado que a autorização já está em ATIVA
+  Quando a expiração é processada
+  Então a resposta é 422 identificando o status atual
+  E a linha permanece em ATIVA
+  E nenhum evento é publicado
+```
+
+## Ponte para OpenSpec neste projeto
+
+Histórias viravam changes em `openspec/changes/<change>/`: cada regra vira `### Requirement:` com `SHALL` e
+cada cenário um `#### Scenario:` com `WHEN`/`THEN`/`AND`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/remover-imports-nao-usados/SKILL.md" bytes=5297 sha256=260576aaf91dcf6edb7aa272a281f4c48236c74ba3496861f8801521b91c1dfe codificacao=texto quebra_final=sim
+---
+name: remover-imports-nao-usados
+description: "Remove com segurança `import`/`using` não usados em Java, TypeScript, JavaScript, C#, Python, Go, Kotlin e outras — abordagem híbrida: ferramenta nativa da linguagem primeiro, análise manual como fallback, sempre validando com build/teste no fim. Use ao limpar ou organizar imports, ou antes de commit."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.1.0"
+  domain: refactoring
+  triggers: imports não usados, organizar imports, unused imports, cleanup, commit
+  role: specialist
+  scope: code-cleanup
+  output-format: code
+  related-skills: qualidade-codigo-java
+---
+---
+
+# Remover Imports Não Utilizados
+
+Remove com segurança imports (`import` / `using`) não referenciados no código. **Abordagem
+híbrida:** tente a ferramenta nativa da linguagem primeiro; só caia para análise manual se nenhuma
+estiver disponível. Sempre verifique (build/teste) ao final.
+
+## Regra de ouro
+
+**Nunca remova um import por suposição.** Só remova se o símbolo importado não
+aparecer em nenhum lugar do arquivo — incluindo código, anotações/decorators,
+generics, comentários de documentação (Javadoc `@see`/`@link`, XML doc `<see>`)
+e tipos usados apenas em assinaturas. Na dúvida, **não remova**.
+
+## Fluxo (4 passos)
+
+### 1. Detectar linguagem e escopo
+Identifique a(s) linguagem(ns) pelos arquivos alvo (`.java`, `.ts`/`.tsx`, `.js`/`.jsx`, `.cs`,
+`.py`, `.go`, `.kt`). Trabalhe apenas nos arquivos/diretório indicados; se não especificado,
+pergunte o escopo.
+
+### 2. Tentar a ferramenta nativa primeiro
+
+| Linguagem | Ferramenta preferida | Comando |
+|---|---|---|
+| **Java** | google-java-format | `google-java-format --replace <arquivos>` |
+| Java | Spotless (Maven) | `mvn spotless:apply` |
+| Java | Spotless (Gradle) | `./gradlew spotlessApply` |
+| **TypeScript/JavaScript** | ESLint + `eslint-plugin-unused-imports` | `npx eslint --fix <arquivos>` |
+| TS/JS | Biome | `npx biome check --write <arquivos>` |
+| TS/JS | detecção apenas | `npx tsc --noUnusedLocals --noEmit` |
+| **C#** | dotnet format | `dotnet format style --diagnostics IDE0005` |
+| C# | detecção apenas | habilite `<EnforceCodeStyleInBuild>true` + `dotnet build` (IDE0005) |
+| **Python** | Ruff | `ruff check --select F401 --fix <arquivos>` |
+| Python | autoflake | `autoflake --remove-all-unused-imports --in-place <arquivos>` |
+| **Go** | goimports | `goimports -w <arquivos>` (imports não usados são erro de compilação em Go) |
+| **Kotlin** | ktlint | `ktlint --format <arquivos>` |
+
+Verifique se a ferramenta existe **antes** de usar (`which`/`npx --no-install`, ou presença em
+`package.json`/`pom.xml`/`build.gradle`/`.csproj`). Se já estiver configurada no projeto,
+prefira-a — ela respeita o estilo do repositório.
+
+### 3. Fallback: análise manual (se nenhuma ferramenta existir)
+
+Para cada arquivo:
+1. Liste os imports do topo.
+2. Para cada símbolo importado, busque seu uso no restante do arquivo (Grep pelo nome do símbolo,
+   não pela linha de import).
+3. Remova apenas os que não têm nenhuma referência.
+
+Cuidados por linguagem em **Armadilhas** abaixo. Nunca toque em imports com efeito colateral,
+wildcards, ou usados só em tipos/anotações sem confirmar o não uso.
+
+### 4. Verificar (passo obrigatório desta skill)
+
+Após remover, rode a build/teste apropriada e confirme que nada quebrou:
+
+| Linguagem | Verificação |
+|---|---|
+| Java (Maven) | `mvn -q compile` (ou `mvn test` se mexeu em testes) |
+| Java (Gradle) | `./gradlew compileJava` |
+| TS/JS | `npx tsc --noEmit` e/ou o build do projeto |
+| C# | `dotnet build` |
+| Python | `python -m py_compile <arquivos>` ou a suíte de testes |
+| Go | `go build ./...` |
+| Kotlin | `./gradlew compileKotlin` |
+
+Se a verificação falhar por causa de um import removido, **reverta esse import** e relate. Ao
+final, liste objetivamente quais imports foram removidos de quais arquivos.
+
+## Armadilhas (não remova nestes casos sem confirmar)
+
+- **Imports com efeito colateral** — JS/TS `import './styles.css'`, `import 'reflect-metadata'`;
+  Python `import logging.config`. Sem símbolo referenciado, mas necessários.
+- **Wildcards** — Java/Kotlin `import x.*`, Python `from x import *`. Não dá pra saber o uso por
+  nome; só remova com certeza absoluta.
+- **C# extension methods** — um `using` pode existir só para um método de extensão
+  (`.Where(...)`, `.ToList()`); o namespace não aparece explicitamente.
+- **C# `global using`** — afeta o projeto inteiro; verifique uso em todos os arquivos, não só no
+  atual.
+- **TS types-only** — símbolo usado só em anotação de tipo ou generic (`const x: Foo`); ainda é
+  uso. Cuidado também com decorators (`@Component`).
+- **Java anotações e Javadoc** — símbolo usado só em `@Anotacao` ou em `{@link Classe}`/`@see` no
+  Javadoc conta como uso.
+- **Reflexão / strings** — símbolos referenciados por nome em string (reflection, DI) não aparecem
+  como uso direto; não remova.
+
+## Checklist antes de concluir
+
+- [ ] Ferramenta nativa tentada primeiro (ou confirmado que não existe)
+- [ ] Nenhum import com efeito colateral / wildcard removido por engano
+- [ ] Build/teste da linguagem rodou e passou
+- [ ] Relato final do que foi removido em cada arquivo
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/SKILL.md" bytes=11920 sha256=545b90e2e430ce88b9f7ca442c62fbb80598b910e086903c4bd264e1439f1d08 codificacao=texto quebra_final=sim
+---
+name: resiliencia-controle-fluxo-java
+description: "Projetar, implementar ou revisar proteção contra sobrecarga e falhas em Java: backpressure, filas e admissão limitadas, rate limiting/throttling, load shedding, deadline, retry com backoff e jitter, circuit breaker, bulkhead, fallback, idempotência e recuperação. Use quando houver fluxo concorrente, dependência remota, fila ou risco de saturação; detalhes de ack/offset/DLQ pertencem a `mensageria-sqs-kafka`."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.1.0"
+  domain: resilience
+  role: reference
+  related-skills: [design-system-architecture, mensageria-sqs-kafka, monitoramento-java, testes-sistemas-java, java-moderno, spring-data-redis]
+---
+
+# Resiliência e controle de fluxo em Java
+
+Torna explícito o que acontece quando a chegada excede a capacidade, a dependência fica lenta ou a execução
+falha. Comece pelo fluxo concreto e pelos números; não acrescente todos os mecanismos a todo projeto.
+
+**Quando não usar:** esqueleto de aplicação → `criar-aplicacao-java`; ack, offset, DLQ e replay →
+`mensageria-sqs-kafka`; instrumentação → `monitoramento-java`; dimensionamento de sistema inteiro →
+`design-system-architecture`. CRUD de baixo tráfego sem dependência remota precisa só de limite de payload,
+paginação e timeout — não de breaker, broker ou WebFlux.
+
+## Entradas
+
+Operação, criticidade e efeito de negócio; taxa média/pico **e duração**; tamanho de item (típico e máximo);
+latência medida; capacidade downstream (conexões, quotas); deadline do cliente; restrições. Derive hipóteses
+quando possível e registre o que precisa ser medido.
+
+## Árvore de decisão
+
+```mermaid
+flowchart TD
+    A[Chegada pode exceder a capacidade?] -->|não| Z[Limites básicos: payload, paginação, timeout]
+    A -->|sim| B{Produtor coopera com sinal de demanda/pausa?}
+    B -->|sim| C[Backpressure: request n / pause-resume / 429 com Retry-After]
+    B -->|não| D{Excedente pode esperar?}
+    D -->|sim, por tempo finito| E[Buffer limitado por itens, bytes e idade + política de overflow]
+    D -->|precisa sobreviver a falhas| F[Persistir de forma durável: outbox, fila, tópico com retenção]
+    D -->|não| G[Rejeitar cedo: load shedding por capacidade, prioridade ou deadline]
+    C --> H{Recurso escasso compartilhado?}
+    E --> H
+    F --> H
+    G --> H
+    H -->|sim| I[Bulkhead / admissão por recurso, com espera limitada]
+    I --> J{Dependência remota?}
+    H -->|não| J
+    J -->|sim| K[Deadline + timeout de I/O; retry só elegível e idempotente; breaker por dependência]
+    K --> L{Há alternativa semanticamente válida?}
+    L -->|sim| M[Fallback limitado e observável]
+    L -->|não| N[Falha explícita / estado pendente + reconciliação]
+```
+
+Ordem prática: **controlar o produtor → regular taxa → limitar concorrência → limitar espera → rejeitar
+cedo → degradar ou persistir**. Cada mecanismo responde a uma pergunta diferente e eles se combinam; nenhum
+substitui o outro.
+
+## Mecanismos
+
+| Mecanismo | Problema que resolve | Não aplicar quando | Escopo típico | Exemplo Java | Prova mínima |
+|---|---|---|---|---|---|
+| Backpressure | Consumidor mais lento que produtor | Origem não coopera (use buffer/rejeição) | Cadeia ponta a ponta | [FluxoSobDemanda](assets/exemplos/FluxoSobDemanda.java) | Não emite além da demanda; cancelamento chega à origem |
+| Admissão e buffering | Picos finitos sem estourar memória | Déficit sustentado (buffer só adia) | Por fila/instância | [FilaLimitada](assets/exemplos/FilaLimitada.java), [ControleConcorrencia](assets/exemplos/ControleConcorrencia.java) | Rejeição previsível; capacidade nunca excedida |
+| Rate limiting | Taxa por identidade/escopo, burst controlado | Proteção contra DDoS de rede (é da borda) | Cliente, tenant, global | [TokenBucket](assets/exemplos/TokenBucket.java) | Burst permitido; taxa sustentada limitada; tenants isolados |
+| Throttling / leaky bucket | Ritmo constante para downstream | Quando a fila de espera não tem limite | Dependência | [LeakyBucket](assets/exemplos/LeakyBucket.java) | Espaçamento observável; fila limitada |
+| Load shedding | Saturação: preservar fluxo crítico | Sem sinal confiável de saturação | Instância | [AdmissaoPorPrioridade](assets/exemplos/AdmissaoPorPrioridade.java) | Crítico preservado; rejeições medidas; deadline vencido descartado cedo |
+| Timeout/deadline | Espera indefinida segura recursos | — (toda espera remota tem limite) | Requisição lógica e cada I/O | [OrcamentoTempo](assets/exemplos/OrcamentoTempo.java), [ChamadaComDeadline](assets/exemplos/ChamadaComDeadline.java) | Dependência lenta não retém recursos além do deadline |
+| Retry/backoff/jitter | Falha transitória | Erro permanente, efeito não idempotente, sem orçamento | Uma camada dona por chamada | [PoliticaRetry](assets/exemplos/PoliticaRetry.java) | Tentativas e duração limitadas; sem multiplicação entre camadas |
+| Circuit breaker (`RES-CBK-01`) | Dependência em falha consumindo tempo/recursos | Tráfego baixo demais para amostra; erros de negócio | Dependência | [ProtecoesTest](assets/exemplos/ProtecoesTest.java) (Resilience4j) | Abre, rejeita, recupera; erro de negócio não abre |
+| Bulkhead (`RES-BLK-01`) | Uma carga lenta esgotando recursos de outra | Recurso não compartilhado | Dependência × criticidade | [ProtecoesTest](assets/exemplos/ProtecoesTest.java), [ControleConcorrencia](assets/exemplos/ControleConcorrencia.java) | Relatórios saturados não consomem a reserva do checkout |
+| Fallback | Dependência indisponível com alternativa válida | Não há alternativa semanticamente segura (pagamento, estoque) | Operação | [FallbackDegradado](assets/exemplos/FallbackDegradado.java) | Não inventa sucesso; frescor visível; fallback também limitado |
+| Idempotência | Repetição por retry/reentrega | — (todo efeito sujeito a repetição) | Chave + escopo + payload | [ProcessadorIdempotente](assets/exemplos/ProcessadorIdempotente.java) | Duplicatas concorrentes e reinício não repetem efeito |
+| DLQ/replay | Mensagem que não pode ser processada agora | Erro transitório (retry primeiro) | Fila/tópico | `mensageria-sqs-kafka`, [ReplayControlado](assets/exemplos/ReplayControlado.java) | Falha de publicação não autoriza ack; replay em taxa limitada |
+| Recuperação | Retorno sem novo colapso | — | Instância e conjunto | [EncerramentoControlado](assets/exemplos/EncerramentoControlado.java), `isolamento-degradacao-java.md` | Drenagem com deadline; recusa trabalho novo; replay/sondas em rampa |
+
+## Passo a passo
+
+1. **Capacidade e orçamento** — concorrência, conexões somadas das réplicas, fila por itens/bytes/idade,
+   espera máxima, deadline e tempo de drenagem ([capacidade e limites](references/capacidade-e-limites.md)).
+2. **Produtor** — se coopera, propague demanda/pausa; se não, buffer limitado com overflow explícito ou
+   persistência durável ([backpressure](references/backpressure-java.md)).
+3. **Separar as dimensões** — rate limiter regula taxa; bulkhead/admissão limita recursos; breaker recusa
+   dependência em falha; deadline limita espera. Circuit breaker **não** limita concorrência.
+4. **Retry** — só para falha transitória e efeito seguro; conte tentativas de SDK/proxy/gateway; orçamento
+   agregado; uma camada dona ([deadline e retry](references/timeouts-retries-java.md)).
+5. **Degradação e recuperação** — fallback semanticamente válido, sondas limitadas, ramp-up, replay em taxa
+   limitada, encerramento com drenagem ([isolamento e degradação](references/isolamento-degradacao-java.md)).
+6. **Prova** — implemente em Java e execute a prova da tabela; relate resultado e limitações
+   (`testes-sistemas-java`).
+
+### Composição por requisição lógica
+
+Admissão (uma vez, por requisição lógica) → deadline calculado → para cada tentativa elegível: breaker e
+bulkhead da dependência → timeout de I/O derivado do restante → libera recursos → espera de backoff **sem**
+segurar conexão/permissão → nova tentativa só se couber no deadline. Não existe ordem universal de
+decorators: decida o que conta como falha para o breaker e onde a latência é medida, e teste a composição.
+
+### Cancelamento e liberação
+
+- Deadline usa tempo monotônico (`System.nanoTime`), nunca relógio de parede (`RES-DLN-01`).
+- Toda permissão/recurso é liberado em `finally` — ou, em código assíncrono, **na conclusão real** do
+  trabalho, não quando o chamador desiste de esperar.
+- Interrupção é respeitada (`RES-INT-01`): restaure o flag (`Thread.currentThread().interrupt()`) e não a converta em retry.
+- Cancelar a resposta não prova cancelamento remoto: efeito com resultado desconhecido exige idempotência e
+  reconciliação.
+
+### Execução: MVC com virtual threads × cadeia reativa
+
+Limites de concorrência e filas **não exigem WebFlux**. Em MVC com virtual threads, use admissão
+(`Semaphore`/bulkhead), pool de conexões com espera limitada e deadline; threads virtuais tornam barata a
+espera, mas não aumentam CPU, conexões nem quotas. Reatividade vale quando toda a cadeia é não bloqueante e
+há streaming com demanda; nesse caso, conheça `request(n)`, prefetch e concorrência de `flatMap`.
+Detalhes: [backpressure](references/backpressure-java.md) e `java-moderno` (virtual threads no Java 25).
+
+## Critérios de revisão (ADR-TIME-0007; severidade e `Ajustável` por ID no registro)
+
+**DEVE / NÃO DEVE (Crítico, não ajustáveis):**
+
+- `RES-FIL-01` — fila, buffer ou espera **sem limite** (inclui `onBackpressureBuffer()` sem capacidade, executor com fila ilimitada).
+- `RES-ESP-01` — espera remota sem timeout (`acquire()`/chamada sem prazo).
+- `RES-RTY-01` — retry infinito, sem jitter, sem orçamento ou multiplicado entre camadas; retry de erro permanente ou de efeito não idempotente.
+- `RES-IDP-01` — efeito repetível sem idempotência persistida (ack/commit antes do efeito durável: `MSG-ACK-01`).
+- `RES-FBK-01` — fallback que **inventa sucesso** (pagamento aprovado, estoque reservado) ou transfere toda a carga a outro recurso (cache down → banco irrestrito).
+- `RES-QTA-01` — quota distribuída sem operação atômica no coordenador, sem identidade confiável ou sem comportamento definido quando o limitador falha.
+- `CON-PRM-01` — permissão liberada antes de o trabalho assíncrono terminar.
+
+**DEVERIA (Importante):** `RES-LIM-01` (limite com unidade, escopo e motivo; ajustável), `RES-DLN-01`, `RES-INT-01`,
+`RES-TMO-01`, `RES-CBK-01`, `RES-BLK-01` (ajustáveis `sim`: `LIM`, `TMO`, `CBK`, `BLK`).
+Paginação de listagem (`RES-PAG-01`) é documentada em `api-rest-design` (`references/paginacao.md`); aqui ela aparece como limite de resposta.
+
+## Saída
+
+Tabela por fluxo: limite (unidade, escopo, motivo), erro e classificação, política de rejeição, retry e
+idempotência, recuperação, métrica e prova executada. Inclua a alternativa rejeitada e o trade-off. Comandos
+e versões: use o `pom.xml` do projeto alvo (Java 25, Spring Boot 4) e os exemplos em `assets/exemplos/`.
+
+## Quem aplica o quê
+
+| Papel | Uso desta skill |
+|---|---|
+| `arquiteto-sistemas` | Define onde há limite, orçamento e política de excesso |
+| `java-construtor` | Implementa o mecanismo e a prova correspondente |
+| `java-revisor` | Confere invariantes e evidências (critérios acima) |
+| `especialista-monitoramento` | Mede saturação, rejeição e recuperação (`monitoramento-java`) |
+| `engenheiro-chaos` | Exercita falha, sobrecarga e recuperação |
+
+Fontes: [Reactive Streams](https://www.reactive-streams.org/),
+[Resilience4j CircuitBreaker](https://resilience4j.readme.io/docs/circuitbreaker),
+[retries nos SDKs AWS](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/AdmissaoPorPrioridade.java" bytes=2814 sha256=2a1494f268bd26d75642879328434f87f101533132b1bba572267fac38a26433 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Load shedding: rejeita cedo por saturação ou por deadline insuficiente, preservando uma reserva de
+ * capacidade para o fluxo crítico. A rejeição é imediata e contabilizada por motivo.
+ */
+public final class AdmissaoPorPrioridade {
+    public enum Prioridade { CRITICA, NORMAL }
+
+    public enum Rejeicao { SATURADO, DEADLINE_INSUFICIENTE }
+
+    public static final class Rejeitada extends RuntimeException {
+        private final Rejeicao motivo;
+
+        Rejeitada(Rejeicao motivo) {
+            super("Requisição rejeitada: " + motivo, null, false, false);
+            this.motivo = motivo;
+        }
+
+        public Rejeicao motivo() { return motivo; }
+    }
+
+    /** Permissão devolvida exatamente uma vez, mesmo que close() seja chamado repetidamente. */
+    public final class Permissao implements AutoCloseable {
+        private final AtomicBoolean liberada = new AtomicBoolean();
+
+        @Override
+        public void close() {
+            if (liberada.compareAndSet(false, true)) liberar();
+        }
+    }
+
+    private final int capacidade;
+    private final int reservaCritica;
+    private final Duration custoMinimo;
+    private final Map<Rejeicao, Long> rejeicoes = new EnumMap<>(Rejeicao.class);
+    private int ativas;
+
+    public AdmissaoPorPrioridade(int capacidade, int reservaCritica, Duration custoMinimo) {
+        if (capacidade <= 0 || reservaCritica < 0 || reservaCritica >= capacidade) {
+            throw new IllegalArgumentException("Capacidade positiva e reserva menor que a capacidade");
+        }
+        this.capacidade = capacidade;
+        this.reservaCritica = reservaCritica;
+        this.custoMinimo = Objects.requireNonNull(custoMinimo);
+    }
+
+    public synchronized Permissao admitir(Prioridade prioridade, Duration restante) {
+        Objects.requireNonNull(prioridade);
+        // Trabalho que não termina dentro do deadline é inútil: descartar antes de consumir capacidade.
+        if (restante.compareTo(custoMinimo) < 0) throw rejeitar(Rejeicao.DEADLINE_INSUFICIENTE);
+        int limite = prioridade == Prioridade.CRITICA ? capacidade : capacidade - reservaCritica;
+        if (ativas >= limite) throw rejeitar(Rejeicao.SATURADO);
+        ativas++;
+        return new Permissao();
+    }
+
+    private Rejeitada rejeitar(Rejeicao motivo) {
+        rejeicoes.merge(motivo, 1L, Long::sum);
+        return new Rejeitada(motivo);
+    }
+
+    private synchronized void liberar() {
+        ativas--;
+    }
+
+    public synchronized int ativas() { return ativas; }
+
+    public synchronized long rejeicoes(Rejeicao motivo) { return rejeicoes.getOrDefault(motivo, 0L); }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/AdmissaoPorPrioridadeTest.java" bytes=3106 sha256=26843bed764a022dcdf59632175fa61eef8591060bb9e04a052908f0b0948b79 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import br.com.srportto.exemplos.AdmissaoPorPrioridade.Prioridade;
+import br.com.srportto.exemplos.AdmissaoPorPrioridade.Rejeicao;
+import br.com.srportto.exemplos.AdmissaoPorPrioridade.Rejeitada;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class AdmissaoPorPrioridadeTest {
+    private static final Duration FOLGA = Duration.ofSeconds(1);
+
+    @DisplayName("AdmissaoPorPrioridade: Deve preservar reserva para fluxo critico quando saturado")
+    @Test
+    void devePreservarReservaParaFluxoCriticoQuandoSaturado() {
+        // Capacidade 3, com 1 permissão reservada a CRITICA.
+        var admissao = new AdmissaoPorPrioridade(3, 1, Duration.ofMillis(50));
+        var normal1 = admissao.admitir(Prioridade.NORMAL, FOLGA);
+        var normal2 = admissao.admitir(Prioridade.NORMAL, FOLGA);
+
+        var rejeitada = assertThrows(Rejeitada.class, () -> admissao.admitir(Prioridade.NORMAL, FOLGA));
+        assertEquals(Rejeicao.SATURADO, rejeitada.motivo());
+
+        try (var critica = admissao.admitir(Prioridade.CRITICA, FOLGA)) {
+            assertEquals(3, admissao.ativas());
+            assertThrows(Rejeitada.class, () -> admissao.admitir(Prioridade.CRITICA, FOLGA));
+        }
+        normal1.close();
+        normal2.close();
+        assertEquals(0, admissao.ativas());
+        assertEquals(2, admissao.rejeicoes(Rejeicao.SATURADO));
+    }
+
+    @DisplayName("AdmissaoPorPrioridade: Deve rejeitar cedo quando o deadline restante nao cobre o custo minimo")
+    @Test
+    void deveRejeitarCedoQuandoODeadlineRestanteNaoCobreOCustoMinimo() {
+        var admissao = new AdmissaoPorPrioridade(2, 0, Duration.ofMillis(50));
+        var rejeitada = assertThrows(Rejeitada.class,
+                () -> admissao.admitir(Prioridade.CRITICA, Duration.ofMillis(10)));
+        assertEquals(Rejeicao.DEADLINE_INSUFICIENTE, rejeitada.motivo());
+        // A rejeição antecipada não consome capacidade.
+        assertEquals(0, admissao.ativas());
+        assertEquals(1, admissao.rejeicoes(Rejeicao.DEADLINE_INSUFICIENTE));
+    }
+
+    @DisplayName("AdmissaoPorPrioridade: Fechar duas vezes nao deve devolver capacidade extra")
+    @Test
+    void fecharDuasVezesNaoDeveDevolverCapacidadeExtra() {
+        var admissao = new AdmissaoPorPrioridade(1, 0, Duration.ZERO);
+        var permissao = admissao.admitir(Prioridade.NORMAL, FOLGA);
+        permissao.close();
+        permissao.close();
+        admissao.admitir(Prioridade.NORMAL, FOLGA);
+        assertThrows(Rejeitada.class, () -> admissao.admitir(Prioridade.NORMAL, FOLGA));
+    }
+
+    @DisplayName("AdmissaoPorPrioridade: Deve recusar configuracao invalida")
+    @Test
+    void deveRecusarConfiguracaoInvalida() {
+        assertThrows(IllegalArgumentException.class, () -> new AdmissaoPorPrioridade(0, 0, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> new AdmissaoPorPrioridade(2, 2, Duration.ZERO));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/ChamadaComDeadline.java" bytes=1543 sha256=c2b4ddc06daf22a60dd43e42a4a5b344f3a00c9f9790db212a39a065c4295e19 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Cliente HTTP do JDK com timeout de conexão fixo e timeout de requisição derivado do orçamento restante.
+ * Esgotar o prazo devolve o controle ao chamador, mas não cancela o trabalho já iniciado no servidor.
+ */
+public final class ChamadaComDeadline {
+    private final HttpClient cliente;
+
+    public ChamadaComDeadline(Duration timeoutConexao) {
+        cliente = HttpClient.newBuilder().connectTimeout(timeoutConexao).build();
+    }
+
+    public String obter(URI uri, OrcamentoTempo orcamento) throws IOException, InterruptedException, TimeoutException {
+        // Uma única leitura: checar e usar o mesmo valor evita prazo zerado entre a checagem e a requisição.
+        Duration restante = orcamento.restante();
+        if (restante.isZero()) throw new TimeoutException("Deadline esgotado antes de chamar " + uri);
+        var requisicao = HttpRequest.newBuilder(uri).timeout(restante).GET().build();
+        try {
+            return cliente.send(requisicao, HttpResponse.BodyHandlers.ofString()).body();
+        } catch (HttpTimeoutException erro) {
+            var timeout = new TimeoutException("Deadline esgotado aguardando " + uri);
+            timeout.initCause(erro);
+            throw timeout;
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/ChamadaComDeadlineTest.java" bytes=4985 sha256=f0c22fc6d7c264a8ef6094b42c01a046584bc3487fc2351a406a0d6416502548 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import com.sun.net.httpserver.HttpServer;

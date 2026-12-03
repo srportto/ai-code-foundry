@@ -150,11 +150,12 @@ Exemplo completo de ADR (incluindo alternativas e perda aceita) em [`assets/adr-
 | Cenário | Agent / Modo | Skills complementares |
 |---|---|---|
 | Desenhar arquitetura nova | `arquiteto-sistemas` | `resiliencia-controle-fluxo-java`, `cloud-architect` |
-| Revisar arquitetura existente | `arquiteto-sistemas` (modo revisão) | `revisao-de-codigo-java` |
+| Revisar arquitetura existente | `arquiteto-sistemas` (variante `auditoria`) | `revisao-de-codigo-java` |
 | Escrever ADR pontual | sessão principal + `/design-system-architecture` | `arquitetura-limpa-java` |
 | Decompor monolito | `arquiteto-sistemas` + `especialista-banco-dados` | `mensageria-sqs-kafka`, `monitoramento-java` |
 | Implementar o desenho | `java-construtor` | `resiliencia-controle-fluxo-java`, `testes-sistemas-java` |
-| Validar design antes de implementação | `java-revisor` (modo `auditoria`) | esta skill como referência de critérios |
+| Validar design antes de implementação | `arquiteto-sistemas` (variante `auditoria`) | esta skill como referência de critérios |
+| Validar o código que implementou o desenho | `java-revisor` (modo `auditoria`) | `revisao-de-codigo-java` |
 
 [Documentação base](https://jeffallan.github.io/claude-skills/skills/api-architecture/architecture-designer/)
 _(renomeada neste repositório para `design-system-architecture`; conteúdo reescrito para Java e capacidade)_

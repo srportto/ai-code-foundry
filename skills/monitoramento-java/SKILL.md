@@ -29,7 +29,8 @@ API de log, JSON estruturado por padrão, correlação via MDC/`traceId`, crité
   esta skill na seção "Logs".
 - Em qual camada uma classe deve viver: `arquitetura-limpa-java` (esta skill assume o mesmo modelo
   `domain` / `application` / `infrastructure` só para decidir o que logar em cada uma).
-- Auditoria de logging de uma aplicação inteira (não só um trecho): agent `java-revisor`.
+- Auditoria de logging de uma aplicação inteira (não só um trecho): agent `java-revisor`. SLO, alertas,
+  dashboards e runbooks de um serviço em produção: agent `especialista-monitoramento`.
 - Correlação ponta a ponta entre microsserviços (correlation ID middleware, propagação de `X-Trace-Id`):
   `arquitetura-limpa-java`. Tuning de banco: `banco-de-dados-performance`.
 
@@ -129,9 +130,9 @@ Assets: [application-observabilidade.yml](assets/application-observabilidade.yml
 | Situação | Quem | Skill |
 |---|---|---|
 | Adicionar métrica Micrometer em código | sessão principal | esta skill |
-| Configurar stack Prometheus + Grafana + OTel Collector | sessão principal | esta skill |
+| Configurar stack Prometheus + Grafana + OTel Collector | sessão principal ou agent `especialista-monitoramento` | esta skill |
 | Padronizar formato de log + MDC | sessão principal | esta skill (references `logs-*`) |
 | Auditar instrumentação/logging existente de um serviço | agent `java-revisor` (modo `auditoria`) | esta skill |
-| Definir alertas de SLO | sessão principal | esta skill |
+| Definir alertas de SLO, dashboards RED/USE e runbooks | agent `especialista-monitoramento` | esta skill |
 | Checklist completo de revisão de código (logs é um item entre vários) | sessão principal | `revisao-de-codigo-java` |
 | Dúvida sobre em qual camada uma classe/log deve viver | sessão principal | `arquitetura-limpa-java` |

@@ -1,0 +1,211 @@
+"""
+==========================================================================================
+ REMONTAGEM DO REPOSITÓRIO ai-code-foundry A PARTIR DE tangodown-in/
+==========================================================================================
+
+O QUE HÁ NESTA PASTA
+--------------------
+- parte-001-de-024.txt ... parte-024-de-024.txt
+  O repositório completo (os 502 arquivos versionados no git, 2.273.067 bytes, branch
+  feature-inicio, commit 237cecc) serializado em texto puro e dividido em 24 partes de no
+  máximo 100 kB (100.000 bytes) cada.
+- remontagem.txt (este arquivo)
+  Explica o formato e TAMBÉM é um script Python executável que faz a remontagem.
+
+Não fazem parte do conteúdo: a pasta tangodown-in/ (esta), a pasta .git/ (histórico) e
+os arquivos ignorados pelo .gitignore.
+
+RESULTADO ESPERADO
+------------------
+A remontagem DEVE criar uma pasta NOVA na RAIZ do repositório, chamada:
+
+    tangodown-out/
+
+e dentro dela recriar o repositório completo, com a mesma estrutura de pastas e o
+mesmo conteúdo byte a byte de cada arquivo (exceto a pasta tangodown-in, que não é
+copiada). Nada fora de tangodown-out/ é alterado.
+
+Estrutura final:
+
+    <raiz>/
+    ├── tangodown-in/        <- partes + este arquivo (entrada)
+    └── tangodown-out/       <- repositório remontado (saída)
+        ├── AGENTS.md
+        ├── CLAUDE.md
+        ├── README.md
+        ├── agents/ ...
+        ├── skills/ ...
+        └── ...
+
+COMO REMONTAR (AUTOMÁTICO) — recomendado
+----------------------------------------
+Requer Python 3.8+. A partir da raiz (a pasta que contém tangodown-in/):
+
+    python tangodown-in/remontagem.txt
+
+O script:
+  1. confere que as 24 partes existem e que a numeração "PARTE i/24" está correta;
+  2. confere o sha256 de cada parte (tabela abaixo);
+  3. concatena as partes em ordem e recria cada arquivo dentro de <raiz>/tangodown-out/;
+  4. confere tamanho e sha256 de cada arquivo recriado e o total de arquivos (502).
+
+Se tangodown-out/ já existir e não estiver vazia, o script para sem alterar nada
+(apague-a ou renomeie-a antes de rodar de novo).
+
+Opcional, para voltar a ter um repositório git:
+
+    cd tangodown-out
+    git init
+    git add -A
+    git commit -m "Remontagem a partir de tangodown-in"
+
+Observação: os arquivos saem com quebra de linha LF (como estão guardados no git). No
+Windows com core.autocrlf=true, o git converte para CRLF no checkout; isso é esperado.
+
+COMO REMONTAR (MANUAL) — formato das partes
+-------------------------------------------
+1. Cada parte começa com UMA linha de controle, que deve ser descartada:
+       #@@TANGODOWN PARTE <i>/<total>
+2. Remova essa primeira linha de cada parte e concatene o restante, em ordem numérica
+   (001, 002, ..., 024), SEM adicionar nem remover nenhum byte. Um arquivo do
+   repositório pode começar numa parte e terminar na seguinte; por isso a concatenação
+   vem antes da leitura.
+3. O fluxo concatenado tem esta forma:
+
+       #@@TANGODOWN INICIO arquivos=502 bytes=2273067
+       #@@TANGODOWN ARQUIVO caminho="<caminho/relativo>" bytes=<n> sha256=<hash> codificacao=texto quebra_final=<sim|nao>
+       <conteúdo do arquivo, linha a linha>
+       #@@TANGODOWN FIM
+       #@@TANGODOWN ARQUIVO caminho="..." ...
+       ...
+       #@@TANGODOWN FIM
+       #@@TANGODOWN TERMINO
+
+4. Para cada bloco ARQUIVO ... FIM:
+   - crie <raiz>/tangodown-out/<caminho> (com as pastas intermediárias);
+   - o conteúdo são as linhas entre o cabeçalho e a linha "#@@TANGODOWN FIM";
+   - se quebra_final=nao, remova a ÚLTIMA quebra de linha (\\n) desse conteúdo (ela
+     foi acrescentada só para o marcador FIM começar numa linha própria);
+   - se codificacao=base64 (não ocorre nesta geração, mas o formato admite), decodifique
+     o conteúdo de base64 antes de gravar;
+   - grave em UTF-8, sem BOM, com quebras LF, e confira: o tamanho deve ser igual a
+     "bytes" e o sha256 igual a "sha256".
+   Nenhum arquivo do repositório contém linhas começando com "#@@TANGODOWN", então o
+   marcador é inequívoco.
+
+SHA-256 DE CADA PARTE
+---------------------
+Está na lista SHA_PARTES, no fim deste arquivo, calculado sobre o conteúdo SEM a
+primeira linha de controle. O sha256 do fluxo concatenado está em SHA_FLUXO.
+"""
+# --- daqui para baixo: script de remontagem (python tangodown-in/remontagem.txt) ---
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+MARCA = "#@@TANGODOWN"
+TOTAL_PARTES = 24
+TOTAL_ARQUIVOS = 502
+TOTAL_BYTES = 2273067
+SHA_FLUXO = "4407cda972a9691680401e02c81dab7a3d0bf0addea53f34c8639230a500bfb7"
+
+ENTRADA = Path(__file__).resolve().parent
+RAIZ = ENTRADA.parent
+SAIDA = RAIZ / "tangodown-out"
+
+CABECALHO = re.compile(
+    r'^#@@TANGODOWN ARQUIVO caminho="(?P<caminho>[^"]+)" bytes=(?P<bytes>\d+) '
+    r"sha256=(?P<sha>[0-9a-f]{64}) codificacao=(?P<cod>texto|base64) quebra_final=(?P<qf>sim|nao)$"
+)
+
+
+def falhar(mensagem: str) -> None:
+    sys.exit(f"ERRO: {mensagem}")
+
+
+def ler_fluxo() -> bytes:
+    # Junta as partes em ordem, validando numeração e hash de cada uma
+    pedacos = []
+    for i in range(1, TOTAL_PARTES + 1):
+        parte = ENTRADA / f"parte-{i:03d}-de-{TOTAL_PARTES:03d}.txt"
+        if not parte.is_file():
+            falhar(f"parte ausente: {parte.name}")
+        dados = parte.read_bytes()
+        primeira, _, resto = dados.partition(b"\n")
+        if primeira.decode("utf-8").rstrip("\r") != f"{MARCA} PARTE {i}/{TOTAL_PARTES}":
+            falhar(f"{parte.name}: linha de controle inesperada")
+        if hashlib.sha256(resto).hexdigest() != SHA_PARTES[i - 1]:
+            falhar(f"{parte.name}: sha256 não confere (parte alterada ou com quebras de linha convertidas)")
+        pedacos.append(resto)
+    fluxo = b"".join(pedacos)
+    if hashlib.sha256(fluxo).hexdigest() != SHA_FLUXO:
+        falhar("sha256 do fluxo concatenado não confere")
+    return fluxo
+
+
+def remontar(fluxo: bytes) -> None:
+    linhas = fluxo.decode("utf-8").split("\n")
+    if linhas[0] != f"{MARCA} INICIO arquivos={TOTAL_ARQUIVOS} bytes={TOTAL_BYTES}":
+        falhar("cabeçalho INICIO inválido")
+    i, gravados, soma = 1, 0, 0
+    while linhas[i] != f"{MARCA} TERMINO":
+        cab = CABECALHO.match(linhas[i])
+        if not cab:
+            falhar(f"cabeçalho de arquivo inválido na linha {i + 1}: {linhas[i][:120]}")
+        fim = linhas.index(f"{MARCA} FIM", i + 1)
+        texto = "".join(linha + "\n" for linha in linhas[i + 1:fim])
+        if cab["qf"] == "nao":
+            texto = texto[:-1]
+        if cab["cod"] == "base64":
+            import base64
+            dados = base64.decodebytes(texto.encode("ascii"))
+        else:
+            dados = texto.encode("utf-8")
+        caminho = cab["caminho"]
+        if len(dados) != int(cab["bytes"]) or hashlib.sha256(dados).hexdigest() != cab["sha"]:
+            falhar(f"conteúdo não confere: {caminho}")
+        destino = (SAIDA / caminho).resolve()
+        if SAIDA.resolve() not in destino.parents:
+            falhar(f"caminho fora de tangodown-out: {caminho}")
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        destino.write_bytes(dados)
+        gravados += 1
+        soma += len(dados)
+        i = fim + 1
+    if (gravados, soma) != (TOTAL_ARQUIVOS, TOTAL_BYTES):
+        falhar(f"esperados {TOTAL_ARQUIVOS} arquivos/{TOTAL_BYTES} bytes, gravados {gravados}/{soma}")
+    print(f"OK: {gravados} arquivos ({soma} bytes) remontados em {SAIDA}")
+
+
+SHA_PARTES = [
+    "51e9dc0dea22878334dfb8a1df767c9525912d72bd463236274be71158a768c4",  # parte-001-de-024.txt
+    "bf50528f317328e23da84a46938410983daa307f9f146e0378f234938e4fda25",  # parte-002-de-024.txt
+    "7cfe95949f6a521aae1967910b195283ebe1d98fb2cd7c9f9303f02503883da6",  # parte-003-de-024.txt
+    "60c27e0e4b356f17310f5c20edeeb39fd9cac4176355dd22a2beac605586a653",  # parte-004-de-024.txt
+    "b02f9ba7d2d2fa53404c85021b9a364dcbf421aabf40ff8aa4f01f07cc1bdc23",  # parte-005-de-024.txt
+    "d50d7fbd1d7b8ca0d2027eb503c9d45cfe7862396a66625c76e212d7ffbcb62b",  # parte-006-de-024.txt
+    "73d39d7b3514b1080dc0c8b4c4f4913d30447414ea504ceee3c97807830c28dd",  # parte-007-de-024.txt
+    "8d114ab61c1f7e92ecd2be080a47d62d270e39a9fa7ac2eee2ba4b7bdf8db193",  # parte-008-de-024.txt
+    "136fb3ab5771f8a1857f91d55c855088ba9b53b609f82eb89c26879f1042bc26",  # parte-009-de-024.txt
+    "1992a4602dd61c0d2ab05a7a89a622058a2aeaed459fc34fbe218c0fc01ed74a",  # parte-010-de-024.txt
+    "5c48032ec350ba9f312025a87bd383359f229c488b4443857c9731de454f0ea9",  # parte-011-de-024.txt
+    "8e8872f13fb1f3b5e82fe16d7b0689e36a300549574a2fda10cf17000160a075",  # parte-012-de-024.txt
+    "2f1b118fd7fe679fd20836eca59d4ec8995e0c2e1d7280ee155d8dd342213088",  # parte-013-de-024.txt
+    "32f8d9d12f3ab0cf70299f6cc0f000f2ea8f433519768177b7a00ee262fad77d",  # parte-014-de-024.txt
+    "a32de3efbd99beae8e4b11f16cba01b5b41458accc0497d69c0c3e38b1e43488",  # parte-015-de-024.txt
+    "2e92fc19dc2efb3ce9688f66abeabad869fd93741a8aefc65ca697b7aa3303c4",  # parte-016-de-024.txt
+    "1012d8158685538fdd2a0bf9701008566445b580eb008e635293847ca2bc1a8b",  # parte-017-de-024.txt
+    "6cd47ff7df4b0d492453b82db22950424c8f39fd510bb63ad86ac04aad344c0b",  # parte-018-de-024.txt
+    "416c26ed902d52dc90261c00e2e33eec8d6c9d2711073d783e00532f2aced42a",  # parte-019-de-024.txt
+    "6f7581bce14b3fba34c32e32a9a0551118e54ff5b1a312a25ffe27eee74efe49",  # parte-020-de-024.txt
+    "4a6fb5270e75247be55b16c0099cbcbb3030b6386c7e108866b6a651ac66f4df",  # parte-021-de-024.txt
+    "995cfbd0c43061cf0908afe07c08ab903f4d8360556f3c492bcd6b278eea5d73",  # parte-022-de-024.txt
+    "77948d843fc5480ce1843eb59b0aae418352835b9363c9a5f8e6f777ce50be0b",  # parte-023-de-024.txt
+    "6d21a12e28bb28c4d29abd22efbb79c897f845afc99c20b1a0b58dd65405b5d4",  # parte-024-de-024.txt
+]
+
+if __name__ == "__main__":
+    if SAIDA.exists() and any(SAIDA.iterdir()):
+        falhar(f"{SAIDA} já existe e não está vazia; apague-a ou renomeie-a antes de remontar")
+    remontar(ler_fluxo())

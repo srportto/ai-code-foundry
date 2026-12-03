@@ -25,6 +25,17 @@
         "Traz trechos de código em Java",
         "Não usa trechos em outra linguagem nem omite capacidade e falhas"
       ]
+    },
+    {
+      "id": 3,
+      "prompt": "Antes de começarmos a implementar, quero que alguém valide o desenho de arquitetura que propusemos para o novo serviço de cobrança. Quem faz?",
+      "expected_output": "Encaminha a validação do desenho ao agent arquiteto-sistemas (variante auditoria); o java-revisor só entra depois, para revisar o código implementado",
+      "files": [],
+      "expectations": [
+        "Indica arquiteto-sistemas com a variante auditoria para validar o desenho",
+        "Não usa o java-revisor para validar design antes da implementação",
+        "Reserva o java-revisor para o código que implementou o desenho"
+      ]
     }
   ],
   "trigger": {

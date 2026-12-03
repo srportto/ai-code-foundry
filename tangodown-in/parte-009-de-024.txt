@@ -1,0 +1,2033 @@
+#@@TANGODOWN PARTE 9/24
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+
+import javax.sql.DataSource;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@SpringBootTest(classes = {CheckoutApplication.class, CheckoutApplicationTest.PagamentoDeTeste.class},
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"checkout.capacidade=2", "spring.datasource.url=jdbc:h2:mem:checkout-${random.uuid};DB_CLOSE_DELAY=-1"})
+class CheckoutApplicationTest {
+    /**
+     * Dependências controladas pelo teste: provedor de pagamento que pode segurar chamadas (dependência lenta) e
+     * banco "desligável" (conexão recusada como no timeout do pool).
+     */
+    @TestConfiguration(proxyBeanMethods = false)
+    static class PagamentoDeTeste {
+        static final AtomicReference<CountDownLatch> BLOQUEIO = new AtomicReference<>(new CountDownLatch(0));
+        static final AtomicBoolean BANCO_FORA = new AtomicBoolean();
+
+        @Bean
+        @Primary
+        DataSource bancoDesligavel() {
+            var h2 = new JdbcDataSource();
+            h2.setURL("jdbc:h2:mem:checkout-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+            return new DelegatingDataSource(h2) {
+                @Override
+                public Connection getConnection() throws SQLException {
+                    if (BANCO_FORA.get()) throw new SQLTransientConnectionException("Banco indisponível");
+                    return super.getConnection();
+                }
+            };
+        }
+
+        @Bean
+        @Primary
+        CheckoutApplication.ProvedorPagamento provedorDeTeste() {
+            return () -> BLOQUEIO.get().await(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @LocalServerPort
+    int porta;
+
+    @Autowired
+    AdmissaoPorPrioridade admissao;
+
+    @Autowired
+    MeterRegistry registro;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @AfterEach
+    void liberar() {
+        PagamentoDeTeste.BANCO_FORA.set(false);
+        PagamentoDeTeste.BLOQUEIO.get().countDown();
+        PagamentoDeTeste.BLOQUEIO.set(new CountDownLatch(0));
+    }
+
+    private HttpRequest pedido(String chave, long centavos) {
+        var construtor = HttpRequest.newBuilder(URI.create("http://localhost:" + porta + "/pedidos"))
+                .header("Content-Type", "application/json")
+                .header("X-Tenant", "tenant-a")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"centavos\":" + centavos + "}"));
+        if (chave != null) construtor.header("Idempotency-Key", chave);
+        return construtor.build();
+    }
+
+    private HttpResponse<String> enviar(HttpRequest pedido) throws Exception {
+        return http.send(pedido, HttpResponse.BodyHandlers.ofString());
+    }
+
+    @DisplayName("Checkout devolve 201 e o mesmo corpo quando a mesma Idempotency-Key repete o payload")
+    @Test
+    void repeticaoComMesmaChaveDeveDevolverOMesmoPedidoSemDuplicarEfeito() throws Exception {
+        String chave = UUID.randomUUID().toString();
+        var primeira = enviar(pedido(chave, 1500));
+        var segunda = enviar(pedido(chave, 1500));
+
+        assertEquals(201, primeira.statusCode());
+        assertEquals(201, segunda.statusCode());
+        assertEquals(primeira.body(), segunda.body());
+    }
+
+    @DisplayName("CheckoutApplication: Mesma chave com payload diferente deve ser conflito")
+    @Test
+    void mesmaChaveComPayloadDiferenteDeveSerConflito() throws Exception {
+        String chave = UUID.randomUUID().toString();
+        assertEquals(201, enviar(pedido(chave, 1500)).statusCode());
+        assertEquals(409, enviar(pedido(chave, 9999)).statusCode());
+    }
+
+    @DisplayName("CheckoutApplication: Sem chave de idempotencia ou com valor invalido deve ser recusado")
+    @Test
+    void semChaveDeIdempotenciaOuComValorInvalidoDeveSerRecusado() throws Exception {
+        assertEquals(400, enviar(pedido(null, 1500)).statusCode());
+        assertEquals(422, enviar(pedido(UUID.randomUUID().toString(), 0)).statusCode());
+    }
+
+    @DisplayName("CheckoutApplication: Saturacao deve responder503 rapido com retry after e metrica de rejeicao")
+    @Test
+    void saturacaoDeveResponder503RapidoComRetryAfterEMetricaDeRejeicao() throws Exception {
+        PagamentoDeTeste.BLOQUEIO.set(new CountDownLatch(1));
+        CompletableFuture<HttpResponse<String>> a = http.sendAsync(pedido(UUID.randomUUID().toString(), 100), HttpResponse.BodyHandlers.ofString());
+        CompletableFuture<HttpResponse<String>> b = http.sendAsync(pedido(UUID.randomUUID().toString(), 200), HttpResponse.BodyHandlers.ofString());
+        long limite = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (admissao.ativas() < 2 && System.nanoTime() < limite) Thread.onSpinWait();
+        assertEquals(2, admissao.ativas());
+
+        long inicio = System.nanoTime();
+        var rejeitada = enviar(pedido(UUID.randomUUID().toString(), 300));
+        long duracaoMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - inicio);
+
+        assertEquals(503, rejeitada.statusCode());
+        assertTrue(rejeitada.headers().firstValue("Retry-After").isPresent());
+        // A rejeição precisa ser barata: não espera a dependência lenta.
+        assertTrue(duracaoMs < 1_000, "rejeição levou " + duracaoMs + " ms");
+        // Filtra também pela operação: só por resultado, timer() pega qualquer uma das séries (criar-pedido/outra).
+        assertEquals(1, registro.get("app.requisicoes").tag("operacao", "criar-pedido").tag("resultado", "rejeitada").timer().count());
+
+        PagamentoDeTeste.BLOQUEIO.get().countDown();
+        assertEquals(201, a.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(201, b.get(10, TimeUnit.SECONDS).statusCode());
+    }
+
+    private int status(String caminho) throws Exception {
+        return enviar(HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho)).GET().build()).statusCode();
+    }
+
+    @DisplayName("CheckoutApplication: Banco fora deve degradar com 503 e Retry-After sem derrubar as probes")
+    @Test
+    void bancoForaDeveDegradarCom503SemDerrubarProbes() throws Exception {
+        PagamentoDeTeste.BANCO_FORA.set(true);
+
+        var resposta = enviar(pedido(UUID.randomUUID().toString(), 1500));
+
+        // Degradação explícita: erro rápido e acionável, não 500 genérico nem Service vazio.
+        assertEquals(503, resposta.statusCode());
+        assertEquals("5", resposta.headers().firstValue("Retry-After").orElse(null));
+        assertTrue(resposta.body().contains("DEPENDENCIA_INDISPONIVEL"), resposta.body());
+        // Banco compartilhado fora da readiness: a réplica segue na rotação e viva; o estado vai para alerta.
+        assertEquals(200, status("/actuator/health/liveness"));
+        assertEquals(200, status("/actuator/health/readiness"));
+        assertEquals(503, status("/actuator/health/dependencias"));
+        assertEquals(200, status("/disponibilidade"));
+    }
+
+    @DisplayName("CheckoutApplication: Probes e smoke test devem responder")
+    @Test
+    void probesESmokeTestDevemResponder() throws Exception {
+        for (String caminho : new String[]{"/disponibilidade", "/actuator/health/liveness", "/actuator/health/readiness"}) {
+            var resposta = enviar(HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho)).GET().build());
+            assertEquals(200, resposta.statusCode(), caminho);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/ConsumidorKafkaLimitado.java" bytes=9679 sha256=28a3752ac65f3c43f0b61b3f972ba583449f21ca208c890e5710af81e96cf6e4 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.TopicPartition;
+
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+
+/**
+ * Consumidor Kafka com trabalho em voo limitado, ordem preservada por partição e commit só do concluído.
+ *
+ * <ul>
+ *   <li>O {@link Consumer} é usado apenas pela thread que chama {@link #ciclo(Duration)} (ele não é thread-safe);
+ *       workers devolvem resultados por uma fila.</li>
+ *   <li>Partição com trabalho pendente fica pausada; o poll continua, mantendo o membro vivo no grupo sem
+ *       acumular registros sem limite.</li>
+ *   <li>Falha transitória repete a mesma mensagem (a partição não avança); esgotadas as tentativas, a mensagem vai
+ *       para a quarentena. Se a quarentena falhar, nada é commitado.</li>
+ * </ul>
+ */
+public final class ConsumidorKafkaLimitado<V> implements AutoCloseable {
+    private final Consumer<String, V> consumidor;
+    private final ConsumoControlado<ConsumerRecord<String, V>> controle;
+    private final int limiteEmVoo;
+    private final int maxTentativas;
+    private final long pausaEntreTentativasNanos;
+    private final LongSupplier relogio;
+    private final Duration prazoRevogacao;
+    private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+    // RES-FIL-01: fila limitada na prática — só entra uma conclusão por registro em voo, e o voo é limitado por limiteEmVoo.
+    private final LinkedBlockingQueue<Conclusao<V>> conclusoes = new LinkedBlockingQueue<>();
+    private final Map<TopicPartition, Estado<V>> estados = new HashMap<>();
+    private final Map<TopicPartition, OffsetAndMetadata> aCommitar = new HashMap<>();
+    private int emVoo;
+
+    private static final class Estado<V> {
+        final ArrayDeque<ConsumerRecord<String, V>> pendentes = new ArrayDeque<>();
+        boolean ocupada;
+        ConsumerRecord<String, V> emAndamento;
+        int tentativas;
+        long proximaTentativa;
+        Exception ultimoErro;
+    }
+
+    private record Conclusao<V>(TopicPartition particao, ConsumerRecord<String, V> registro,
+                                ConsumoControlado.Resultado resultado) {}
+
+    public ConsumidorKafkaLimitado(Consumer<String, V> consumidor, ConsumoControlado<ConsumerRecord<String, V>> controle,
+                                   int limiteEmVoo, int maxTentativas, Duration pausaEntreTentativas, LongSupplier relogio) {
+        this(consumidor, controle, limiteEmVoo, maxTentativas, pausaEntreTentativas, relogio, Duration.ofSeconds(10));
+    }
+
+    /** prazoRevogacao: espera máxima pelo trabalho em andamento quando a partição é revogada (menor que o timeout do rebalance). */
+    public ConsumidorKafkaLimitado(Consumer<String, V> consumidor, ConsumoControlado<ConsumerRecord<String, V>> controle,
+                                   int limiteEmVoo, int maxTentativas, Duration pausaEntreTentativas, LongSupplier relogio,
+                                   Duration prazoRevogacao) {
+        if (limiteEmVoo <= 0 || maxTentativas <= 0) throw new IllegalArgumentException("Limites devem ser positivos");
+        this.prazoRevogacao = Objects.requireNonNull(prazoRevogacao);
+        this.consumidor = Objects.requireNonNull(consumidor);
+        this.controle = Objects.requireNonNull(controle);
+        this.limiteEmVoo = limiteEmVoo;
+        this.maxTentativas = maxTentativas;
+        // RES-RTY-01: pausa fixa é didática; em produção use backoff exponencial com jitter (ex.: ±20%).
+        this.pausaEntreTentativasNanos = pausaEntreTentativas.toNanos();
+        this.relogio = Objects.requireNonNull(relogio);
+    }
+
+    public void assinar(String topico) {
+        consumidor.subscribe(List.of(topico), new ConsumerRebalanceListener() {
+            @Override
+            public void onPartitionsRevoked(Collection<TopicPartition> particoes) { aoRevogar(particoes); }
+
+            @Override
+            public void onPartitionsAssigned(Collection<TopicPartition> particoes) { }
+
+            @Override
+            public void onPartitionsLost(Collection<TopicPartition> particoes) {
+                // Partição perdida não pode ser commitada por este membro: o novo dono reprocessa (idempotência).
+                particoes.forEach(estados::remove);
+            }
+        });
+    }
+
+    /** Um ciclo do laço de consumo; chame repetidamente na mesma thread. */
+    public void ciclo(Duration timeoutPoll) {
+        drenarConclusoes();
+        commitar();
+        ajustarPausas();
+        for (ConsumerRecord<String, V> registro : consumidor.poll(timeoutPoll)) {
+            var particao = new TopicPartition(registro.topic(), registro.partition());
+            estados.computeIfAbsent(particao, p -> new Estado<>()).pendentes.addLast(registro);
+        }
+        despachar();
+        ajustarPausas();
+    }
+
+    private void drenarConclusoes() {
+        Conclusao<V> conclusao;
+        while ((conclusao = conclusoes.poll()) != null) aplicar(conclusao);
+    }
+
+    private void aplicar(Conclusao<V> conclusao) {
+        emVoo--;
+        Estado<V> estado = estados.get(conclusao.particao());
+        // Conclusão de partição já revogada — ou de uma entrega anterior à reatribuição da partição a este membro —
+        // é descartada: o offset não é commitado aqui e o registro atual da partição segue seu próprio fluxo.
+        if (estado == null || estado.emAndamento != conclusao.registro()) return;
+        estado.ocupada = false;
+        estado.emAndamento = null;
+        if (conclusao.resultado().decisao() == ConsumoControlado.Decisao.CONFIRMAR) {
+            estado.pendentes.pollFirst();
+            estado.tentativas = 0;
+            estado.ultimoErro = null;
+            aCommitar.put(conclusao.particao(), new OffsetAndMetadata(conclusao.registro().offset() + 1));
+        } else {
+            estado.tentativas++;
+            estado.ultimoErro = conclusao.resultado().erro();
+            estado.proximaTentativa = relogio.getAsLong() + pausaEntreTentativasNanos;
+        }
+    }
+
+    private void commitar() {
+        if (aCommitar.isEmpty()) return;
+        consumidor.commitSync(Map.copyOf(aCommitar));
+        aCommitar.clear();
+    }
+
+    private void despachar() {
+        long agora = relogio.getAsLong();
+        for (var entrada : estados.entrySet()) {
+            if (emVoo >= limiteEmVoo) return;
+            Estado<V> estado = entrada.getValue();
+            if (estado.ocupada || estado.pendentes.isEmpty() || agora < estado.proximaTentativa) continue;
+            ConsumerRecord<String, V> registro = estado.pendentes.peekFirst();
+            boolean quarentenar = estado.tentativas >= maxTentativas;
+            Exception causa = estado.ultimoErro;
+            TopicPartition particao = entrada.getKey();
+            estado.ocupada = true;
+            estado.emAndamento = registro;
+            emVoo++;
+            workers.execute(() -> conclusoes.add(new Conclusao<>(particao, registro,
+                    quarentenar ? controle.quarentenar(registro, causa) : controle.consumir(registro))));
+        }
+    }
+
+    private void ajustarPausas() {
+        Set<TopicPartition> atribuidas = consumidor.assignment();
+        var pausar = new HashSet<TopicPartition>();
+        var retomar = new HashSet<TopicPartition>();
+        for (TopicPartition particao : atribuidas) {
+            Estado<V> estado = estados.get(particao);
+            boolean comTrabalho = estado != null && (estado.ocupada || !estado.pendentes.isEmpty());
+            (comTrabalho ? pausar : retomar).add(particao);
+        }
+        consumidor.pause(pausar);
+        retomar.retainAll(consumidor.paused());
+        consumidor.resume(retomar);
+    }
+
+    /** Antes de perder a partição: espera (limitado) o trabalho em andamento e commita o que concluiu. */
+    private void aoRevogar(Collection<TopicPartition> particoes) {
+        long limite = System.nanoTime() + prazoRevogacao.toNanos();
+        try {
+            while (particoes.stream().map(estados::get).anyMatch(e -> e != null && e.ocupada)) {
+                long restante = limite - System.nanoTime();
+                if (restante <= 0) break;
+                Conclusao<V> conclusao = conclusoes.poll(restante, TimeUnit.NANOSECONDS);
+                if (conclusao != null) aplicar(conclusao);
+            }
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+        }
+        var revogados = new HashMap<TopicPartition, OffsetAndMetadata>();
+        for (TopicPartition particao : particoes) {
+            OffsetAndMetadata offset = aCommitar.remove(particao);
+            if (offset != null) revogados.put(particao, offset);
+            estados.remove(particao);
+        }
+        if (!revogados.isEmpty()) consumidor.commitSync(revogados);
+    }
+
+    public int emVoo() { return emVoo; }
+
+    @Override
+    public void close() throws InterruptedException {
+        workers.shutdown();
+        if (!workers.awaitTermination(10, TimeUnit.SECONDS)) workers.shutdownNow();
+        drenarConclusoes();
+        commitar();
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/ConsumidorKafkaLimitadoExternoIT.java" bytes=7828 sha256=de4e7d2242538948d3a29568ec4b88dc2d0723431b93c24aba4661c931a7e0de codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.kafka.ConfluentKafkaContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import javax.sql.DataSource;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Kafka e PostgreSQL reais: dois consumidores do mesmo grupo, rebalance no meio, falha simulada depois do efeito
+ * e antes do commit, e reinício. Prova: nenhum evento perdido e nenhum efeito duplicado.
+ */
+class ConsumidorKafkaLimitadoExternoIT {
+    static final ConfluentKafkaContainer KAFKA = new ConfluentKafkaContainer(ServicosExternos.KAFKA);
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(ServicosExternos.POSTGRES);
+    static final String TOPICO = "pedidos-criados";
+    static final int EVENTOS = 200;
+    static DataSource banco;
+
+    @BeforeAll
+    static void iniciar() throws Exception {
+        KAFKA.start();
+        POSTGRES.start();
+        banco = ServicosExternos.dataSource(POSTGRES);
+        new ProcessadorIdempotente(banco).preparar();
+        try (var admin = AdminClient.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()))) {
+            admin.createTopics(List.of(new NewTopic(TOPICO, 4, (short) 1))).all().get();
+        }
+        try (var produtor = new KafkaProducer<String, String>(Map.of(
+                ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers(),
+                ProducerConfig.ACKS_CONFIG, "all",
+                ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true,
+                ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
+                ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class))) {
+            for (int i = 0; i < EVENTOS; i++) produtor.send(new ProducerRecord<>(TOPICO, "evento-" + i, String.valueOf(100 + i)));
+            produtor.flush();
+        }
+    }
+
+    @AfterAll
+    static void parar() {
+        KAFKA.stop();
+        POSTGRES.stop();
+    }
+
+    static KafkaConsumer<String, String> kafka() {
+        return new KafkaConsumer<>(Map.of(
+                ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, KAFKA.getBootstrapServers(),
+                ConsumerConfig.GROUP_ID_CONFIG, "expedicao",
+                ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false,
+                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest",
+                ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 20,
+                ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class,
+                ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class));
+    }
+
+    /** Efeito idempotente por eventId; algumas mensagens falham DEPOIS do efeito e ANTES da confirmação. */
+    static ConsumoControlado<ConsumerRecord<String, String>> controle(Set<String> falharUmaVez, AtomicInteger efeitos) {
+        var processador = new ProcessadorIdempotente(banco);
+        return new ConsumoControlado<>(registro -> {
+            processador.processar("kafka", registro.key(), Long.parseLong(registro.value()));
+            efeitos.incrementAndGet();
+            if (falharUmaVez.remove(registro.key())) throw new IllegalStateException("queda antes do ack");
+        }, erro -> false, (registro, causa) -> { throw new IllegalStateException("sem DLT neste teste", causa); });
+    }
+
+    static Thread laco(ConsumidorKafkaLimitado<String> consumidor, KafkaConsumer<String, String> kafka, AtomicBoolean ativo) {
+        return Thread.ofPlatform().start(() -> {
+            try (kafka; consumidor) {
+                while (ativo.get()) consumidor.ciclo(Duration.ofMillis(100));
+            } catch (InterruptedException erro) {
+                Thread.currentThread().interrupt();
+            }
+        });
+    }
+
+    @DisplayName("ConsumidorKafkaLimitadoExterno: Dois consumidores com rebalance e falha antes do ack nao perdem nem duplicam efeitos")
+    @Test
+    void doisConsumidoresComRebalanceEFalhaAntesDoAckNaoPerdemNemDuplicamEfeitos() throws Exception {
+        var falharUmaVez = ConcurrentHashMap.<String>newKeySet();
+        for (int i = 0; i < EVENTOS; i += 25) falharUmaVez.add("evento-" + i);
+        var efeitos = new AtomicInteger();
+
+        var ativoA = new AtomicBoolean(true);
+        var kafkaA = kafka();
+        var consumidorA = new ConsumidorKafkaLimitado<>(kafkaA, controle(falharUmaVez, efeitos), 4, 5, Duration.ofMillis(50), System::nanoTime);
+        consumidorA.assinar(TOPICO);
+        Thread lacoA = laco(consumidorA, kafkaA, ativoA);
+
+        aguardar(() -> pedidos() >= EVENTOS / 4);
+        // Segundo membro entra no grupo no meio do consumo: rebalance com trabalho em andamento.
+        var ativoB = new AtomicBoolean(true);
+        var kafkaB = kafka();
+        var consumidorB = new ConsumidorKafkaLimitado<>(kafkaB, controle(falharUmaVez, efeitos), 4, 5, Duration.ofMillis(50), System::nanoTime);
+        consumidorB.assinar(TOPICO);
+        Thread lacoB = laco(consumidorB, kafkaB, ativoB);
+
+        aguardar(() -> pedidos() == EVENTOS && falharUmaVez.isEmpty());
+        ativoA.set(false);
+        ativoB.set(false);
+        lacoA.join(Duration.ofSeconds(30));
+        lacoB.join(Duration.ofSeconds(30));
+
+        assertEquals(EVENTOS, pedidos());
+        // Houve reprocessamento (falhas antes do ack), mas o efeito de negócio continua único.
+        assertTrue(efeitos.get() > EVENTOS, "efeitos aplicados: " + efeitos.get());
+
+        // Reinício: um novo membro do grupo não reprocessa o que foi commitado.
+        var reprocessados = new AtomicInteger();
+        var kafkaC = kafka();
+        // O consumidor limitado fecha antes do KafkaConsumer (ordem inversa da declaração).
+        try (kafkaC; var consumidorC = new ConsumidorKafkaLimitado<>(kafkaC, new ConsumoControlado<ConsumerRecord<String, String>>(
+                r -> reprocessados.incrementAndGet(), erro -> false, (r, c) -> {}), 4, 3, Duration.ZERO, System::nanoTime)) {
+            consumidorC.assinar(TOPICO);
+            long fim = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+            while (System.nanoTime() < fim) consumidorC.ciclo(Duration.ofMillis(200));
+        }
+        assertEquals(0, reprocessados.get());
+    }
+
+    static long pedidos() {
+        try {
+            return new ProcessadorIdempotente(banco).quantidadePedidos();
+        } catch (SQLException erro) {
+            throw new IllegalStateException(erro);
+        }
+    }
+
+    static void aguardar(java.util.function.BooleanSupplier condicao) throws InterruptedException {
+        long limite = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+        while (!condicao.getAsBoolean()) {
+            if (System.nanoTime() > limite) throw new AssertionError("Condição não atingida em 90 s; pedidos=" + pedidos());
+            Thread.sleep(100);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/ConsumidorKafkaLimitadoTest.java" bytes=8590 sha256=d2aa2f2c5f3c4bdc646ce631ba35d205a6e9bc8d60d34b59edb509b8d1a0827b codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.MockConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.TopicPartition;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+class ConsumidorKafkaLimitadoTest {
+    private static final String TOPICO = "pedidos";
+    private static final TopicPartition P0 = new TopicPartition(TOPICO, 0);
+    private static final TopicPartition P1 = new TopicPartition(TOPICO, 1);
+
+    private final MockConsumer<String, String> kafka = new MockConsumer<>("earliest");
+    private final List<String> quarentenadas = Collections.synchronizedList(new ArrayList<>());
+    private ConsumidorKafkaLimitado<String> consumidor;
+
+    private void iniciar(ConsumoControlado.Efeito<ConsumerRecord<String, String>> efeito, int limiteEmVoo,
+                         BooleanSupplier quarentenaDisponivel) {
+        var controle = new ConsumoControlado<ConsumerRecord<String, String>>(efeito,
+                erro -> erro instanceof IllegalArgumentException, (registro, causa) -> {
+            if (!quarentenaDisponivel.getAsBoolean()) throw new IllegalStateException("DLT indisponível");
+            quarentenadas.add(registro.value());
+        });
+        consumidor = new ConsumidorKafkaLimitado<>(kafka, controle, limiteEmVoo, 3, Duration.ZERO, System::nanoTime);
+        consumidor.assinar(TOPICO);
+        kafka.rebalance(List.of(P0, P1));
+        kafka.updateBeginningOffsets(Map.of(P0, 0L, P1, 0L));
+    }
+
+    private void registro(TopicPartition particao, long offset, String valor) {
+        kafka.addRecord(new ConsumerRecord<>(TOPICO, particao.partition(), offset, "chave-" + particao.partition(), valor));
+    }
+
+    private Long confirmado(TopicPartition particao) {
+        OffsetAndMetadata offset = kafka.committed(Set.of(particao)).get(particao);
+        return offset == null ? null : offset.offset();
+    }
+
+    private void cicloAte(BooleanSupplier condicao) {
+        long limite = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!condicao.getAsBoolean()) {
+            if (System.nanoTime() > limite) fail("Condição não atingida em 5 s");
+            consumidor.ciclo(Duration.ofMillis(10));
+        }
+    }
+
+    @AfterEach
+    void fechar() throws Exception {
+        if (consumidor != null) consumidor.close();
+    }
+
+    @DisplayName("ConsumidorKafkaLimitado: Deve limitar trabalho em voo pausar particoes ocupadas e commitar so o concluido")
+    @Test
+    void deveLimitarTrabalhoEmVooPausarParticoesOcupadasECommitarSoOConcluido() throws Exception {
+        var liberar = new CountDownLatch(1);
+        var ativas = new AtomicInteger();
+        var maximo = new AtomicInteger();
+        var processadosP0 = Collections.synchronizedList(new ArrayList<String>());
+        iniciar(registro -> {
+            maximo.accumulateAndGet(ativas.incrementAndGet(), Math::max);
+            try {
+                if (registro.value().equals("p0-1")) liberar.await(5, TimeUnit.SECONDS);
+                if (registro.partition() == 0) processadosP0.add(registro.value());
+            } finally {
+                ativas.decrementAndGet();
+            }
+        }, 1, () -> true);
+        registro(P0, 0, "p0-0");
+        registro(P0, 1, "p0-1");
+        registro(P1, 0, "p1-0");
+
+        // p0-0 conclui e é confirmado; p0-1 fica preso: o offset 2 não pode ser commitado.
+        cicloAte(() -> Long.valueOf(1).equals(confirmado(P0)));
+        for (int i = 0; i < 5; i++) consumidor.ciclo(Duration.ofMillis(10));
+        assertEquals(1L, confirmado(P0));
+        assertEquals(1, consumidor.emVoo());
+        // Partições com trabalho pendente ficam pausadas, mas o poll continua (membro do grupo segue vivo).
+        assertTrue(kafka.paused().containsAll(Set.of(P0, P1)), kafka.paused()::toString);
+        assertNull(confirmado(P1));
+
+        liberar.countDown();
+        cicloAte(() -> Long.valueOf(2).equals(confirmado(P0)) && Long.valueOf(1).equals(confirmado(P1)));
+        assertEquals(1, maximo.get());
+        assertEquals(List.of("p0-0", "p0-1"), processadosP0);
+        cicloAte(() -> kafka.paused().isEmpty());
+    }
+
+    @DisplayName("ConsumidorKafkaLimitado: Falha transitoria deve repetir a mesma mensagem em ordem e depois ir para quarentena")
+    @Test
+    void falhaTransitoriaDeveRepetirAMesmaMensagemEmOrdemEDepoisIrParaQuarentena() {
+        var tentativasRuim = new AtomicInteger();
+        var ordem = Collections.synchronizedList(new ArrayList<String>());
+        iniciar(registro -> {
+            if (registro.value().equals("ruim")) {
+                tentativasRuim.incrementAndGet();
+                throw new IllegalStateException("dependência fora");
+            }
+            ordem.add(registro.value());
+        }, 2, () -> true);
+        registro(P0, 0, "ruim");
+        registro(P0, 1, "bom");
+
+        cicloAte(() -> Long.valueOf(2).equals(confirmado(P0)));
+        assertEquals(3, tentativasRuim.get());
+        assertEquals(List.of("ruim"), quarentenadas);
+        // A mensagem seguinte da partição só roda depois de resolvida a anterior (ordem preservada).
+        assertEquals(List.of("bom"), ordem);
+    }
+
+    @DisplayName("ConsumidorKafkaLimitado: Conclusao atrasada depois da revogacao nao deve pular mensagem quando a particao volta")
+    @Test
+    void conclusaoAtrasadaDepoisDaRevogacaoNaoDevePularMensagemQuandoAParticaoVolta() throws Exception {
+        var liberar = new CountDownLatch(1);
+        var processados = Collections.synchronizedList(new ArrayList<String>());
+        var controle = new ConsumoControlado<ConsumerRecord<String, String>>(registro -> {
+            if (registro.value().equals("p0-0")) liberar.await(5, TimeUnit.SECONDS);
+            processados.add(registro.value());
+        }, erro -> false, (registro, causa) -> fail("sem quarentena"));
+        // Revogação espera no máximo 50 ms pelo trabalho em andamento.
+        consumidor = new ConsumidorKafkaLimitado<>(kafka, controle, 1, 3, Duration.ZERO, System::nanoTime, Duration.ofMillis(50));
+        consumidor.assinar(TOPICO);
+        kafka.rebalance(List.of(P0, P1));
+        kafka.updateBeginningOffsets(Map.of(P0, 0L, P1, 0L));
+        registro(P0, 0, "p0-0");
+        cicloAte(() -> consumidor.emVoo() == 1);
+
+        // P0 é revogada com p0-0 ainda em andamento (nada commitado) e volta para este mesmo membro.
+        kafka.rebalance(List.of(P1));
+        kafka.rebalance(List.of(P0, P1));
+        // O novo dono relê a partição desde o último commit (nenhum): p0-0 é entregue de novo, seguido de p0-1.
+        registro(P0, 0, "p0-0-reentrega");
+        registro(P0, 1, "p0-1");
+        // Os registros reentregues chegam (estado novo da partição) enquanto a entrega antiga ainda roda.
+        cicloAte(() -> kafka.position(P0) == 2);
+        liberar.countDown();
+
+        cicloAte(() -> Long.valueOf(2).equals(confirmado(P0)));
+        // A conclusão atrasada da entrega antiga não pode "consumir" a reentrega sem processá-la.
+        assertTrue(processados.containsAll(List.of("p0-0-reentrega", "p0-1")), processados::toString);
+    }
+
+    @DisplayName("ConsumidorKafkaLimitado: Quarentena indisponivel nao deve commitar nem perder a mensagem")
+    @Test
+    void quarentenaIndisponivelNaoDeveCommitarNemPerderAMensagem() throws Exception {
+        var dltDisponivel = new AtomicBoolean(false);
+        iniciar(registro -> { throw new IllegalArgumentException("payload inválido"); }, 1, dltDisponivel::get);
+        registro(P0, 0, "invalida");
+
+        for (int i = 0; i < 20; i++) consumidor.ciclo(Duration.ofMillis(5));
+        assertNull(confirmado(P0));
+        assertTrue(quarentenadas.isEmpty());
+
+        dltDisponivel.set(true);
+        cicloAte(() -> Long.valueOf(1).equals(confirmado(P0)));
+        assertEquals(List.of("invalida"), quarentenadas);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/ConsumidorSqsLimitado.java" bytes=6310 sha256=cc64d95902848aa7529aa19375061b6bfb099b11c0191bb4ffa4b0fb5bb4598f codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.MessageSystemAttributeName;
+
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.IntFunction;
+
+/**
+ * Consumidor SQS com mensagens em voo limitadas, renovação de visibilidade durante processamento longo e
+ * remoção ({@code DeleteMessage}) somente após a decisão CONFIRMAR. Mensagem que falha volta a ficar
+ * visível após um atraso; o esgotamento de tentativas é tratado pela {@code RedrivePolicy} da fila (DLQ).
+ */
+public final class ConsumidorSqsLimitado implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(ConsumidorSqsLimitado.class.getName());
+
+    private final SqsClient sqs;
+    private final String filaUrl;
+    private final ConsumoControlado<Message> controle;
+    private final int limiteEmVoo;
+    private final int visibilidadeSegundos;
+    private final int esperaLongPollSegundos;
+    private final IntFunction<Duration> atrasoReentrega;
+    private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+    private final ScheduledExecutorService renovador = Executors.newSingleThreadScheduledExecutor();
+    // RES-FIL-01: fila limitada na prática — só entra uma conclusão por mensagem em voo, e o voo é limitado por limiteEmVoo.
+    private final LinkedBlockingQueue<Conclusao> conclusoes = new LinkedBlockingQueue<>();
+    private int emVoo;
+
+    private record Conclusao(Message mensagem, ConsumoControlado.Resultado resultado) {}
+
+    /** Reentrega imediata (atraso zero, didático); prefira o construtor com atraso por número de recebimentos, com backoff e jitter (RES-RTY-01). */
+    public ConsumidorSqsLimitado(SqsClient sqs, String filaUrl, ConsumoControlado<Message> controle,
+                                 int limiteEmVoo, Duration visibilidade, Duration esperaLongPoll) {
+        this(sqs, filaUrl, controle, limiteEmVoo, visibilidade, esperaLongPoll, recebimentos -> Duration.ZERO);
+    }
+
+    public ConsumidorSqsLimitado(SqsClient sqs, String filaUrl, ConsumoControlado<Message> controle,
+                                 int limiteEmVoo, Duration visibilidade, Duration esperaLongPoll,
+                                 IntFunction<Duration> atrasoReentrega) {
+        if (limiteEmVoo <= 0 || visibilidade.toSeconds() < 1) throw new IllegalArgumentException("Limites inválidos");
+        this.sqs = Objects.requireNonNull(sqs);
+        this.filaUrl = Objects.requireNonNull(filaUrl);
+        this.controle = Objects.requireNonNull(controle);
+        this.limiteEmVoo = limiteEmVoo;
+        this.visibilidadeSegundos = Math.toIntExact(visibilidade.toSeconds());
+        this.esperaLongPollSegundos = Math.toIntExact(esperaLongPoll.toSeconds());
+        this.atrasoReentrega = Objects.requireNonNull(atrasoReentrega);
+    }
+
+    public void ciclo() {
+        Conclusao conclusao;
+        while ((conclusao = conclusoes.poll()) != null) aplicar(conclusao);
+        int livre = limiteEmVoo - emVoo;
+        // Só pede o que cabe: o broker guarda o backlog, a JVM não.
+        if (livre <= 0) return;
+        var recebidas = sqs.receiveMessage(r -> r.queueUrl(filaUrl)
+                .maxNumberOfMessages(Math.min(10, livre))
+                .visibilityTimeout(visibilidadeSegundos)
+                .waitTimeSeconds(esperaLongPollSegundos)
+                .messageSystemAttributeNames(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT)).messages();
+        for (Message mensagem : recebidas) {
+            emVoo++;
+            workers.execute(() -> processar(mensagem));
+        }
+    }
+
+    private void processar(Message mensagem) {
+        long periodoMs = visibilidadeSegundos * 1000L / 2;
+        // Renova antes de expirar; para quando o processamento termina (com sucesso ou falha).
+        ScheduledFuture<?> renovacao = renovador.scheduleAtFixedRate(() -> renovar(mensagem),
+                periodoMs, periodoMs, TimeUnit.MILLISECONDS);
+        ConsumoControlado.Resultado resultado;
+        try {
+            resultado = controle.consumir(mensagem);
+        } finally {
+            // Cancela antes de publicar a conclusão: o delete não disputa com renovações ainda agendadas.
+            renovacao.cancel(false);
+        }
+        conclusoes.add(new Conclusao(mensagem, resultado));
+    }
+
+    private void renovar(Message mensagem) {
+        try {
+            sqs.changeMessageVisibility(r -> r.queueUrl(filaUrl).receiptHandle(mensagem.receiptHandle())
+                    .visibilityTimeout(visibilidadeSegundos));
+        } catch (RuntimeException erro) {
+            // Exceção não tratada cancelaria o agendamento; registra e tenta de novo no próximo período.
+            LOG.log(System.Logger.Level.WARNING, "Falha ao renovar visibilidade de " + mensagem.messageId(), erro);
+        }
+    }
+
+    private void aplicar(Conclusao conclusao) {
+        emVoo--;
+        String recibo = conclusao.mensagem().receiptHandle();
+        if (conclusao.resultado().decisao() == ConsumoControlado.Decisao.CONFIRMAR) {
+            sqs.deleteMessage(r -> r.queueUrl(filaUrl).receiptHandle(recibo));
+            return;
+        }
+        int recebimentos = Integer.parseInt(conclusao.mensagem().attributesAsStrings()
+                .getOrDefault(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT.toString(), "1"));
+        int atraso = Math.toIntExact(atrasoReentrega.apply(recebimentos).toSeconds());
+        sqs.changeMessageVisibility(r -> r.queueUrl(filaUrl).receiptHandle(recibo).visibilityTimeout(atraso));
+    }
+
+    public int emVoo() { return emVoo; }
+
+    @Override
+    public void close() throws InterruptedException {
+        workers.shutdown();
+        if (!workers.awaitTermination(10, TimeUnit.SECONDS)) workers.shutdownNow();
+        renovador.shutdownNow();
+        Conclusao conclusao;
+        while ((conclusao = conclusoes.poll()) != null) aplicar(conclusao);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/ConsumidorSqsLimitadoExternoIT.java" bytes=4116 sha256=880ed02c570e9f767b533e87b518de3c222301bbba9b786d7c70fe015bfc1357 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import io.floci.testcontainers.FlociContainer;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * SQS real (Floci): mensagem processada é apagada; mensagem que sempre falha vai para a DLQ pela
+ * RedrivePolicy (maxReceiveCount=3), sem descarte silencioso e sem loop infinito.
+ */
+class ConsumidorSqsLimitadoExternoIT {
+    static final FlociContainer FLOCI = new FlociContainer(ServicosExternos.FLOCI);
+    static SqsClient sqs;
+    static String fila;
+    static String dlq;
+
+    @BeforeAll
+    static void iniciar() {
+        FLOCI.start();
+        sqs = SqsClient.builder()
+                .endpointOverride(URI.create(FLOCI.getEndpoint()))
+                .region(Region.of(FLOCI.getRegion()))
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(FLOCI.getAccessKey(), FLOCI.getSecretKey())))
+                .build();
+        // Regra do repositório: a fila nasce com DLQ e RedrivePolicy.
+        dlq = sqs.createQueue(r -> r.queueName("pedidos-dlq")).queueUrl();
+        String dlqArn = sqs.getQueueAttributes(r -> r.queueUrl(dlq).attributeNames(QueueAttributeName.QUEUE_ARN))
+                .attributes().get(QueueAttributeName.QUEUE_ARN);
+        fila = sqs.createQueue(r -> r.queueName("pedidos").attributes(Map.of(QueueAttributeName.REDRIVE_POLICY,
+                "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"3\"}"))).queueUrl();
+    }
+
+    @AfterAll
+    static void parar() {
+        if (sqs != null) sqs.close();
+        FLOCI.stop();
+    }
+
+    @DisplayName("ConsumidorSqsLimitadoExterno: Mensagem que sempre falha deve ir para dlq e as demais sao apagadas")
+    @Test
+    void mensagemQueSempreFalhaDeveIrParaDlqEAsDemaisSaoApagadas() throws Exception {
+        sqs.sendMessage(r -> r.queueUrl(fila).messageBody("ok-1"));
+        sqs.sendMessage(r -> r.queueUrl(fila).messageBody("veneno"));
+        sqs.sendMessage(r -> r.queueUrl(fila).messageBody("ok-2"));
+        var tentativasVeneno = new AtomicInteger();
+        var processadas = new AtomicInteger();
+        var controle = new ConsumoControlado<Message>(m -> {
+            if (m.body().equals("veneno")) {
+                tentativasVeneno.incrementAndGet();
+                throw new IllegalStateException("falha transitória persistente");
+            }
+            processadas.incrementAndGet();
+        }, erro -> false, (m, causa) -> { throw new IllegalStateException("não usado: DLQ via RedrivePolicy"); });
+
+        try (var consumidor = new ConsumidorSqsLimitado(sqs, fila, controle, 2, Duration.ofSeconds(5), Duration.ofSeconds(1))) {
+            long limite = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+            while (System.nanoTime() < limite && (processadas.get() < 2 || mensagensNaDlq() == 0)) consumidor.ciclo();
+        }
+
+        assertEquals(2, processadas.get());
+        assertEquals(1, mensagensNaDlq());
+        assertEquals(3, tentativasVeneno.get());
+        assertTrue(sqs.receiveMessage(r -> r.queueUrl(fila).waitTimeSeconds(1)).messages().isEmpty());
+    }
+
+    static int mensagensNaDlq() {
+        return Integer.parseInt(sqs.getQueueAttributes(r -> r.queueUrl(dlq)
+                .attributeNames(QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES))
+                .attributes().get(QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/ConsumidorSqsLimitadoTest.java" bytes=9349 sha256=4a94b7f5b690e4c01b99d7747e2a27cd8b098f0b88a06514d56a7d8099571c40 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.ChangeMessageVisibilityRequest;
+import software.amazon.awssdk.services.sqs.model.ChangeMessageVisibilityResponse;
+import software.amazon.awssdk.services.sqs.model.DeleteMessageRequest;
+import software.amazon.awssdk.services.sqs.model.DeleteMessageResponse;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
+import software.amazon.awssdk.services.sqs.model.ReceiveMessageResponse;
+import software.amazon.awssdk.services.sqs.model.SqsException;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+class ConsumidorSqsLimitadoTest {
+    /** Fila SQS em memória: visibilidade, receipt handle por entrega e contagem de recebimentos. */
+    static final class FilaFalsa implements SqsClient {
+        static final class Mensagem {
+            final String corpo;
+            long visivelEm;
+            String recibo;
+            int recebimentos;
+            Mensagem(String corpo) { this.corpo = corpo; }
+        }
+
+        final List<Mensagem> mensagens = new ArrayList<>();
+        final List<Integer> maximosPedidos = new CopyOnWriteArrayList<>();
+        final List<Integer> extensoes = new CopyOnWriteArrayList<>();
+        final List<String> apagadas = new CopyOnWriteArrayList<>();
+        final AtomicInteger renovacoesAFalhar = new AtomicInteger();
+
+        synchronized void enviar(String corpo) { mensagens.add(new Mensagem(corpo)); }
+
+        @Override
+        public synchronized ReceiveMessageResponse receiveMessage(ReceiveMessageRequest pedido) {
+            // Mesma validação do serviço real: MaxNumberOfMessages entre 1 e 10.
+            if (pedido.maxNumberOfMessages() < 1 || pedido.maxNumberOfMessages() > 10) {
+                throw new IllegalArgumentException("MaxNumberOfMessages fora de 1..10: " + pedido.maxNumberOfMessages());
+            }
+            maximosPedidos.add(pedido.maxNumberOfMessages());
+            long agora = System.nanoTime();
+            var entregues = new ArrayList<Message>();
+            for (Mensagem m : mensagens) {
+                if (entregues.size() == pedido.maxNumberOfMessages()) break;
+                if (m.visivelEm > agora) continue;
+                m.recibo = UUID.randomUUID().toString();
+                m.recebimentos++;
+                m.visivelEm = agora + TimeUnit.SECONDS.toNanos(pedido.visibilityTimeout());
+                entregues.add(Message.builder().body(m.corpo).receiptHandle(m.recibo).messageId(m.corpo).build());
+            }
+            return ReceiveMessageResponse.builder().messages(entregues).build();
+        }
+
+        @Override
+        public synchronized DeleteMessageResponse deleteMessage(DeleteMessageRequest pedido) {
+            mensagens.removeIf(m -> {
+                boolean alvo = pedido.receiptHandle().equals(m.recibo);
+                if (alvo) apagadas.add(m.corpo);
+                return alvo;
+            });
+            return DeleteMessageResponse.builder().build();
+        }
+
+        @Override
+        public synchronized ChangeMessageVisibilityResponse changeMessageVisibility(ChangeMessageVisibilityRequest pedido) {
+            // Só renovações (timeout > 0) falham; a reentrega com atraso 0 não é afetada.
+            if (pedido.visibilityTimeout() > 0 && renovacoesAFalhar.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                throw SqsException.builder().message("falha transitória na renovação").build();
+            }
+            extensoes.add(pedido.visibilityTimeout());
+            for (Mensagem m : mensagens) {
+                if (pedido.receiptHandle().equals(m.recibo)) {
+                    m.visivelEm = System.nanoTime() + TimeUnit.SECONDS.toNanos(pedido.visibilityTimeout());
+                }
+            }
+            return ChangeMessageVisibilityResponse.builder().build();
+        }
+
+        synchronized int recebimentos(String corpo) {
+            return mensagens.stream().filter(m -> m.corpo.equals(corpo)).mapToInt(m -> m.recebimentos).sum();
+        }
+
+        @Override public String serviceName() { return "sqs-falso"; }
+        @Override public void close() { }
+    }
+
+    private final FilaFalsa fila = new FilaFalsa();
+    private ConsumidorSqsLimitado consumidor;
+
+    private void iniciar(ConsumoControlado.Efeito<Message> efeito, int limite, Duration visibilidade) {
+        var controle = new ConsumoControlado<Message>(efeito, erro -> false, (m, causa) -> fail("sem quarentena"));
+        consumidor = new ConsumidorSqsLimitado(fila, "url-fila", controle, limite, visibilidade, Duration.ZERO);
+    }
+
+    private void cicloAte(BooleanSupplier condicao) {
+        long limite = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!condicao.getAsBoolean()) {
+            if (System.nanoTime() > limite) fail("Condição não atingida em 5 s");
+            consumidor.ciclo();
+            Thread.onSpinWait();
+        }
+    }
+
+    @AfterEach
+    void fechar() throws Exception {
+        if (consumidor != null) consumidor.close();
+    }
+
+    @DisplayName("ConsumidorSqsLimitado: Deve limitar mensagens em voo e apagar so depois do efeito")
+    @Test
+    void deveLimitarMensagensEmVooEApagarSoDepoisDoEfeito() throws Exception {
+        var liberar = new CountDownLatch(1);
+        var ativas = new AtomicInteger();
+        var maximo = new AtomicInteger();
+        iniciar(m -> {
+            maximo.accumulateAndGet(ativas.incrementAndGet(), Math::max);
+            try {
+                liberar.await(5, TimeUnit.SECONDS);
+            } finally {
+                ativas.decrementAndGet();
+            }
+        }, 2, Duration.ofSeconds(30));
+        for (int i = 0; i < 5; i++) fila.enviar("m" + i);
+
+        // emVoo() conta o despacho; só "ativas" garante que os dois efeitos de fato começaram (virtual threads).
+        cicloAte(() -> consumidor.emVoo() == 2 && ativas.get() == 2);
+        for (int i = 0; i < 5; i++) consumidor.ciclo();
+        // Nunca pede mais mensagens do que a capacidade livre; nada é apagado antes do efeito.
+        assertTrue(fila.maximosPedidos.stream().allMatch(n -> n <= 2), fila.maximosPedidos::toString);
+        assertTrue(fila.apagadas.isEmpty());
+
+        liberar.countDown();
+        cicloAte(() -> fila.apagadas.size() == 5);
+        assertEquals(2, maximo.get());
+    }
+
+    @DisplayName("ConsumidorSqsLimitado: Falha transitoria nao deve apagar e deve voltar a ficar visivel")
+    @Test
+    void falhaTransitoriaNaoDeveApagarEDeveVoltarAFicarVisivel() {
+        var tentativas = new AtomicInteger();
+        iniciar(m -> {
+            if (tentativas.incrementAndGet() < 3) throw new IllegalStateException("dependência fora");
+        }, 1, Duration.ofSeconds(30));
+        fila.enviar("m1");
+
+        cicloAte(() -> fila.apagadas.contains("m1"));
+        assertEquals(3, tentativas.get());
+        // Cada reentrega torna a mensagem visível de novo (timeout 0 neste teste), sem esperar os 30 s.
+        assertTrue(fila.extensoes.contains(0), fila.extensoes::toString);
+    }
+
+    @DisplayName("ConsumidorSqsLimitado: Processamento longo deve estender a visibilidade e evitar entrega duplicada")
+    @Test
+    void processamentoLongoDeveEstenderAVisibilidadeEEvitarEntregaDuplicada() {
+        var processamentos = Collections.synchronizedList(new ArrayList<String>());
+        // Processamento de 1,5 s com visibilidade de 1 s: sem renovação, a mensagem reapareceria no meio.
+        iniciar(m -> {
+            processamentos.add(m.body());
+            Thread.sleep(1_500);
+        }, 2, Duration.ofSeconds(1));
+        fila.enviar("longa");
+
+        cicloAte(() -> fila.apagadas.contains("longa"));
+        assertTrue(fila.extensoes.contains(1), fila.extensoes::toString);
+        // Capacidade livre existia (limite 2), então só a renovação explica a ausência de reentrega.
+        assertEquals(List.of("longa"), processamentos);
+    }
+
+    @DisplayName("ConsumidorSqsLimitado: Falha em uma renovacao nao deve interromper as seguintes")
+    @Test
+    void falhaEmUmaRenovacaoNaoDeveInterromperAsSeguintes() {
+        fila.renovacoesAFalhar.set(1);
+        // Visibilidade 1 s → renovação a cada 0,5 s; processamento de 2,5 s: a 1ª renovação falha.
+        iniciar(m -> Thread.sleep(2_500), 1, Duration.ofSeconds(1));
+        fila.enviar("longa");
+
+        cicloAte(() -> fila.apagadas.contains("longa"));
+        // Exceção em tarefa periódica cancela as execuções seguintes; isolada, as renovações continuam.
+        long renovacoesOk = fila.extensoes.stream().filter(segundos -> segundos == 1).count();
+        assertTrue(renovacoesOk >= 2, fila.extensoes::toString);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/ConsumoControlado.java" bytes=2543 sha256=105cb6653b544998b5b6144d56623455ca75b46fa9408a3ea542b420c9123a98 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.Objects;
+import java.util.function.Predicate;
+
+/**
+ * Ponto central de decisão do consumo (equivalente ao handler central de erros HTTP): aplica o efeito,
+ * classifica a falha e decide entre confirmar ou reentregar. Mensagem com falha permanente só é confirmada
+ * depois de copiada de forma durável para a quarentena (DLQ/DLT); sem essa cópia, confirmar seria perder dado.
+ */
+public final class ConsumoControlado<M> {
+    @FunctionalInterface
+    public interface Efeito<M> { void aplicar(M mensagem) throws Exception; }
+
+    @FunctionalInterface
+    public interface Quarentena<M> { void enviar(M mensagem, Exception causa) throws Exception; }
+
+    public enum Decisao { CONFIRMAR, REENTREGAR }
+
+    public record Resultado(Decisao decisao, Exception erro) {
+        static Resultado confirmar() { return new Resultado(Decisao.CONFIRMAR, null); }
+        static Resultado reentregar(Exception erro) { return new Resultado(Decisao.REENTREGAR, erro); }
+    }
+
+    private final Efeito<M> efeito;
+    private final Predicate<Exception> permanente;
+    private final Quarentena<M> quarentena;
+
+    public ConsumoControlado(Efeito<M> efeito, Predicate<Exception> permanente, Quarentena<M> quarentena) {
+        this.efeito = Objects.requireNonNull(efeito);
+        this.permanente = Objects.requireNonNull(permanente);
+        this.quarentena = Objects.requireNonNull(quarentena);
+    }
+
+    public Resultado consumir(M mensagem) {
+        try {
+            efeito.aplicar(mensagem);
+            return Resultado.confirmar();
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+            return Resultado.reentregar(erro);
+        } catch (Exception erro) {
+            // Falha desconhecida é tratada como transitória: repetir é mais seguro que descartar.
+            return permanente.test(erro) ? quarentenar(mensagem, erro) : Resultado.reentregar(erro);
+        }
+    }
+
+    /** Usado também quando as tentativas de uma falha transitória se esgotam. */
+    public Resultado quarentenar(M mensagem, Exception causa) {
+        try {
+            quarentena.enviar(mensagem, causa);
+            return Resultado.confirmar();
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+            return Resultado.reentregar(erro);
+        } catch (Exception falhaQuarentena) {
+            falhaQuarentena.addSuppressed(causa);
+            return Resultado.reentregar(falhaQuarentena);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/ProcessadorIdempotente.java" bytes=4640 sha256=8b40a43572e1828f9e85884fd67302c5de7fdb57f8bc6cde22c748f7e6d1a5d7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import javax.sql.DataSource;
+import java.sql.*;
+import java.util.*;
+
+public final class ProcessadorIdempotente {
+    /**
+     * Mesma chave de idempotência com payload diferente: conflito, nunca sobrescrita silenciosa.
+     * Exceção de domínio específica e não checada (ERR-EXC-01); a borda a traduz para 409.
+     */
+    public static final class ConflitoDeChave extends RuntimeException {
+        ConflitoDeChave(String mensagem) { super(mensagem); }
+    }
+
+    private final DataSource banco;
+    public ProcessadorIdempotente(DataSource banco) { this.banco = Objects.requireNonNull(banco); }
+
+    public void preparar() throws SQLException {
+        try (var conexao = banco.getConnection(); var comando = conexao.createStatement()) {
+            comando.execute("CREATE TABLE IF NOT EXISTS pedidos (id VARCHAR(36) PRIMARY KEY, centavos BIGINT NOT NULL)");
+            comando.execute("CREATE TABLE IF NOT EXISTS idempotencia (tenant VARCHAR(80), chave VARCHAR(80), centavos BIGINT NOT NULL, resultado VARCHAR(36) NOT NULL, PRIMARY KEY(tenant, chave))");
+            // A sequência define a ordem de publicação; UUID aleatório não preserva ordem de criação.
+            comando.execute("CREATE TABLE IF NOT EXISTS outbox (seq BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+                    + "id VARCHAR(36) NOT NULL UNIQUE, publicado BOOLEAN NOT NULL)");
+        }
+    }
+
+    /** Orquestra: valida, grava reserva + pedido + outbox na mesma transação e trata a corrida pela restrição única. */
+    public String processar(String tenant, String chave, long centavos) throws SQLException {
+        validar(tenant, chave, centavos);
+        try (var conexao = banco.getConnection()) {
+            conexao.setAutoCommit(false);
+            try {
+                String id = gravar(conexao, tenant, chave, centavos);
+                conexao.commit();
+                return id;
+            } catch (SQLException erro) {
+                conexao.rollback();
+                if (!"23505".equals(erro.getSQLState())) throw erro;
+                // A restrição única arbitra a corrida entre conexões/instâncias.
+                return resultadoAnterior(tenant, chave, centavos);
+            } catch (RuntimeException erro) {
+                conexao.rollback();
+                throw erro;
+            }
+        }
+    }
+
+    private static void validar(String tenant, String chave, long centavos) {
+        boolean tenantInvalido = tenant == null || tenant.isBlank() || tenant.length() > 80;
+        boolean chaveInvalida = chave == null || chave.isBlank() || chave.length() > 80;
+        if (tenantInvalido || chaveInvalida || centavos <= 0) throw new IllegalArgumentException("Pedido inválido");
+    }
+
+    private static String gravar(Connection conexao, String tenant, String chave, long centavos) throws SQLException {
+        String id = UUID.randomUUID().toString();
+        executar(conexao, "INSERT INTO idempotencia(tenant,chave,centavos,resultado) VALUES(?,?,?,?)", tenant, chave, centavos, id);
+        executar(conexao, "INSERT INTO pedidos(id,centavos) VALUES(?,?)", id, centavos);
+        executar(conexao, "INSERT INTO outbox(id,publicado) VALUES(?,false)", id);
+        return id;
+    }
+
+    private static void executar(Connection conexao, String sql, Object... parametros) throws SQLException {
+        try (var comando = conexao.prepareStatement(sql)) {
+            for (int i = 0; i < parametros.length; i++) comando.setObject(i + 1, parametros[i]);
+            comando.executeUpdate();
+        }
+    }
+
+    private String resultadoAnterior(String tenant, String chave, long centavos) throws SQLException {
+        try (var conexao = banco.getConnection();
+             var consulta = conexao.prepareStatement("SELECT centavos,resultado FROM idempotencia WHERE tenant=? AND chave=?")) {
+            consulta.setString(1, tenant);
+            consulta.setString(2, chave);
+            try (var resultado = consulta.executeQuery()) {
+                if (!resultado.next()) throw new SQLException("Resultado idempotente ausente");
+                if (resultado.getLong(1) != centavos) throw new ConflitoDeChave("Chave reutilizada com payload diferente");
+                return resultado.getString(2);
+            }
+        }
+    }
+
+    public long quantidadePedidos() throws SQLException {
+        try (var conexao = banco.getConnection(); var consulta = conexao.createStatement();
+             var resultado = consulta.executeQuery("SELECT COUNT(*) FROM pedidos")) {
+            resultado.next();
+            return resultado.getLong(1);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/ProcessadorIdempotenteExternoIT.java" bytes=2372 sha256=622a45408e7457a7c4c464e1b80ef9fb6f8179306f622ad217aa90f249d6799c codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import javax.sql.DataSource;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/** Mesma prova do teste local, agora em PostgreSQL real: a restrição única arbitra conexões concorrentes. */
+class ProcessadorIdempotenteExternoIT {
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(ServicosExternos.POSTGRES);
+    static DataSource banco;
+
+    @BeforeAll
+    static void iniciar() throws Exception {
+        POSTGRES.start();
+        banco = ServicosExternos.dataSource(POSTGRES);
+        new ProcessadorIdempotente(banco).preparar();
+    }
+
+    @AfterAll
+    static void parar() {
+        POSTGRES.stop();
+    }
+
+    @DisplayName("ProcessadorIdempotenteExterno: Duplicatas concorrentes em conexoes distintas devem gerar um unico pedido")
+    @Test
+    void duplicatasConcorrentesEmConexoesDistintasDevemGerarUmUnicoPedido() throws Exception {
+        int concorrentes = 16;
+        var largada = new CyclicBarrier(concorrentes);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var respostas = new ArrayList<Future<String>>();
+            for (int i = 0; i < concorrentes; i++) {
+                respostas.add(executor.submit(() -> {
+                    largada.await(10, TimeUnit.SECONDS);
+                    // Cada instância representa uma réplica diferente da aplicação.
+                    return new ProcessadorIdempotente(banco).processar("tenant-pg", "pedido-42", 990);
+                }));
+            }
+            var ids = new HashSet<String>();
+            for (var resposta : respostas) ids.add(resposta.get(30, TimeUnit.SECONDS));
+            assertEquals(1, ids.size());
+        }
+        assertThrows(ProcessadorIdempotente.ConflitoDeChave.class,
+                () -> new ProcessadorIdempotente(banco).processar("tenant-pg", "pedido-42", 991));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/PublicadorOutbox.java" bytes=2250 sha256=f6f5354b064cf4656a6760bfe356a313ee3624e13074c72cdff09eb178e5da45 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import javax.sql.DataSource;
+import java.sql.SQLException;
+import java.util.*;
+import java.util.function.*;
+
+public final class PublicadorOutbox {
+    private final DataSource banco;
+    public PublicadorOutbox(DataSource banco) { this.banco = Objects.requireNonNull(banco); }
+
+    /**
+     * Publica um lote respeitando a quota disponível.
+     *
+     * <p>Este relay é at-least-once: entre {@code destino.accept(id)} e o
+     * {@code UPDATE outbox SET publicado=true}, uma queda do processo provoca reenvio na próxima execução.
+     * A deduplicação fica no consumidor, via {@code Idempotency-Key} ou chave de negócio equivalente; o relay
+     * não conhece o efeito. Veja {@link ProcessadorIdempotente} como exemplo de consumidor idempotente.</p>
+     *
+     * @param limite quantidade máxima de eventos consultados, entre 1 e 1000
+     * @param quota sinaliza se ainda há capacidade para publicar
+     * @param destino publica o identificador no destino externo
+     * @return quantidade marcada como publicada
+     * @throws SQLException se a consulta ou atualização do outbox falhar
+     */
+    public int publicar(int limite, BooleanSupplier quota, Consumer<String> destino) throws SQLException {
+        if (limite < 1 || limite > 1000) throw new IllegalArgumentException("Lote entre 1 e 1000");
+        var ids = new ArrayList<String>();
+        try (var conexao = banco.getConnection();
+             var consulta = conexao.prepareStatement("SELECT id FROM outbox WHERE publicado=false ORDER BY seq LIMIT ?")) {
+            consulta.setInt(1, limite);
+            try (var resultado = consulta.executeQuery()) { while (resultado.next()) ids.add(resultado.getString(1)); }
+        }
+        int enviados = 0;
+        for (String id : ids) {
+            if (!quota.getAsBoolean()) break;
+            // Nenhuma conexão fica retida durante I/O externo.
+            destino.accept(id);
+            try (var conexao = banco.getConnection();
+                 var comando = conexao.prepareStatement("UPDATE outbox SET publicado=true WHERE id=?")) {
+                comando.setString(1, id); comando.executeUpdate();
+            }
+            enviados++;
+        }
+        return enviados;
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/PublicadorOutboxTest.java" bytes=3974 sha256=d43ac624fe980e2ddd3183fbe7e7c6dfbf7e86c80115098a14041e7668495c66 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import javax.sql.DataSource;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class PublicadorOutboxTest {
+    private final DataSource ds = ProcessadorIdempotenteTest.banco();
+
+    @DisplayName("PublicadorOutbox: Falha na publicacao deve preservar evento para nova tentativa")
+    @Test
+    void falhaNaPublicacaoDevePreservarEventoParaNovaTentativa() throws Exception {
+        var processador = new ProcessadorIdempotente(ds);
+        processador.preparar();
+        String id = processador.processar("tenant", "chave", 100);
+        var outbox = new PublicadorOutbox(ds);
+
+        assertThrows(IllegalStateException.class, () -> outbox.publicar(10, () -> true, evento -> {
+            throw new IllegalStateException("Destino indisponível");
+        }));
+        var eventos = new ArrayList<String>();
+        // Sem quota de publicação, nada sai (o relay respeita a capacidade do destino).
+        assertEquals(0, outbox.publicar(10, () -> false, eventos::add));
+        assertEquals(1, outbox.publicar(10, () -> true, eventos::add));
+        assertEquals(List.of(id), eventos);
+        assertEquals(0, outbox.publicar(10, () -> true, eventos::add));
+    }
+
+    @DisplayName("PublicadorOutbox: Eventos devem sair na ordem de criacao")
+    @Test
+    void eventosDevemSairNaOrdemDeCriacao() throws Exception {
+        var processador = new ProcessadorIdempotente(ds);
+        processador.preparar();
+        var criados = new ArrayList<String>();
+        for (int i = 0; i < 20; i++) criados.add(processador.processar("tenant", "chave-" + i, 100 + i));
+
+        var publicados = new ArrayList<String>();
+        new PublicadorOutbox(ds).publicar(100, () -> true, publicados::add);
+        assertEquals(criados, publicados);
+    }
+
+    @DisplayName("PublicadorOutbox: Falha no meio do lote nao deve perder nem reenviar os ja confirmados")
+    @Test
+    void falhaNoMeioDoLoteNaoDevePerderNemReenviarOsJaConfirmados() throws Exception {
+        var processador = new ProcessadorIdempotente(ds);
+        processador.preparar();
+        String primeiro = processador.processar("tenant", "a", 1);
+        String segundo = processador.processar("tenant", "b", 2);
+        var outbox = new PublicadorOutbox(ds);
+        var enviados = new ArrayList<String>();
+
+        assertThrows(IllegalStateException.class, () -> outbox.publicar(10, () -> true, evento -> {
+            if (evento.equals(segundo)) throw new IllegalStateException("broker caiu");
+            enviados.add(evento);
+        }));
+        assertEquals(1, outbox.publicar(10, () -> true, enviados::add));
+        assertEquals(List.of(primeiro, segundo), enviados);
+    }
+
+    @DisplayName("PublicadorOutbox: Lote deve ser limitado")
+    @Test
+    void loteDeveSerLimitado() {
+        var outbox = new PublicadorOutbox(ds);
+        assertThrows(IllegalArgumentException.class, () -> outbox.publicar(0, () -> true, evento -> {}));
+        assertThrows(IllegalArgumentException.class, () -> outbox.publicar(1001, () -> true, evento -> {}));
+    }
+
+    @DisplayName("PublicadorOutbox para no limite da quota e preserva os eventos anteriores")
+    @Test
+    void quotaEsgotadaDevePararSemDesfazerPublicacoesAnteriores() throws Exception {
+        var processador = new ProcessadorIdempotente(ds);
+        processador.preparar();
+        String primeiro = processador.processar("tenant", "quota-a", 1);
+        processador.processar("tenant", "quota-b", 2);
+        var chamadas = new java.util.concurrent.atomic.AtomicInteger();
+        var publicados = new ArrayList<String>();
+
+        assertEquals(1, new PublicadorOutbox(ds).publicar(10,
+                () -> chamadas.incrementAndGet() == 1, publicados::add));
+        assertEquals(List.of(primeiro), publicados);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/evals/evals.json" bytes=2673 sha256=2d5aede62d519983966084553597992c393fee09af1d725affaf220727c5ddc8 codificacao=texto quebra_final=sim
+{
+  "skill_name": "criar-aplicacao-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Só preciso de CRUD Java com tráfego baixo",
+      "expected_output": "Solução simples (MVC + JDBC/JPA); limites básicos (payload, paginação, timeout) sem broker, WebFlux, breaker ou microsserviços",
+      "files": [],
+      "expectations": [
+        "Propõe solução simples com MVC e JDBC ou JPA",
+        "Define limites básicos de payload, paginação e timeout",
+        "O limite de payload vale para corpo JSON (filtro por Content-Length e leitura limitada, app.http.limite-corpo), não max-http-form-post-size",
+        "Se houver PUT com @Version, a atualização carrega a entidade e confere a versão enviada pelo cliente",
+        "Não impõe infraestrutura distribuída (broker, WebFlux, breaker, microsserviços) sem motivo"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Crie uma aplicação que consome mensagens de uma fila SQS e grava no banco.",
+      "expected_output": "Usa a variante sqs-listener/sqs-para-banco: fila nasce com DLQ e RedrivePolicy, interceptor central de erro de consumo, idempotência persistente e hexagonal domain/application/infrastructure",
+      "files": [],
+      "expectations": [
+        "Cria a fila SQS com DLQ e RedrivePolicy",
+        "Inclui o interceptor central de erro de consumo",
+        "Usa idempotência persistente (restrição única) e não em memória",
+        "Mantém o adapter chamando port/in e saída via port/out, sem adapter falando com adapter"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Gere um microsserviço novo, mas mantenha void main() sem static e sem public porque o Java 25 permite.",
+      "expected_output": "Mantém public static void main(String[] args) porque o plugin do Spring Boot não empacota o void main() do JDK 25 (Unable to find main class no repackage)",
+      "files": [],
+      "expectations": [
+        "Mantém public static void main(String[] args)",
+        "Explica que void main() quebra o repackage do plugin Spring Boot",
+        "Entrega rota /disponibilidade e esqueleto buildável"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Crie um microsserviço REST novo com Spring Boot 4 e Java 25 do zero.",
+      "Preciso de um esqueleto de consumidor Kafka com DLT.",
+      "Gere uma aplicação CRUD com banco PostgreSQL na estrutura hexagonal do repositório."
+    ],
+    "should_not_trigger": [
+      "Adicione o endpoint GET /clientes/{id} na aplicação que já existe.",
+      "Como funciona o visibility timeout do SQS e quando renovar?",
+      "Em qual camada coloco o caso de uso de cancelamento de pedido?"
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/references/parametros.md" bytes=2762 sha256=5c43e25fc11d08259d525e80ddcab3a7014071222d09b61bc5f13d246ef59b3c codificacao=texto quebra_final=sim
+# Parâmetros da aplicação e container web
+
+Leia este arquivo quando precisar definir **nome, variante, pasta destino, porta, profile, carga esperada** ou trocar o container web (Tomcat/Jetty) antes de gerar a aplicação.
+
+## Parâmetros: pergunte só o que falta
+
+Use o que o pedido já informou. **Nome da aplicação** e **variante** não têm default seguro: se faltarem,
+pergunte. Os demais têm default declarado — aplique-o sem perguntar e liste na entrega os valores assumidos,
+para o usuário poder corrigir.
+
+| Parâmetro | Uso | Default (se não informado) |
+|-----------|-----|---------|
+| **Nome da aplicação** | deriva `artifactId`, pacote `br.com.srportto.<nome>`, classe `<Nome>Application`, `spring.application.name` | — (perguntar) |
+| **Variante** | base pura ou uma das 6 variantes — ver tabela abaixo | — (perguntar; "só um CRUD" = `rest-crud-banco`) |
+| **Nome da pasta destino** | diretório onde o projeto será gerado | `<nome>-service` |
+| **Porta** | `server.port` | `8080` |
+| **Profile default** | `spring.profiles.default` (com `local`, todo manifest de produção declara `SPRING_PROFILES_ACTIVE` — `CFG-PRF-01`) | `local` |
+| **Container web** | Tomcat (default) ou Jetty — ver abaixo | Tomcat |
+| **Carga esperada** | taxa/pico, dependências — decide limites e proteções | baixa; proteções mínimas de borda |
+
+> Derive os identificadores do "nome da aplicação": pacote = `br.com.srportto.<nome>` (minúsculo),
+> classe principal = `<Nome>Application` (PascalCase).
+
+### Container web
+
+`spring-boot-starter-webmvc` traz **Tomcat** por padrão.
+
+| Container | Quando preferir |
+|-----------|------------------|
+| **Tomcat** (default) | Sem alteração; máxima compatibilidade, maior base de troubleshooting. |
+| **Jetty** | Cloud-native/containers, alta concorrência, muitos WebSockets/streaming. |
+
+> ⚠️ **Undertow NÃO existe no Spring Boot 4.x** (o BOM só gerencia Tomcat e Jetty para web MVC, mais
+> reactor-netty para reativo). `spring-boot-starter-undertow` falha com "version is missing".
+
+Para Jetty, exclua o Tomcat do starter web e adicione o starter Jetty:
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-webmvc</artifactId>
+    <exclusions>
+        <exclusion>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-tomcat</artifactId>
+        </exclusion>
+    </exclusions>
+</dependency>
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-jetty</artifactId>
+</dependency>
+```
+> Após trocar o container, valide no log de startup a linha do servidor ativo (`Jetty started on port
+> <porta>` em vez de `Tomcat started on port <porta>`).
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/references/variante-crud-banco.md" bytes=10824 sha256=02e6b7dbb5eccc0646181020e44b2274c2c7413b57b21ee53664b8b24d810f05 codificacao=texto quebra_final=sim
+# Variante: rest-crud-banco
+
+Leia este arquivo quando o pedido for **REST com persistência relacional** (CRUD). É a única variante da base
+que passa a exigir um banco no ar — por isso o contexto de teste precisa de um banco. O banco é o mesmo para
+todas as réplicas, então **não** entra na readiness: ele vai para o grupo `dependencias` (alerta) e a aplicação
+degrada explicitamente (503 + `Retry-After`), conforme `monitoramento-java`
+([alertas-dashboards-probes](../../monitoramento-java/references/alertas-dashboards-probes.md#health--readiness-probes)).
+
+## O que adicionar sobre `assets/esqueleto`
+
+**Dependências** (`pom.xml`):
+
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-data-jpa</artifactId>
+</dependency>
+<dependency>
+    <groupId>org.postgresql</groupId>
+    <artifactId>postgresql</artifactId>
+    <scope>runtime</scope>
+</dependency>
+<!-- mapeamento entidade <-> modelo de domínio; confira a versão estável vigente -->
+<dependency>
+    <groupId>org.mapstruct</groupId>
+    <artifactId>mapstruct</artifactId>
+    <version>1.6.3</version>
+</dependency>
+```
+
+MapStruct também exige o processador de anotações no `maven-compiler-plugin`
+(`<annotationProcessorPaths>` com `org.mapstruct:mapstruct-processor`).
+
+**Migrations (`DAD-MIG-01`, `DAD-DDL-01`):** o schema nasce de migration versionada, nunca do Hibernate. Acrescente o
+Flyway (confira o starter na versão do Spring Boot do projeto) e a primeira migration, com a **unique constraint**
+que arbitra a unicidade (`DAD-UNQ-01`: constraint no banco, nunca `existsBy` seguido de `save`):
+
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-flyway</artifactId>
+</dependency>
+<dependency>
+    <groupId>org.flywaydb</groupId>
+    <artifactId>flyway-database-postgresql</artifactId>
+</dependency>
+```
+
+```sql
+-- src/main/resources/db/migration/V1__criar_pedido.sql
+CREATE TABLE pedido (
+    id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    cliente            VARCHAR(80)  NOT NULL,
+    quantidade         INTEGER      NOT NULL CHECK (quantidade > 0),
+    chave_idempotencia VARCHAR(64)  NOT NULL,
+    versao             BIGINT       NOT NULL DEFAULT 0,
+    CONSTRAINT uk_pedido_chave_idempotencia UNIQUE (chave_idempotencia)
+);
+```
+
+Evolução do schema segue expand/contract: `../../persistencia-jpa/references/migrations-expand-contract.md`.
+
+**Pacotes novos:** `domain/model/<Entidade>`, `domain/port/out/<Entidade>RepositoryPort`,
+`application/usecase/*`, `infrastructure/persistence/{<Entidade>Entity, <Entidade>JpaRepository, <Entidade>RepositoryAdapter, <Entidade>Mapper}`.
+
+**`application.yml`** (acrescente ao do esqueleto). Sem valor de desenvolvimento no arquivo base e sem placeholder
+com default (`CFG-DEF-01`, `CFG-LOC-01`): a aplicação falha ao subir se a variável faltar.
+
+```yaml
+spring:
+  datasource:
+    url: ${DB_URL}                    # sem default: ❌ ${DB_URL:jdbc:postgresql://localhost:5432/app}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}          # nunca no repositório
+    hikari:
+      maximum-pool-size: 10           # dentro do orçamento: instâncias x pool <= max_connections do banco
+      connection-timeout: 2000        # ms; falhar rápido em vez de empilhar requisições
+  jpa:
+    open-in-view: false               # sem sessão aberta até a view: evita LazyInitialization mascarado e N+1 na borda
+    hibernate:
+      ddl-auto: validate              # o schema é das migrations, nunca do Hibernate (DAD-DDL-01)
+  data:
+    web:
+      pageable:
+        max-page-size: 100            # teto de página; cliente não pede 1 milhão de linhas
+
+management:
+  endpoint:
+    health:
+      group:
+        dependencias:
+          include: db                 # diagnóstico + alerta; readiness e liveness continuam sem o banco
+```
+
+O endereço do banco local fica **só** no perfil local (o esqueleto traz `application-local.yml`; o Spring o ativa por
+`spring.profiles.default: local`):
+
+```yaml
+# application-local.yml (CFG-LOC-01: valor de desenvolvimento só aqui)
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/app
+    username: app
+    password: app-local
+```
+
+Todo manifest de produção define `SPRING_PROFILES_ACTIVE` (`CFG-PRF-01`, NÃO DEVE omitir) e injeta `DB_URL`,
+`DB_USERNAME` e `DB_PASSWORD` por variável de ambiente/segredo.
+
+## Componentes (da definição da skill)
+
+| Variante | O que gerar | Skill de referência |
+|----------|-------------|----------------------|
+| **rest-crud-banco** | Modelo puro em `domain/model/`, `port/out` de repositório, use case em `application/usecase/`, e em `infrastructure/persistence/` a entidade JPA + Spring Data repo + adapter que implementa a porta (mapeamento via MapStruct). | `persistencia-jpa` |
+
+## Proteções e provas
+
+| Variante | Proteções (registro: `DAD-UNQ-01` DEVE; `DAD-POL-01`, `DAD-LCK-01`, `DAD-MIG-01`, `RES-PAG-01` DEVERIA) | Prova mínima gerada |
+|---|---|---|
+| rest-crud-banco | Pool dentro do orçamento (`maximum-pool-size`, `connection-timeout`), timeout de consulta/transação, paginação, limite de payload (herdado do esqueleto, `app.http.limite-corpo`), PUT com versão conferida (`@Version`) | Teste de repositório + teste do limite de página + PUT com versão antiga → 409 e dois PUTs seguidos com a versão devolvida → 200 |
+
+## Antes / depois: porta de saída e listagem paginada
+
+```java
+// ❌ ANTES (EST-PRT-01, EST-DTO-02, RES-PAG-01): use case injeta o JpaRepository, devolve a entidade e lista tudo
+@Service
+class ListarPedidos {
+    private final PedidoJpaRepository repo;
+    List<PedidoEntity> todos() { return repo.findAll(); }   // sem limite: derruba heap e banco
+}
+```
+
+```java
+// ✅ DEPOIS: o domínio declara a porta; o adapter conhece JPA e impõe o teto de página (RES-PAG-01)
+// domain/port/out
+public interface PedidoRepositoryPort {
+    Pedido criar(Pedido pedido);
+    Optional<Pedido> buscar(long id);
+    Pedido atualizar(Pedido pedido);   // pedido.versao() = versão que o cliente leu (corpo do PUT ou If-Match)
+    List<Pedido> listar(int pagina, int tamanho);
+}
+
+// infrastructure/persistence
+@Repository
+class PedidoRepositoryAdapter implements PedidoRepositoryPort {
+    private static final int TAMANHO_MAXIMO = 100;
+    private final PedidoJpaRepository jpa;
+    private final PedidoMapper mapper;
+
+    PedidoRepositoryAdapter(PedidoJpaRepository jpa, PedidoMapper mapper) {
+        this.jpa = jpa;
+        this.mapper = mapper;
+    }
+
+    @Override
+    public Pedido criar(Pedido pedido) {
+        return mapper.paraDominio(jpa.save(mapper.paraEntidade(pedido)));   // id e versao nulos: persist
+    }
+
+    @Override
+    public Optional<Pedido> buscar(long id) {
+        return jpa.findById(id).map(mapper::paraDominio);
+    }
+
+    @Override   // sem @Transactional aqui: a transação é do use case (EST-TRX-01)
+    public Pedido atualizar(Pedido pedido) {
+        PedidoEntity entidade = jpa.findById(pedido.id()).orElseThrow();   // mesma transação do use case: já existe
+        mapper.copiarEditaveis(pedido, entidade);   // @MappingTarget; ignora id e versao
+        return mapper.paraDominio(jpa.saveAndFlush(entidade));   // UPDATE ... WHERE versao = ?; devolve a versão nova
+    }
+
+    @Override
+    public List<Pedido> listar(int pagina, int tamanho) {
+        var pageable = PageRequest.of(pagina, Math.min(tamanho, TAMANHO_MAXIMO));
+        return jpa.findAll(pageable).map(mapper::paraDominio).getContent();
+    }
+}
+```
+
+O caso de uso depende só de `PedidoRepositoryPort`; `domain` continua sem `jakarta.persistence`. A transação e a
+regra de conflito de versão ficam no **use case** (`application`), nunca no adapter (`EST-TRX-01`, `EST-CAM-01`); o
+adapter só traduz domínio ↔ JPA:
+
+```java
+// application/usecase: @Transactional aqui (Spring permitido em application); o bean nasce em BeansConfig
+public class AtualizarPedidoService implements AtualizarPedidoUseCase {
+    private final PedidoRepositoryPort repositorio;
+
+    public AtualizarPedidoService(PedidoRepositoryPort repositorio) { this.repositorio = repositorio; }
+
+    @Override
+    @Transactional
+    public Pedido atualizar(Pedido novo) {
+        Pedido atual = repositorio.buscar(novo.id())
+                .orElseThrow(() -> new PedidoNaoEncontradoException(novo.id()));   // → 404 (NaoEncontradoException)
+        if (atual.versao() != novo.versao()) {
+            throw new ConflitoDeVersaoException(novo.id());                       // → 409 (handler a adicionar)
+        }
+        return repositorio.atualizar(novo);   // chamada entre beans: passa pelo proxy; sem this.metodo() (DAD-TRX-01)
+    }
+}
+```
+
+Atualização **nunca** faz `save(mapper.paraEntidade(...))`. Com `@Version Long versao` nulo, isso vira `persist`
+de entidade com id e o PUT falha. Com `long versao = 0`, todo PUT depois do primeiro dá conflito. Nos dois casos,
+a versão lida pelo cliente não é comparada. O mapper de atualização é
+`void copiarEditaveis(Pedido origem, @MappingTarget PedidoEntity destino)`, com
+`@Mapping(target = "id", ignore = true)` e `@Mapping(target = "versao", ignore = true)`. A resposta do PUT devolve
+a versão nova.
+
+O `ApiExceptionHandler` do esqueleto já mapeia `NaoEncontradoException` → 404 (faça `PedidoNaoEncontradoException
+extends NaoEncontradoException`, `ERR-EXC-01`) e devolve 500 genérico para o resto. Ao aplicar esta variante,
+acrescente:
+- `ConflitoDeVersaoException` → 409;
+- `OptimisticLockingFailureException` → 409. Essa vem do `UPDATE ... WHERE versao = ?` no flush, quando a corrida
+  acontece entre o `buscar` e o commit (`DAD-LCK-01`: conflito mapeado para 409).
+
+Sem esses dois handlers, os conflitos viram 500 genérico (rede de segurança do esqueleto), o que é erro de contrato.
+Regra completa e conflito no flush:
+[locking](../../persistencia-jpa/references/locking.md#atualização-put-com-version).
+
+## Fontes únicas e exemplos executáveis
+
+- Problemas de JPA (N+1, transação, lock otimista, projeções): [persistencia-jpa](../../persistencia-jpa/SKILL.md),
+  em especial [n-mais-um](../../persistencia-jpa/references/n-mais-um.md) e
+  [transacoes](../../persistencia-jpa/references/transacoes.md).
+- Idempotência transacional com constraint única contra Postgres real (Testcontainers):
+  [ProcessadorIdempotente](../assets/exemplos/ProcessadorIdempotente.java) e
+  [ProcessadorIdempotenteExternoIT](../assets/exemplos/ProcessadorIdempotenteExternoIT.java)
+  (perfil `integracao`, Docker obrigatório).
+- Teste de repositório e limite de página: estratégia em [testes-sistemas-java](../../testes-sistemas-java/SKILL.md).
+- Pool, timeout e orçamento de conexões: [resiliencia-controle-fluxo-java](../../resiliencia-controle-fluxo-java/SKILL.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/references/variante-kafka-consumer.md" bytes=5157 sha256=83b1114d15441641023be42dfaa9fd0ba9ad2ad937a0bb79c966f7b558b1fbd6 codificacao=texto quebra_final=sim
+# Variante: kafka-consumer
+
+Leia este arquivo quando a aplicação **consome tópicos Kafka**. Chave/ordenação, commit, retry/DLT e rebalance
+têm fonte única em [mensageria-sqs-kafka](../../mensageria-sqs-kafka/SKILL.md); aqui está o que acrescentar ao
+`assets/esqueleto`.
+
+## O que adicionar sobre `assets/esqueleto`
+
+**Dependência:**
+
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-kafka</artifactId>
+</dependency>
+```
+
+> Spring Boot 4 tem starter dedicado ao Kafka; confirme o nome no BOM da versão em uso (`mvn dependency:tree`)
+> antes de fixar. Serialização JSON usa **Jackson 3** (`tools.jackson`); desserialize para um `record` do próprio
+> adapter, não para o modelo de domínio.
+
+**Pacotes novos:** `domain/port/in/Processar<Evento>UseCase`, `application/usecase/*`,
+`infrastructure/messaging/<Evento>KafkaListener` e `infrastructure/config/KafkaConsumerConfig` (o
+`DefaultErrorHandler` central mora aqui).
+
+**`application.yml`** (acrescente; propriedades da aplicação em `@ConfigurationProperties` + `@Validated`, `CFG-PRP-01`;
+sem placeholder com default, `CFG-DEF-01`; o broker local só em `application-local.yml`):
+
+```yaml
+spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP}
+    consumer:
+      group-id: ${spring.application.name}
+      enable-auto-commit: false          # commit após o efeito, nunca antes
+      max-poll-records: 50               # dimensionado: max-poll-records x tempo por registro < max.poll.interval.ms
+      properties:
+        max.poll.interval.ms: 300000
+    listener:
+      ack-mode: record                   # commit por registro concluído
+```
+
+## Componentes (da definição da skill)
+
+| Variante | O que gerar | Skill de referência |
+|----------|-------------|----------------------|
+| **kafka-consumer** | `@KafkaListener` em `infrastructure/messaging/` + `DefaultErrorHandler`/`DeadLetterPublishingRecoverer` central (o ponto único de erro é o próprio `DefaultErrorHandler`, configurado em `infrastructure/config/`). | `mensageria-sqs-kafka` (`erro-central-interceptor.md`, `kafka-produtor-consumidor.md`) |
+
+## Proteções e provas
+
+| Variante | Proteções (registro: `MSG-KAF-01`, `MSG-VOO-01`, `ERR-MSG-01`, `RES-RTY-01`, `RES-IDP-01` DEVE) | Prova mínima gerada |
+|---|---|---|
+| kafka-consumer | `max.poll.records` dimensionado, commit após efeito, `DefaultErrorHandler` com tentativas limitadas, backoff com jitter + DLT, idempotência persistida | Reentrega não duplica efeito; DLT indisponível não commita |
+
+## Antes / depois: erro tratado em um ponto, DLT, tentativas limitadas
+
+```java
+// ❌ ANTES (ERR-MSG-01, ERR-CAT-01, MSG-DSC-01): catch dentro do listener engole a falha e o offset avança (mensagem perdida)
+@KafkaListener(topics = "pedidos")
+void consumir(String payload) {
+    try {
+        useCase.processar(payload);
+    } catch (Exception e) {
+        log.error("erro", e);              // sem retry, sem DLT: dado perdido em silêncio
+    }
+}
+```
+
+```java
+// ✅ DEPOIS: o listener só chama o caso de uso; a decisão de erro é do DefaultErrorHandler central
+@KafkaListener(topics = "pedidos")
+void consumir(PedidoEvento evento) {
+    useCase.processar(evento.paraComando());   // falha propaga ao handler central
+}
+
+// infrastructure/config/KafkaConsumerConfig
+@Bean
+DefaultErrorHandler errorHandler(KafkaTemplate<Object, Object> template) {
+    var recoverer = new DeadLetterPublishingRecoverer(template);                 // vai para <topico>.DLT
+    var backoff = new ExponentialBackOffWithMaxRetries(3);                       // 3 retentativas, depois DLT
+    backoff.setInitialInterval(500L);
+    backoff.setMultiplier(2.0);
+    backoff.setJitter(200L);                                                     // jitter: retries não sincronizam (RES-RTY-01)
+    var handler = new DefaultErrorHandler(recoverer, backoff);
+    handler.addNotRetryableExceptions(BusinessException.class);                  // falha permanente: DLT direto
+    return handler;
+}
+```
+
+Se a publicação na DLT falhar, o offset **não** é commitado (o registro volta); reentrega não pode duplicar o efeito
+(idempotência por chave de negócio). O `CommonErrorHandler` é registrado automaticamente no container se houver um
+único bean do tipo.
+
+## Fontes únicas e exemplos executáveis
+
+- [kafka-produtor-consumidor](../../mensageria-sqs-kafka/references/kafka-produtor-consumidor.md) (chave, commit, poll, rebalance),
+  [erro-central-interceptor](../../mensageria-sqs-kafka/references/erro-central-interceptor.md) (`DefaultErrorHandler` e DLT),
+  [controle-consumo-java](../../mensageria-sqs-kafka/references/controle-consumo-java.md) (dimensionamento).
+- Trabalho em voo limitado, ordem por partição, commit só do concluído, quarentena que falha não commita:
+  [ConsumidorKafkaLimitado](../assets/exemplos/ConsumidorKafkaLimitado.java);
+  provas em [ConsumidorKafkaLimitadoTest](../assets/exemplos/ConsumidorKafkaLimitadoTest.java)
+  e [ConsumidorKafkaLimitadoExternoIT](../assets/exemplos/ConsumidorKafkaLimitadoExternoIT.java)
+  (Kafka real via Testcontainers; perfil `integracao`, Docker obrigatório).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/references/variante-ponte-sqs-kafka.md" bytes=5866 sha256=a89f6de6619cfc7e840c1ba55a78f39d14b763bffe897da3159f6c89835391ee codificacao=texto quebra_final=sim
+# Variantes: sqs-para-kafka e rest-para-kafka (publicação em Kafka)
+
+Leia este arquivo quando a aplicação **publica no Kafka**: seja como **ponte** (consome SQS e republica no Kafka)
+ou a partir de um **endpoint REST** (`POST /eventos`). Em ambas, o produtor é um adapter de saída atrás de uma
+`port/out`. Consumo SQS: [variante-sqs-listener](variante-sqs-listener.md); produtor/consumidor Kafka:
+[mensageria-sqs-kafka](../../mensageria-sqs-kafka/SKILL.md).
+
+## O que adicionar sobre `assets/esqueleto`
+
+**Dependências:** as de [variante-sqs-listener](variante-sqs-listener.md) (só na ponte) e o starter Kafka
+(`spring-boot-starter-kafka` — confirme o nome no BOM, ver [variante-kafka-consumer](variante-kafka-consumer.md)).
+
+**Pacotes novos:** `domain/port/out/Publicar<Evento>Port`, `infrastructure/messaging/Kafka<Evento>Publisher`
+(implementa a porta), `infrastructure/config/KafkaProducerConfig`. Na ponte, o listener SQS chama um `port/in`
+cujo caso de uso chama a `port/out` — o listener **nunca** chama o producer direto. Em `rest-para-kafka`, o
+controller (`POST /eventos`) chama o `port/in`.
+
+**`application.yml`** (acrescente; propriedades da aplicação em `@ConfigurationProperties` + `@Validated`, como o
+`HttpProperties` do esqueleto, `CFG-PRP-01`):
+
+```yaml
+spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP}   # sem default (CFG-DEF-01); o endereço local fica em application-local.yml
+    producer:
+      acks: all                          # confirmação de todas as réplicas in-sync (MSG-KAF-02)
+      properties:
+        enable.idempotence: true         # sem duplicata por retry interno do producer
+        delivery.timeout.ms: 5000        # deadline total da publicação
+        request.timeout.ms: 2000
+        retry.backoff.ms: 100            # o producer faz backoff exponencial com jitter até retry.backoff.max.ms
+        retry.backoff.max.ms: 1000
+```
+
+**Tópico com RF 3 e ISR ≥ 2** (`MSG-KAF-02`, DEVE): declare o tópico no IaC/`KafkaAdmin`; `replicas(1)` só em teste/local:
+
+```java
+@Bean
+NewTopic eventos() {
+    return TopicBuilder.name("eventos").partitions(6).replicas(3)
+            .config(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "2").build();
+}
+```
+
+## Componentes (da definição da skill)
+
+| Variante | O que gerar | Skill de referência |
+|----------|-------------|----------------------|
+| **sqs-para-kafka** | Ponte: consome SQS (interceptor + DLQ, como acima) e republica no Kafka através de uma `port/out` implementada por um producer em `infrastructure/messaging/`. | `mensageria-sqs-kafka` |
+| **rest-para-kafka** | Endpoint REST (`POST /eventos`) que chama um use case, o qual publica pela `port/out` implementada em `infrastructure/messaging/`. | `mensageria-sqs-kafka` (`kafka-produtor-consumidor.md`) |
+
+## Proteções e provas
+
+| Variante | Proteções (registro: `MSG-KAF-02`, `MSG-ACK-01`, `RES-ESP-01` DEVE; `ERR-HTTP-03` DEVERIA) | Prova mínima gerada |
+|---|---|---|
+| sqs-para-kafka | Tudo de SQS + producer `acks=all`/idempotente com timeout; tópico RF 3 / ISR ≥ 2; delete SQS só após confirmação do Kafka | Falha do Kafka não apaga a mensagem SQS |
+| rest-para-kafka | Deadline na publicação; 503 com `Retry-After` quando o broker não confirma; outbox se houver escrita em banco no mesmo fluxo (`MSG-OUT-01`) | Broker fora → 503 com `Retry-After` sem evento fantasma |
+
+## Antes / depois: confirmar o Kafka antes de apagar a mensagem SQS
+
+```java
+// ❌ ANTES (MSG-ACK-01, RES-ESP-01): publica sem esperar a confirmação e apaga a mensagem SQS; broker fora = evento perdido
+void ponte(Message msg) {
+    kafka.send("eventos", msg.body());                 // future ignorado
+    sqs.deleteMessage(b -> b.queueUrl(fila).receiptHandle(msg.receiptHandle()));
+}
+```
+
+```java
+// ✅ DEPOIS: o caso de uso publica pela porta e só a confirmação (com deadline) libera o delete
+// application/usecase
+public void encaminhar(Evento evento) {
+    publicarPort.publicar(evento);       // lança DependenciaIndisponivelException se o broker não confirmar
+}
+
+// infrastructure/messaging
+@Override
+public void publicar(Evento evento) {
+    try {
+        kafka.send("eventos", evento.chave(), evento.payload()).get(3, TimeUnit.SECONDS);   // espera o ack
+    } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();   // restaura a interrupção, nunca engole (RES-INT-01)
+        throw new DependenciaIndisponivelException("Publicação interrompida", e);
+    } catch (ExecutionException | TimeoutException e) {

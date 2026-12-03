@@ -1,0 +1,1568 @@
+#@@TANGODOWN PARTE 19/24
+Provas exigidas: consulta lenta/falha → `PENDENTE_RECONCILIACAO` e **uma** cobrança registrada no stub; deadline
+de N ms com dependência lenta em todas as chamadas → chamador liberado em ≤ N ms (o mesmo padrão de
+`ChamadaComDeadlineTest`); consulta "inexistente" → segunda tentativa com a mesma chave.
+
+```java
+// ANTES: sem timeout e retry em cada camada: pior caso 2 s × 3 × 3 = 18 s
+var resposta = http.send(requisicao, BodyHandlers.ofString()); // timeout padrão: infinito
+```
+
+```java
+// DEPOIS: orçamento único; cada salto deriva o timeout do restante e a política conta tentativas dentro dele
+var orcamento = new OrcamentoTempo(Duration.ofSeconds(2), System::nanoTime);
+var retry = new PoliticaRetry(3, Duration.ofMillis(50), Duration.ofMillis(200),
+        ThreadLocalRandom.current()::nextDouble, d -> Thread.sleep(d), () -> quotaRetry.tryAcquire());
+String corpo = retry.executar(
+        () -> chamadaComDeadline.obter(URI.create("http://servico/itens"), orcamento),
+        e -> e instanceof IOException,   // só falha transitória elegível
+        orcamento);
+```
+
+Provas: [PoliticaRetryTest](../assets/exemplos/PoliticaRetryTest.java) (backoff
+exponencial com jitter, teto respeitado, não dorme se a espera consome o deadline, sem retry de erro permanente,
+interrupção não vira retry), [OrcamentoTempoTest](../assets/exemplos/OrcamentoTempoTest.java)
+e [ChamadaComDeadlineTest](../assets/exemplos/ChamadaComDeadlineTest.java) (dependência
+lenta não retém o chamador além do prazo; não chama com orçamento esgotado).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/SKILL.md" bytes=19778 sha256=2f455ffb7a88f8c10bb2329a5354c45536384018355ddb5744345d03dbf63c71 codificacao=texto quebra_final=sim
+---
+name: revisao-de-codigo-java
+description: "Checklist único de revisão de código Java/Spring Boot, organizado por severidade (Crítico / Importante / Menor) — consolida clean code, tratamento de erro, imutabilidade, testes, contrato de API, segurança e observabilidade. Use ao revisar diff, classe, PR ou logo após gerar código Java significativo."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.5.0"
+  domain: code-review
+  triggers: revise, code review, está bom?, melhore este código, PR, checklist, severidade
+  role: reviewer
+  scope: code-review
+  output-format: document
+  related-skills: qualidade-codigo-java, padroes-de-projeto-java, java-moderno, monitoramento-java, persistencia-jpa, mensageria-sqs-kafka, seguranca-aplicacao-java
+---
+
+# Revisão de Código Java
+
+## Quando usar
+
+Checklist único de revisão de código Java/Spring Boot, organizado por severidade. Consolida três
+fontes: princípios de clean code (DRY/KISS/YAGNI) e contrato de API, padrões de código Java
+(nomenclatura, imutabilidade, `Optional`, streams) e categorias de revisão de um revisor genérico
+(correção, testes, complexidade). Use sempre que for revisar um diff, uma classe, um PR, ou logo
+depois de gerar código Java significativo.
+
+## Quando NÃO usar
+
+Para dúvida pontual sobre em qual camada um código deve viver, use
+`arquitetura-limpa-java` diretamente (esta skill só referencia o checklist dela no grupo
+"Arquitetura"). Para revisar somente o padrão de logs, use `monitoramento-java` (`references/logs-*.md`). Esta skill é a
+fonte de verdade usada tanto para autorrevisão quanto pelos agents `java-revisor` e
+`java-revisor` (modo `auditoria`) — veja "Quem revisa o quê" abaixo para saber qual agent invocar.
+
+## Entradas
+
+- Escopo da revisão: diff, classe, PR ou arquivos listados.
+- Intenção da mudança (o que faz e por quê) e, se existir, saída de build/testes já executados.
+- Modo: autorrevisão, `tempestivo` ou `auditoria` (veja "Quem revisa o quê").
+
+## Fluxo de revisão
+
+1. **Entender a intenção da mudança** — antes de aplicar qualquer item do checklist, entenda o que o
+   diff faz e por quê, para não reportar como "problema" uma decisão consciente do autor (ex.: um
+   loop no lugar de stream porque é mais claro naquele caso específico).
+2. **Passar o checklist** — aplique os 10 grupos da seção "Checklist" abaixo sobre o código/diff.
+3. **Reportar achados agrupados por severidade** — cada achado leva `arquivo:linha` e uma explicação
+   objetiva do porquê é um problema (siga o modelo em "Formato do relatório").
+4. **Reconhecer o que está bom** — toda revisão termina com pontos positivos, não só críticas, para
+   reforçar práticas corretas e manter a revisão construtiva.
+
+## Severidades
+
+| Severidade | Definição | Efeito |
+|---|---|---|
+| **Crítico** | Bug real, vazamento de recurso, falha de segurança, ou quebra de contrato (API, dados, retrocompatibilidade) | **Bloqueia** — não deve ir para produção/merge sem correção |
+| **Importante** | Problema de manutenibilidade ou performance com impacto provável em produção, mas que não quebra nada hoje | Deveria ser corrigido antes do merge; pode virar débito técnico registrado se houver justificativa |
+| **Menor** | Estilo, nomenclatura, preferência — não afeta comportamento nem manutenibilidade de forma relevante | Sugestão; não bloqueia |
+
+## Checklist
+
+> **Princípios que atravessam todos os itens abaixo (Clean Code for AI):** além de tornar o código
+> correto e manutenível, cada item abaixo deve ser avaliado pelo impacto na **janela de contexto**
+> do agente de IA que vai ler/manter esse código — nomes grepáveis, métodos curtos, arquivos
+> pequenos, tipos explícitos e comentários "por que" reduzem alucinação. Veja
+> `qualidade-codigo-java` para a versão "como aplicar" destes mesmos princípios.
+
+### Decisão: tabela-resumo dos 10 grupos
+
+A severidade vale **por ID** (coluna Severidade do registro); a "usual" do grupo é só um guia. Cada linha resume o item, a severidade usual e os IDs das regras; a definição verificável (como detectar, o que
+não é violação, prova) está na tabela "Regras verificáveis" da reference ligada.
+
+| # | Grupo | O que verificar (uma linha) | Severidade usual | Regras | Detalhe |
+|---|---|---|---|---|---|
+| 1 | Correção | `Optional.get()` sem checagem, exceção sem causa/contexto, recurso sem try-with-resources; `switch` com `default` sobre tipo fechado, record sem cópia defensiva, preview, entrypoint; exceção genérica, `catch` amplo | Crítico: `QCJ-OPT-01`, `ERR-CAU-01`, `QCJ-REC-01`, `QCJ-ENT-01`; Importante: `QCJ-SWT-01`, `QCJ-IMU-02`, `QCJ-PRV-01`, `ERR-EXC-01`, `ERR-CAT-01` (Crítico se engole a falha) | `QCJ-OPT-01`, `ERR-CAU-01`, `QCJ-REC-01`, `QCJ-SWT-01`, `QCJ-IMU-02`, `QCJ-PRV-01`, `QCJ-ENT-01`, `ERR-EXC-01`, `ERR-CAT-01` | [checklist-correcao](references/checklist-correcao.md) |
+| 2 | Contrato HTTP | 400 sintaxe / 422 validação de campo e negócio / 500 técnico; erro só no handler central; DTO de borda imutável; `@Valid` no record; 429/503 com `Retry-After`; entidade fora do contrato; paginação com teto | Crítico: `ERR-HTTP-01`; Importante: `ERR-HTTP-02`, `ERR-HTTP-03`, `EST-DTO-01`, `EST-DTO-02`, `ERR-VAL-01`, `RES-PAG-01` | `ERR-HTTP-01`, `ERR-HTTP-02`, `ERR-HTTP-03`, `EST-DTO-01`, `EST-DTO-02`, `ERR-VAL-01`, `RES-PAG-01` | [checklist-contrato-http](references/checklist-contrato-http.md) |
+| 3 | Imutabilidade | records para dados, `final`, sem setters desnecessários | Menor (Importante se quebra invariante) | `QCJ-IMU-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 4 | Streams | pipeline curto, sem efeito colateral; loop quando for mais claro | Menor | `QCJ-STR-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 5 | Nomenclatura | nomes grepáveis, sem `Handler`/`Util`/`Manager` genéricos, unidade no parâmetro | Menor | `QCJ-NOM-01`, `QCJ-VAR-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 6 | Complexidade | arquivo grande, aninhamento > 3 níveis | Menor (Importante se esconde bug) | `QCJ-CPX-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 6.2 | Classe e métodos | *God Class* (regra + persistência + integração), método longo, 4+ parâmetros, flag `boolean` | Importante | `QCJ-SRP-01`, `QCJ-MET-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 6.3 | Tipos e condicionais | `switch` por tipo repetido, `String`/`int` para conjunto fechado, *raw types* | Menor (Importante: `QCJ-RAW-01`) | `QCJ-OCP-01`, `QCJ-ENM-01`, `QCJ-RAW-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 6.4 | Comentários | comentário que repete o código, código comentado | Menor | `QCJ-COM-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 6.1 | Heurísticas de design | magic numbers, Tell Don't Ask, Primitive Obsession, Demeter; interface na assinatura; padrão GoF só com problema concreto | Menor | `QCJ-HEU-01`, `QCJ-TIP-01`, `QCJ-PAD-01` | [checklist-estilo](references/checklist-estilo.md), [exemplos](references/exemplos-revisao-java.md) |
+| 6.7 | Contrato de subtipo (LSP/ISP) | override que lança `UnsupportedOperationException` ou fica vazio, `instanceof` no cliente, interface gorda | Importante (Crítico se o caminho real alcança) | `QCJ-LSP-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 7 | DRY com bom senso | extrair na 3ª ocorrência; sem abstração especulativa | Menor | `QCJ-DRY-01` | [checklist-estilo](references/checklist-estilo.md) |
+| 8 | Testes | feliz + borda + erro, nomes descritivos, sem dependência de ordem; evidência executada; sem `Thread.sleep`; componente real; sem verde por falta de Docker; `@MockitoBean`; ArchUnit | Importante / Crítico sem prova | `TST-CAS-01`, `TST-EVD-01`, `TST-EVD-02`, `TST-EVD-03`, `TST-SLP-01`, `TST-INT-01`, `TST-MCK-01`, `TST-ARQ-01` | [checklist-testes-resiliencia](references/checklist-testes-resiliencia.md) |
+| 8.1 | Resiliência e concorrência | fila/espera/retry sem limite, sem idempotência, fallback mentiroso, deadline monotônico, interrupção, breaker, bulkhead por réplicas, event loop, quota distribuída, virtual threads, drenagem | Crítico | `RES-*`, `CON-*` | [checklist-testes-resiliencia](references/checklist-testes-resiliencia.md) |
+| 8.2 | Mensageria | ack antes do efeito, descarte sem quarentena, fila sem DLQ, voo ilimitado, commit Kafka, `acks`/ISR, chave, visibility, outbox, replay, assinatura SNS sem DLQ e policy da fila aberta | Crítico | `MSG-*`, `ERR-MSG-01` | [checklist-mensageria](references/checklist-mensageria.md) |
+| 8.3 | Cache | queda do cache no banco, TTL, serialização, entidade no cache, stampede, cache como fonte de decisão, `@EnableCaching` | Crítico / Importante | `CCH-*` | [checklist-cache](references/checklist-cache.md) |
+| 9 | Logs | sem dado sensível (Crítico), com contexto, nível coerente | Crítico / Importante | `OBS-LOG-01`, `OBS-LOG-02`, `OBS-LOG-03`, `OBS-LOG-04` | [checklist-logs-arquitetura](references/checklist-logs-arquitetura.md) |
+| 10 | Arquitetura | camada correta, dependência para dentro, recurso externo via `port/out`, `@Transactional` no use case, papel das portas | Importante / Crítico | `EST-CAM-01`, `EST-DEP-01`, `EST-PRT-01`, `EST-TRX-01`, `EST-PRT-02` | [checklist-logs-arquitetura](references/checklist-logs-arquitetura.md) |
+| 11 | Dados | N+1, `EAGER`, paginação em memória, auto-invocação transacional, unicidade por constraint, concorrência, réplica, migrations, `ddl-auto: update` em produção (`DAD-DDL-01`, Crítico), orçamento de conexões, índice; DynamoDB (`Scan`, cursor, escrita condicional, batch, GSI, partição quente, PITR/TTL) | Crítico / Importante | `DAD-*` | [checklist-dados](references/checklist-dados.md) |
+| 12 | Segurança | injeção, senha, segredo, CORS, CSRF, JWT, SSRF, IDOR, desserialização, stack trace em erro (Crítico); headers, rate limit de autenticação, HTTPS, CVEs (Importante) | Crítico / Importante (por ID) | `SEG-SQL-01`, `SEG-SEN-01`, `SEG-SEC-01`, `SEG-COR-01`, `SEG-CSR-01`, `SEG-JWT-01`, `SEG-SSR-01`, `SEG-ACL-01`, `SEG-DSR-01`, `SEG-TRC-01`; `SEG-HDR-01`, `SEG-RLM-01`, `SEG-TLS-01`, `SEG-DEP-01` | [checklist-seguranca](references/checklist-seguranca.md) |
+| 13 | Observabilidade | cardinalidade, tipo de métrica, `traceparent`, alerta por burn rate, amostragem de trace por ambiente | Importante | `OBS-CRD-01`, `OBS-MET-01`, `OBS-TRC-01`, `OBS-ALR-01`, `OBS-SMP-01` | [checklist-observabilidade](references/checklist-observabilidade.md) |
+| 14 | Runtime e AWS | probes, porta de management (`JVM-MGT-01`), memória × heap, imagem, tag, shutdown, recursos; IAM, criptografia, S3, tags | Crítico / Importante (por ID) | `JVM-*`, `AWS-*` | [checklist-runtime-cloud](references/checklist-runtime-cloud.md) |
+| 15 | Configuração | default em placeholder de produção, `SPRING_PROFILES_ACTIVE` no deploy, valor local fora de perfil local/test, `@Value` espalhado, `optional:` em import remoto, Actuator exposto | Crítico / Importante | `CFG-*` | [checklist-configuracao](references/checklist-configuracao.md) |
+| 16 | Carga e performance | capacidade concluída com loop fechado, relatório só com média, aquecimento na medição, aceite sem SLO, só fase constante, limite de entrada sem teste no limite e limite + 1, caminho quente sem baseline | Importante / Menor | `CRG-*` | [checklist-carga](references/checklist-carga.md) |
+| 17 | Redução de custo | log group sem retenção, S3/ECR sem lifecycle, autoscaling sem teto, S3/DynamoDB via NAT sem gateway endpoint, `requests` sem medição, `gp2`, ambiente não produtivo 24x7 | Importante / Menor | `CUS-*` | [checklist-custo](references/checklist-custo.md) |
+
+### Regras identificadas e ADRs do projeto
+
+Toda regra cobrável tem ID estável (`PREFIXO-AREA-NN`), nível normativo derivado da severidade (Crítico →
+DEVE/NÃO DEVE, Importante → DEVERIA/NÃO DEVERIA, Menor → RECOMENDADO) e a coluna `Ajustável`. Anatomia e
+prefixos: [anatomia da regra](../adr-padroes-java/references/anatomia-regra.md).
+
+A revisão segue as **ADRs**: primeiro as do projeto alvo (`docs/ADRs/`, `docs/ADrsTeam/`, `docs/adr/`, `adr/`), depois as
+**ADRs de time embutidas** em `assets/adrs-time/` (16 ADRs `Aceita`, índice e `checklist-pr.md`), depois o registro.
+O achado cita `ID (ADR-NNNN)` (ADR do projeto) ou `ID (ADR-TIME-NNNN)` (ADR de time); ajuste do projeto só vale em regra
+`Ajustável: sim` e é feito por ADR do projeto; ajuste de regra `não` é ignorado e vira achado Importante. Achado sem regra
+registrada pode ser reportado, marcado como "sem regra registrada". Detalhes (precedência, mapa prefixo → ADR,
+gate de PR): [revisao-guiada-por-adr](references/revisao-guiada-por-adr.md).
+
+## Passo a passo
+
+- [ ] Entender a intenção da mudança (Fluxo, passo 1).
+- [ ] Passar os 10 grupos da tabela, abrindo só a reference do grupo que o diff toca.
+- [ ] Descobrir as ADRs do projeto alvo e ler o `assets/adrs-time/README.md`: só `Aceita`; montar a matriz diff → ADR com o filtro de tecnologia ([revisao-guiada-por-adr](references/revisao-guiada-por-adr.md)).
+- [ ] Classificar cada achado por severidade, com ID da regra, `arquivo:linha` e o porquê (formato `Severidade · ID (ADR-NNNN | ADR-TIME-NNNN) · arquivo:linha`).
+- [ ] Preencher "Conformidade com ADRs" e o "Gate de PR (ADR de time)" (linhas DEVE/NÃO DEVE tocadas pelo diff); apontar decisão arquitetural sem ADR (recomendar registrar com `arquiteto-sistemas`).
+- [ ] Conferir a evidência executada (compilação, unitários, integração, carga) — teste não executado é pendência.
+- [ ] Montar o relatório no formato de [assets/relatorio-revisao.md](assets/relatorio-revisao.md).
+
+## Quem revisa o quê
+
+| Situação | Quem revisa | Papel |
+|---|---|---|
+| Diff pontual durante o desenvolvimento (uma classe, um método, um PR pequeno) | agent `java-revisor` | Revisão **tempestiva** — feedback rápido durante o trabalho, aplicando este checklist |
+| Pré-merge, mudança grande, ou revisão do trabalho de outro agent (ex.: saída do `java-construtor`) | agent `java-revisor` (modo `auditoria`) | **Veredicto final** — achados Críticos bloqueiam o merge |
+
+Esta skill é o checklist que ambos os agents aplicam — a diferença entre eles é o momento e o peso
+do veredicto, não o critério de revisão.
+
+## Saída
+
+Relatório por severidade (Crítico / Importante / Menor), pontos positivos, tabela de evidência e, no modo
+`auditoria`, veredicto APROVADO | REPROVADO | PENDENTE. Use o modelo de
+[assets/relatorio-revisao.md](assets/relatorio-revisao.md) (achado individual `❌ / 🚨 / ✅` + agrupamento).
+
+Omita uma seção inteira se não houver achados nela (não escreva "nenhum encontrado") — exceto
+"Pontos positivos", que deve sempre trazer ao menos um item quando algo no código merece ser
+reforçado.
+
+
+## Validação
+
+- Todo achado tem `arquivo:linha`, severidade e motivo; nenhum Crítico foi rebaixado sem justificativa.
+- O veredicto só é APROVADO com evidência executada para os riscos relevantes; build com `-DskipTests` não aprova.
+- Heurísticas de estilo foram reportadas como **Menor**, salvo risco concreto demonstrado.
+
+## Gotchas
+
+- Decisão consciente do autor (ex.: loop em vez de stream) não é achado: confirme a intenção antes.
+- Não exija breaker, reatividade ou broker sem dependência/carga que justifique (proporcionalidade).
+- `assertEquals`/`assertThrows` (JUnit 5 puro) não é achado só por não ser AssertJ.
+- Só vira achado (com ID e severidade) o que o trecho **evidencia**. Premissa que não dá para ver no diff
+  (configuração não exibida, "garanta que continue sem cookie") vai como **ponto a confirmar**, sem severidade;
+  regra cujo "Não é violação" descreve o caso exibido não gera achado.
+- Omitir seção vazia do relatório; "Pontos positivos" sempre que houver algo a reforçar.
+- Código gerado (`target/`, `generated-sources`, MapStruct, OpenAPI Generator): não aplique regras de estilo
+  nem de nomenclatura a ele; revise o gerador ou a configuração. Ajuste da ADR do projeto sobre código gerado é
+  respeitado sem achado extra. Se o arquivo gerado estiver versionado, registre isso como **observação** fora das
+  severidades ("não é achado"), sem ID nem severidade.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [revisao-guiada-por-adr](references/revisao-guiada-por-adr.md) | Sempre que o projeto alvo tiver ADRs (ou o diff exigir uma): descoberta, matriz diff→ADR, precedência, seção "Conformidade com ADRs", decisão sem ADR, gate de PR |
+| [checklist-correcao](references/checklist-correcao.md) | Grupo 1: `Optional`, exceções, try-with-resources |
+| [checklist-contrato-http](references/checklist-contrato-http.md) | Grupo 2: status por origem do erro, DTO de borda |
+| [checklist-estilo](references/checklist-estilo.md) | Grupos 3–7: imutabilidade, streams, nomes, complexidade, heurísticas, contrato de subtipo (LSP/ISP), DRY |
+| [checklist-testes-resiliencia](references/checklist-testes-resiliencia.md) | Grupo 8 e 8.1: testes, evidência executada, resiliência, concorrência e limites |
+| [checklist-mensageria](references/checklist-mensageria.md) | Grupo 8.2: consumidor ou produtor SQS/SNS/Kafka — ack/offset, DLQ, outbox, replay, fan-out SNS → SQS |
+| [checklist-cache](references/checklist-cache.md) | Grupo 8.3: uso de cache — TTL, serialização, stampede, queda do cache |
+| [checklist-logs-arquitetura](references/checklist-logs-arquitetura.md) | Grupos 9–10: logs e camadas |
+| [checklist-dados](references/checklist-dados.md) | Grupo 11: diff com `@Entity`, `Repository`, `@Transactional`, migration ou pool; adapter DynamoDB ou `aws_dynamodb_table` |
+| [checklist-seguranca](references/checklist-seguranca.md) | Grupo 12: consulta com entrada, senha, segredo, `SecurityFilterChain`, JWT, HTTP de saída, acesso por id |
+| [checklist-observabilidade](references/checklist-observabilidade.md) | Grupo 13: métricas, propagação de trace, regras de alerta |
+| [checklist-runtime-cloud](references/checklist-runtime-cloud.md) | Grupo 14: `Dockerfile`, manifests Kubernetes, IaC AWS |
+| [checklist-configuracao](references/checklist-configuracao.md) | Grupo 15: `application*.yml`, perfis, `spring.config.import`, properties, Actuator, `SPRING_PROFILES_ACTIVE` no manifest |
+| [checklist-carga](references/checklist-carga.md) | Grupo 16: relatório ou plano de ensaio de carga, teste de limite de entrada (`@Size`, corpo, página), PR em caminho quente |
+| [checklist-custo](references/checklist-custo.md) | Grupo 17: Terraform ou manifests AWS do serviço (log group, S3, ECR, autoscaling, VPC e NAT, `requests`, EBS, ambientes não produtivos) |
+| [exemplos-revisao-java](references/exemplos-revisao-java.md) | Magic numbers, tipagem, complexidade e Object Calisthenics com antes/depois |
+| [assets/relatorio-revisao.md](assets/relatorio-revisao.md) | Modelo do relatório final |
+
+## Quem aplica o quê
+
+Quem **revisa** (autorrevisão, `java-revisor` tempestivo ou em modo `auditoria`) está em "Quem revisa o quê"; quem **corrige** consulta `qualidade-codigo-java` e `refatorador-java`.
+> **Coesão com `qualidade-codigo-java`:** esta skill é o "lado passivo" (o **que** revisar com
+> checklist e severidades). A skill `qualidade-codigo-java` é o "lado ativo" (o **como**
+> aplicar cada refactoring — Extract Method, Replace Magic Number, Tell Don't Ask, etc.).
+> Mesmo formato de exemplo, mesmas terminologias (`Magic Number`, `Primitive Obsession`,
+> `Guard Clause`, `Tell Don't Ask`), sem sobreposição: o revisor aponta o smell, o autor consulta
+> `qualidade-codigo-java` para o passo-a-passo da correção.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0001-padrao-qualidade-de-codigo.md" bytes=7613 sha256=b3bfe093759a90652a2e9a83b1f26061aa6840ab83e218f8f7fe05219d671fbf codificacao=texto quebra_final=sim
+# ADR-TIME-0001: Padrão de engenharia — Qualidade de código (QCJ)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 01 Qualidade de código — `QCJ`
+
+## Contexto
+
+Código legível, imutável e simples reduz o custo de revisão e de manutenção. Os combinados cobrem `Optional`, recursos, imutabilidade, nomes, **classes com um único motivo para mudar (sem God Class)**, **métodos enxutos**, condicionais por tipo, enums no lugar de strings livres, genéricos sem raw types, comentários que explicam o porquê, DRY, subtipos e uso de recursos modernos do Java 25 sem preview.
+
+- Escopo: vale para todo serviço do time.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-correcao.md`, `checklist-estilo.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 22 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0001) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `QCJ-OPT-01` | `Optional` é consumido com `orElse`/`orElseThrow`/`map`, nunca com `get()` sem checagem | DEVE | Crítico | não |
+| `QCJ-REC-01` | Recurso `AutoCloseable` aberto no método é fechado com try-with-resources | DEVE | Crítico | não |
+| `QCJ-SWT-01` | `switch` sobre `sealed` ou `enum` do próprio domínio é exaustivo, sem `default` — o compilador acusa o tipo novo | DEVERIA | Importante | sim |
+| `QCJ-IMU-02` | Record com componente mutável (`List`, `Map`, `Set`, array, `Date`) faz cópia defensiva no construtor compacto | DEVERIA | Importante | sim |
+| `QCJ-PRV-01` | Usar feature preview do JDK (ex.: padrão primitivo em `switch`, JEP 507) em código de produção | NÃO DEVERIA | Importante | não |
+| `QCJ-ENT-01` | Classe `@SpringBootApplication` mantém `public static void main(String[] args)` | DEVE | Crítico | não |
+| `QCJ-IMU-01` | Dados como `record` ou campos `final`, sem setter desnecessário | RECOMENDADO | Menor; Importante se o setter permite quebrar invariante | sim |
+| `QCJ-STR-01` | Pipeline de stream curto e sem efeito colateral; loop quando for mais claro | RECOMENDADO | Menor | sim |
+| `QCJ-NOM-01` | Nomes que revelam intenção e são grepáveis; sem `Handler`/`Manager`/`Helper`/`Util`/`Data`/`Info`/`Common`/`Base` sem qualificador; unidade no nome de valor numérico/temporal | RECOMENDADO | Menor | sim |
+| `QCJ-CPX-01` | Arquivo até 300–500 linhas e aninhamento ≤ 3 (tamanho de método: `QCJ-MET-01`) | RECOMENDADO | Menor; Importante se a complexidade esconde bug ou impede testar | sim |
+| `QCJ-SRP-01` | Classe tem um único motivo para mudar: sem *God Class* (regra de negócio + persistência + mensageria/HTTP no mesmo tipo; `*Service`/`*Manager` que cresce a cada feature) | DEVERIA | Importante | sim |
+| `QCJ-MET-01` | Método faz uma coisa em um só nível de abstração: enxuto (referência ≤ 20 linhas), até 3 parâmetros (acima disso, objeto de parâmetro) e sem argumento `boolean` que escolhe o comportamento | DEVERIA | Importante | sim |
+| `QCJ-OCP-01` | `switch`/`if` por tipo repetido em vários lugares vira polimorfismo, `sealed` + `switch` ou Strategy por lista injetada | RECOMENDADO | Menor; Importante se a mesma decisão por tipo diverge entre os lugares | sim |
+| `QCJ-ENM-01` | Conjunto fechado de valores é `enum` (ou `sealed`), não `String`/`int` livre | RECOMENDADO | Menor; Importante se o mesmo valor aparece grafado de formas diferentes | sim |
+| `QCJ-RAW-01` | Sem *raw types*: coleções e genéricos sempre parametrizados; `@SuppressWarnings("unchecked")` só com justificativa | DEVERIA | Importante | sim |
+| `QCJ-COM-01` | Comentário explica o **porquê** (decisão de negócio, restrição, armadilha), não o **quê**; sem código comentado | RECOMENDADO | Menor | sim |
+| `QCJ-HEU-01` | Heurísticas de design (magic number, Tell Don't Ask, Primitive Obsession, Demeter, Object Calisthenics) aplicadas quando reduzem problema concreto | RECOMENDADO | Menor; Importante se o mesmo valor de regra aparece diferente em dois lugares | sim |
+| `QCJ-LSP-01` | Subtipo cumpre o contrato do tipo-pai; interface pequena por capacidade | DEVERIA | Importante; Crítico se caminho real de produção alcança ou override vazio engole efeito de negócio | não |
+| `QCJ-DRY-01` | Extrair duplicação na 3ª ocorrência; sem abstração especulativa | RECOMENDADO | Menor | sim |
+| `QCJ-TIP-01` | Assinatura pública recebe e retorna interface (`List`, `Map`, `Set`, `Collection`), não implementação concreta | RECOMENDADO | Menor | sim |
+| `QCJ-VAR-01` | `var` só em variável local cujo tipo fica evidente no lado direito | RECOMENDADO | Menor | sim |
+| `QCJ-PAD-01` | Padrão GoF aplicado só diante de problema concreto: sem fábrica que só faz `new`, `getInstance()` estático em app com injeção, `Cloneable` | RECOMENDADO | Menor | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ QCJ-OPT-01**
+```
+var nome = repositorio.buscar(id).get(); // explode com NoSuchElementException
+```
+
+**✅ QCJ-OPT-01**
+```
+var nome = repositorio.buscar(id).orElseThrow(() -> new PedidoNaoEncontradoException(id));
+```
+
+**❌ QCJ-SRP-01**
+```
+class PedidoService { // God Class: regra + SQL + Kafka no mesmo tipo
+    void processar(Pedido p) { validar(p); jdbc.update(SQL, p.id()); kafka.send("pedidos", p); }
+}
+```
+
+**✅ QCJ-SRP-01**
+```
+class ProcessarPedido { // use case: só orquestra portas
+    void executar(Pedido p) { regras.validar(p); repositorio.salvar(p); publicador.publicar(p); }
+}
+```
+
+**❌ QCJ-MET-01**
+```
+void fechar(Pedido p, boolean urgente, String a, String b, String c) {
+    // 1. valida ... 2. calcula ... 3. salva ... (60 linhas num método só)
+}
+```
+
+**✅ QCJ-MET-01**
+```
+void fechar(Pedido p, OpcoesFechamento opcoes) { // cada etapa é um método pequeno
+    validar(p);
+    var total = calcular(p, opcoes);
+    salvar(p, total);
+}
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Deixar estilo a cargo de cada pessoa | Nenhum esforço inicial | Revisão vira debate de gosto e o mesmo defeito reaparece em serviços diferentes | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 3 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0001)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Equipe adotar nova versão do Java (feature final nova) mudança relevante no registro de regras de qualidade. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `QCJ`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0002-padrao-configuracao-e-segredos.md" bytes=3476 sha256=76c97708f6e419efcbf968873cb187dc3cdca92d822bc2399cdbf4c85d2460ca codificacao=texto quebra_final=sim
+# ADR-TIME-0002: Padrão de engenharia — Configuração e segredos (CFG)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 02 Configuração e segredos — `CFG`
+
+## Contexto
+
+Configuração errada em produção causa incidente e vazamento. Os combinados definem onde cada valor mora, como perfis são ativados, tipagem das propriedades e proteção do Actuator.
+
+- Escopo: vale para todo serviço do time.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-configuracao.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 6 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0002) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `CFG-DEF-01` | Placeholder com default em configuração ativa em produção | NÃO DEVE | Crítico | não |
+| `CFG-PRF-01` | Manifest de produção sem `SPRING_PROFILES_ACTIVE` quando há `spring.profiles.default` | NÃO DEVE | Crítico | não |
+| `CFG-LOC-01` | Valor de desenvolvimento fora de perfil local/test | DEVERIA | Importante; Crítico se credencial | não |
+| `CFG-PRP-01` | Configuração da aplicação em `@ConfigurationProperties` (record) com `@Validated`; sem `@Value` espalhado | DEVERIA | Importante | sim |
+| `CFG-IMP-01` | `spring.config.import` remoto sem `optional:` em produção | NÃO DEVERIA | Importante | não |
+| `CFG-ACT-01` | Actuator expondo `env`, `configprops`, `heapdump` ou `*` sem proteção | NÃO DEVE | Crítico | não |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ CFG-DEF-01**
+```
+url: ${DB_URL:jdbc:postgresql://localhost/dev} # default vaza para produção
+```
+
+**✅ CFG-DEF-01**
+```
+url: ${DB_URL} # sem default: a aplicação falha ao subir se faltar
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Defaults permissivos em `application.yml` para facilitar o desenvolvimento | Nenhum esforço inicial | Produção sobe com valor de desenvolvimento sem ninguém perceber | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 3 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0002)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Mudança de gestor de segredos ou de plataforma de deploy. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `CFG`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0003-padrao-estrutura-central.md" bytes=3837 sha256=a68748b4344b559be3b6744e860e620c327b9920fc29fab3a020bcf796014b4f codificacao=texto quebra_final=sim
+# ADR-TIME-0003: Padrão de engenharia — Estrutura central (camadas e portas) (EST)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 03 Estrutura central (camadas e portas) — `EST`
+
+## Contexto
+
+Dependências apontando para dentro e responsabilidades na camada certa mantêm o domínio testável e trocável. Os combinados cobrem camadas, portas, transação e DTOs de borda.
+
+- Escopo: vale para todo serviço do time.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-contrato-http.md`, `checklist-logs-arquitetura.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 7 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0003) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `EST-DTO-01` | DTO de request/response da borda é imutável (`record`), sem setters | DEVERIA | Importante | sim |
+| `EST-DTO-02` | Entidade JPA ser corpo de request ou response HTTP | NÃO DEVERIA | Importante | não |
+| `EST-CAM-01` | Cada classe vive na camada correta: regra em `domain`, orquestração em `application/usecase`, adaptador em `infrastructure` | DEVERIA | Importante | sim |
+| `EST-DEP-01` | Dependência aponta para dentro: `domain` não importa `org.springframework.*` nem `jakarta.persistence.*`; `application` não importa `jakarta.servlet.*` nem Spring Data | DEVE | Crítico | não |
+| `EST-PRT-01` | Recurso externo (banco, HTTP, broker, cache) é acessado por `port/out` do `domain`, implementada por adapter | DEVERIA | Importante | sim |
+| `EST-TRX-01` | `@Transactional` fica no use case (`application`), não em controller, listener nem `domain` | DEVERIA | Importante | sim |
+| `EST-PRT-02` | `port/in` declara o que a aplicação oferece (implementada pelo use case); `port/out` o que ela precisa (implementada por adapter) | RECOMENDADO | Menor | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ EST-DEP-01**
+```
+import jakarta.persistence.Entity; // dentro de domain/model
+```
+
+**✅ EST-DEP-01**
+```
+// domain/model puro; a entidade JPA (`*JpaEntity`) vive em infrastructure/persistence
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Camadas clássicas sem portas | Nenhum esforço inicial | Domínio acopla a framework e a persistência; testes exigem Spring/banco | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 1 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0003)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Decisão de migrar de monólito modular para serviços, ou de abandonar hexagonal. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `EST`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0004-padrao-erro-nas-bordas.md" bytes=4351 sha256=cadfc575b323b31c94162ba17007f050be1a7d888ce2a687c8f2ed4bb9e0ba5b codificacao=texto quebra_final=sim
+# ADR-TIME-0004: Padrão de engenharia — Erro nas bordas (REST, listener, publisher) (ERR)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 04 Erro nas bordas (REST, listener, publisher) — `ERR`
+
+## Contexto
+
+O erro tratado em um ponto central, com causa preservada e contrato HTTP consistente, evita falha engolida e respostas incoerentes. Os combinados cobrem exceções de domínio, status por origem, Problem Details, validação e rejeição por quota/saturação.
+
+- Escopo: vale para todo serviço do time.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-contrato-http.md`, `checklist-correcao.md`, `checklist-mensageria.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 8 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0004) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `ERR-HTTP-01` | Status pela origem do erro: 400 sintaxe (JSON ilegível, header ausente, tipo incompatível); 422 validação de campo (`@Valid`, `ConstraintViolation`) e regra de negócio (`BusinessException`); 413 corpo acima do limite; 500 técnico sem vazar causa | DEVE | Crítico | sim |
+| `ERR-HTTP-02` | Erro HTTP é montado só no handler central (`@RestControllerAdvice`) com Problem Details (RFC 9457) | DEVERIA | Importante | não |
+| `ERR-VAL-01` | Entrada do cliente é validada com Bean Validation no record de request e `@Valid` no controller | DEVERIA | Importante | sim |
+| `ERR-HTTP-03` | Rejeição por quota do cliente responde 429 e por saturação do serviço 503, ambos com `Retry-After`; nunca 500 | DEVERIA | Importante | sim |
+| `ERR-CAU-01` | Exceção relançada preserva a causa e diz o que estava sendo feito, com id da operação | DEVE | Crítico | não |
+| `ERR-EXC-01` | Erro de domínio é exceção específica e não checada (`*NaoEncontradoException`, `BusinessException`); `orElseThrow` recebe a exceção | DEVERIA | Importante | sim |
+| `ERR-CAT-01` | `catch (Exception)` ou `catch (Throwable)` fora do ponto central de erro | NÃO DEVERIA | Importante; Crítico se engole a falha (sem relançar nem registrar e segue como sucesso) | não |
+| `ERR-MSG-01` | Falha de consumo passa por um ponto central que decide confirmar, reentregar ou quarentenar | DEVE | Crítico | não |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ ERR-CAT-01**
+```
+try { processar(m); ack(m); } catch (Exception e) { log.warn("falhou"); } // engole e segue como sucesso
+```
+
+**✅ ERR-CAT-01**
+```
+// deixe a exceção subir ao ponto central de decisão de erro (retry, DLQ ou quarentena)
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Tratar erro em cada controller/listener | Nenhum esforço inicial | Respostas divergentes, `catch (Exception)` espalhado e falha engolida | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 3 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0004)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Mudança de padrão de contrato de erro (ex.: nova versão da RFC) ou de plataforma de mensageria. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `ERR`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0005-padrao-mensageria.md" bytes=5391 sha256=1c1911fa8056356c200a5318f8e47be951a8b1badecf38bad35bc63d0bf13651 codificacao=texto quebra_final=sim
+# ADR-TIME-0005: Padrão de engenharia — Mensageria (Kafka, SQS, SNS) (MSG)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 05 Mensageria (Kafka, SQS, SNS) — `MSG`
+
+## Contexto
+
+Mensagem perdida ou duplicada é incidente silencioso. Os combinados cobrem ack/commit só após efeito durável, DLQ com redrive, trabalho em voo limitado, outbox, replay controlado e fan-out SNS→SQS.
+
+- Escopo: aplica-se só quando há Kafka, SQS ou SNS; regras `MSG-SQS-*`, `MSG-KAF-*` e `MSG-SNS-*` valem apenas para a tecnologia correspondente.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-mensageria.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 17 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0005) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `MSG-ACK-01` | Ack/commit só depois do efeito durável ou da cópia durável em quarentena — senão há perda silenciosa | DEVE | Crítico | não |
+| `MSG-SQS-01` | Toda fila SQS nasce com DLQ e `RedrivePolicy`, inclusive local (Floci) | DEVE | Crítico | não |
+| `MSG-VOO-01` | Trabalho em voo é limitado e o poll é mantido (`pause`/`resume`) dentro de `max.poll.interval.ms` | DEVE | Crítico | não |
+| `MSG-DSC-01` | Descartar (confirmar sem destino) mensagem inválida ou não processável sem cópia durável em quarentena | NÃO DEVE | Crítico | não |
+| `MSG-KAF-01` | Offset confirmado é só o do último registro concluído em sequência; sem auto-commit quando o processamento é assíncrono | DEVE | Crítico | não |
+| `MSG-KAF-02` | Produtor com `acks=all` e tópico com `replication.factor=3` e `min.insync.replicas` ≥ 2 | DEVE | Crítico | não |
+| `MSG-KAF-03` | Chave de partição é o id de negócio cuja ordem importa (pedido, conta, agregado) | DEVERIA | Importante | sim |
+| `MSG-SQS-02` | Visibility timeout maior que o processamento típico, ou renovado (`ChangeMessageVisibility`) em processamento longo | DEVERIA | Importante; Crítico se o efeito não é idempotente | não |
+| `MSG-OUT-01` | Evento de domínio é gravado na outbox na mesma transação do efeito e publicado por um relay | DEVE | Crítico | não |
+| `MSG-OUT-02` | Relay da outbox não segura conexão do banco durante a publicação e remove publicados após a retenção | DEVERIA | Importante | sim |
+| `MSG-RPL-01` | Replay de DLQ/DLT só após a correção da causa, em taxa limitada, com destino saudável e idempotência | DEVERIA | Importante | não |
+| `MSG-SNS-01` | Assinatura SQS de tópico SNS tem DLQ própria (`redrive_policy` na assinatura) | DEVE | Crítico | não |
+| `MSG-SNS-02` | Policy da fila aceita `sns:SendMessage` só do tópico assinado (`aws:SourceArn`) | DEVERIA | Importante | não |
+| `MSG-SNS-03` | Filtrar por `filter_policy` na assinatura em vez de receber tudo e descartar no consumidor | DEVERIA | Importante | sim |
+| `MSG-SNS-04` | Formato entregue coerente com a desserialização: `raw_message_delivery = true` ou desembrulho explícito do envelope | DEVERIA | Importante | não |
+| `MSG-SNS-05` | Tópico FIFO publica com `MessageGroupId` = id de negócio da ordem e deduplicação definida | DEVERIA | Importante | sim |
+| `MSG-SNS-06` | Fila, DLQ, assinatura e policy da fila no repositório do consumidor; o produtor só declara o tópico | DEVERIA | Importante | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ MSG-SQS-01**
+```
+resource "aws_sqs_queue" "pagamentos" {} # sem redrive_policy
+```
+
+**✅ MSG-SQS-01**
+```
+resource "aws_sqs_queue" "pagamentos" { redrive_policy = jsonencode({ deadLetterTargetArn = aws_sqs_queue.pagamentos_dlq.arn, maxReceiveCount = 5 }) }
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Ack antes do efeito para simplificar | Nenhum esforço inicial | Perda silenciosa de mensagem quando o processo cai entre ack e efeito | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 8 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0005)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Adoção de novo broker ou mudança de garantia de entrega. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `MSG`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0006-padrao-cache.md" bytes=3461 sha256=ca108fb80d3c6cc596f22e38513fc793b1b2c055f46c65e40f5d87fc8a5ca318 codificacao=texto quebra_final=sim
+# ADR-TIME-0006: Padrão de engenharia — Cache (CCH)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 06 Cache — `CCH`
+
+## Contexto
+
+Cache sem TTL, sem proteção de stampede ou que esconde falha vira fonte de dado errado. Os combinados cobrem TTL, serialização, queda do cache e chave.
+
+- Escopo: aplica-se só quando há cache (Redis/Valkey, Caffeine etc.).
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-cache.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 7 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0006) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `CCH-FAL-01` | Cache indisponível enviar todo o tráfego ao banco (cascata sob falha) | NÃO DEVERIA | Importante | não |
+| `CCH-TTL-01` | Toda entrada de cache tem TTL, com jitter para não expirar em onda | DEVERIA | Importante | não |
+| `CCH-SER-01` | Valor do cache serializado em JSON (`GenericJacksonJsonRedisSerializer`), nunca serialização Java | DEVERIA | Importante | não |
+| `CCH-ENT-01` | Cache guarda DTO/resposta, não entidade JPA | DEVERIA | Importante | sim |
+| `CCH-STM-01` | Chave quente é protegida contra stampede (recomputação única por chave) | DEVERIA | Importante | sim |
+| `CCH-SRC-01` | Usar o cache como fonte de decisão de negócio crítica (saldo, estoque, autorização de pagamento) | NÃO DEVE | Crítico | não |
+| `CCH-ENB-01` | `@Cacheable`/`@CacheEvict` exigem `@EnableCaching` na configuração | DEVERIA | Importante | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ CCH-TTL-01**
+```
+redis.opsForValue().set(chave, valor); // sem TTL
+```
+
+**✅ CCH-TTL-01**
+```
+redis.opsForValue().set(chave, valor, Duration.ofMinutes(10));
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Cache sem política explícita | Nenhum esforço inicial | Dado velho indefinido e quedas em cascata quando o cache cai | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 1 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0006)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Troca de tecnologia de cache ou mudança de requisito de frescor. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `CCH`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0007-padrao-resiliencia.md" bytes=4824 sha256=f424c2833cbee2b90022bc0d15769407b1b0c6390b010f8c40c38d374df6a224 codificacao=texto quebra_final=sim
+# ADR-TIME-0007: Padrão de engenharia — Resiliência (RES)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 07 Resiliência — `RES`
+
+## Contexto
+
+Fila, espera e retry sem limite transformam lentidão em queda. Os combinados cobrem limites explícitos, deadline, retry com backoff/jitter, idempotência, fallback honesto e paginação.
+
+- Escopo: aplica-se a serviços com dependência remota, fila ou executor.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-contrato-http.md`, `checklist-testes-resiliencia.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 14 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0007) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `RES-PAG-01` | Listagem REST é paginada com tamanho padrão e teto de página; feed ou export grande usa cursor | DEVERIA | Importante | sim |
+| `RES-FIL-01` | Fila, buffer ou executor tem capacidade explícita — sem limite, o pico vira `OutOfMemoryError` e latência ilimitada | DEVE | Crítico em fluxo com carga externa | não |
+| `RES-ESP-01` | Espera e chamada remota têm timeout — dependência lenta prende threads/conexões até esgotar | DEVE | Crítico em chamada remota | não |
+| `RES-RTY-01` | Retry é limitado, com backoff + jitter, só para erro transitório e em uma camada — senão amplifica a carga sobre quem já falha | DEVE | Crítico | não |
+| `RES-IDP-01` | Efeito sujeito a repetição (cobrança, pedido, evento) tem idempotência persistida na transação do efeito | DEVE | Crítico | não |
+| `RES-FBK-01` | Fallback inventar sucesso de negócio (pagamento "aprovado", estoque "reservado") | NÃO DEVE | Crítico | não |
+| `RES-LIM-01` | Todo limite declara unidade, escopo e motivo; toda rejeição tem métrica | DEVERIA | Importante | sim |
+| `RES-DLN-01` | Deadline e tempo restante medidos com tempo monotônico (`System.nanoTime`) | DEVERIA | Importante | não |
+| `RES-INT-01` | Interrupção é restaurada (`Thread.currentThread().interrupt()`), nunca engolida nem convertida em retry | DEVERIA | Importante | não |
+| `RES-TMO-01` | Timeout de cada I/O é derivado do deadline restante; tentativas e backoff cabem no prazo do chamador | DEVERIA | Importante | sim |
+| `RES-CBK-01` | Circuit breaker conta só falha técnica (timeout, 5xx, conexão), não erro de negócio nem 4xx | DEVERIA | Importante | sim |
+| `RES-BLK-01` | Limite por dependência (bulkhead, pool) é dimensionado pela soma das réplicas contra a capacidade do recurso | DEVERIA | Importante | sim |
+| `RES-EVL-01` | Executar bloqueio (JDBC, `Thread.sleep`, I/O síncrono) em thread de event loop reativo | NÃO DEVERIA | Importante | não |
+| `RES-QTA-01` | Quota distribuída usa operação atômica no coordenador, identidade confiável e comportamento definido quando o limitador falha | DEVE | Crítico | não |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ RES-PAG-01**
+```
+return repositorio.findAll(); // devolve a tabela inteira
+```
+
+**✅ RES-PAG-01**
+```
+return repositorio.findAll(PageRequest.of(pagina, Math.min(tamanho, 100)));
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Confiar no timeout padrão das bibliotecas | Nenhum esforço inicial | Threads e filas crescem sem limite sob dependência lenta | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 6 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0007)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Incidente de saturação ou mudança de SLO. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `RES`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0008-padrao-concorrencia.md" bytes=3299 sha256=26bd470e7505e5a2f4bf2af41029d5f1462cab8fa699ac72e1758613d22cb8b8 codificacao=texto quebra_final=sim
+# ADR-TIME-0008: Padrão de engenharia — Concorrência (CON)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 08 Concorrência — `CON`
+
+## Contexto
+
+Concorrência mal controlada causa estado corrompido e vazamento de recursos. Os combinados cobrem memória compartilhada, threads virtuais e propagação de contexto.
+
+- Escopo: aplica-se a código com concorrência explícita.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-testes-resiliencia.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 4 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0008) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `CON-PRM-01` | Permissão/recurso de concorrência só é liberado no fim do trabalho assíncrono | DEVE | Crítico | não |
+| `CON-VTH-01` | Com virtual threads, recurso escasso (pool de conexões, quota externa) é protegido por admissão com timeout antes do recurso | DEVERIA | Importante | não |
+| `CON-TLS-01` | Contexto por tarefa em `ScopedValue`, não em `ThreadLocal` mutável sem `remove()` | DEVERIA | Importante | sim |
+| `CON-SHD-01` | Encerramento recusa trabalho novo, drena o que está em andamento até um prazo e relata pendências | DEVERIA | Importante | não |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ CON-PRM-01**
+```
+semaforo.release(); executor.submit(tarefa); // libera a permissão antes do trabalho terminar
+```
+
+**✅ CON-PRM-01**
+```
+executor.submit(() -> { try { tarefa.run(); } finally { semaforo.release(); } }); // libera só no fim
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Concorrência ad hoc por serviço | Nenhum esforço inicial | Cada serviço reinventa limites e perde contexto entre threads | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 1 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0008)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Mudança de modelo de execução (ex.: adoção ampla de threads virtuais). Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `CON`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0009-padrao-runtime-jvm-em-container.md" bytes=4861 sha256=ea9d7e8e013091fece299ac4acd249d770c3aee52e7b4a46e5d889a248935752 codificacao=texto quebra_final=sim
+# ADR-TIME-0009: Padrão de engenharia — Runtime JVM em container (JVM)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 09 Runtime JVM em container — `JVM`
+
+## Contexto
+
+A JVM em container precisa respeitar limites de CPU/memória e receber sinais. Os combinados cobrem coletor, memória, OOM, encerramento gracioso e imagem.
+
+- Escopo: aplica-se a serviços implantados em container.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-runtime-cloud.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 16 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0009) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `JVM-PRB-01` | Liveness depender de serviço externo — a queda da dependência reinicia todas as réplicas | NÃO DEVERIA | Importante | não |
+| `JVM-MEM-01` | Limite de memória do container acima do heap, dimensionado por `MaxRAMPercentage`, sem `-Xmx` acima do limite | DEVERIA | Importante | não |
+| `JVM-IMG-01` | Dockerfile multi-stage: imagem de runtime só com JRE, sem Maven nem JDK | DEVERIA | Importante | sim |
+| `JVM-IMG-02` | Imagem final roda com usuário não-root | DEVERIA | Importante | não |
+| `JVM-TAG-01` | Imagem com tag `latest` (ou sem tag) em produção | NÃO DEVERIA | Importante | não |
+| `JVM-SHD-01` | `server.shutdown: graceful` configurado e `terminationGracePeriodSeconds` maior que `preStop` + `timeout-per-shutdown-phase` | DEVERIA | Importante | não |
+| `JVM-PRB-02` | Readiness acoplada a dependência compartilhada por todas as réplicas ou a métrica de carga | NÃO DEVERIA | Importante | não |
+| `JVM-PRB-03` | Deployment sem `livenessProbe` e `readinessProbe` separadas | NÃO DEVE | Crítico | não |
+| `JVM-RES-01` | Container sem `resources.requests` e `resources.limits` | NÃO DEVERIA | Importante | não |
+| `JVM-GC-01` | Coletor de lixo declarado explicitamente em container com menos de 2 CPUs ou menos de 1792 MB | DEVERIA | Importante | sim |
+| `JVM-CPU-01` | CPU efetiva da JVM coerente com o container: `limits.cpu` ≥ 1 vCPU, ou sem limite de CPU com `-XX:ActiveProcessorCount` explícito | DEVERIA | Importante | sim |
+| `JVM-OOM-01` | JVM encerra em `OutOfMemoryError` (`-XX:+ExitOnOutOfMemoryError` ou `CrashOnOutOfMemoryError`) | DEVERIA | Importante | não |
+| `JVM-OOM-02` | Heap dump, quando habilitado, gravado em volume com espaço ≥ heap e permissão do usuário não-root | DEVERIA | Importante | sim |
+| `JVM-SIG-01` | `ENTRYPOINT` em shell form ou script sem `exec java` (o shell vira PID 1 e o SIGTERM não chega à JVM) | NÃO DEVE | Crítico | não |
+| `JVM-STA-01` | `startupProbe` (ou `startPeriod` no ECS) com orçamento maior ou igual à subida medida com o limite de CPU de produção | DEVERIA | Importante | não |
+| `JVM-MGT-01` | Porta de management coerente: probes, `HEALTHCHECK` e scrape apontam para a porta em que o Actuator realmente expõe | DEVERIA | Importante | não |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ JVM-SIG-01**
+```
+ENTRYPOINT java -jar app.jar # shell form: o shell vira PID 1
+```
+
+**✅ JVM-SIG-01**
+```
+ENTRYPOINT ["java", "-jar", "/app/app.jar"] # exec form
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Imagem e flags por serviço | Nenhum esforço inicial | JVM mata o pod por OOM ou ignora SIGTERM | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 2 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0009)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Mudança de runtime de container ou de versão do JDK. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `JVM`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0010-padrao-dados.md" bytes=5486 sha256=2dfe6ce58987b359263c5f626858e0e0d18a0cb94488522326dc8b53071f9fa6 codificacao=texto quebra_final=sim
+# ADR-TIME-0010: Padrão de engenharia — Dados (PostgreSQL e DynamoDB) (DAD)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 10 Dados (PostgreSQL e DynamoDB) — `DAD`
+
+## Contexto
+
+Persistência é onde defeito vira perda de dado. Os combinados cobrem transação, locking, paginação, N+1, migrations, unicidade e padrões de acesso no DynamoDB.
+
+- Escopo: aplica-se a serviços com persistência; regras `DAD-DDB-*` só para DynamoDB.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-dados.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 18 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0010) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `DAD-NMU-01` | Número de queries por requisição não cresce com o tamanho da lista (sem N+1) | DEVERIA | Importante | não |
+| `DAD-EAG-01` | Sem `FetchType.EAGER` em coleção e sem `@Data` em entidade | DEVERIA | Importante | sim |
+| `DAD-PAG-01` | Paginar consulta com `JOIN FETCH` de coleção (o Hibernate pagina em memória) | NÃO DEVERIA | Importante | não |
+| `DAD-TRX-01` | Chamar método `@Transactional` por auto-invocação (`this.metodo()`), em que a transação é ignorada | NÃO DEVERIA | Importante; Crítico se a atomicidade protege dinheiro ou estoque | não |
+| `DAD-UNQ-01` | Unicidade é arbitrada por unique constraint na migration, não por `existsBy` seguido de `save` | DEVE | Crítico | não |
+| `DAD-LCK-01` | Atualização concorrente do mesmo agregado protegida por `@Version` ou lock explícito, com conflito mapeado para 409 | DEVERIA | Importante | não |
+| `DAD-RPL-01` | Ler de réplica para decisão de negócio ou para read-your-writes | NÃO DEVE | Crítico | não |
+| `DAD-MIG-01` | Migration expand/contract compatível com a versão em execução; sem `ddl-auto: update` em produção | DEVERIA | Importante; Crítico se remove ou renomeia coluna usada pela versão em execução | não |
+| `DAD-POL-01` | Soma de réplicas máximas × pool + jobs + admin cabe no orçamento do banco, com timeout de aquisição definido | DEVERIA | Importante | não |
+| `DAD-IDX-01` | Criar índice em tabela existente sem `CREATE INDEX CONCURRENTLY` (PostgreSQL) ou Online DDL (MySQL) | NÃO DEVERIA | Importante | não |
+| `DAD-DDB-01` | `Scan` no código da aplicação; acesso só por `GetItem`/`Query` em chave ou GSI | NÃO DEVE | Crítico | não |
+| `DAD-DDB-02` | `Query` paginada por `LastEvaluatedKey` com `Limit`; sem carregar todas as páginas em memória | DEVERIA | Importante | não |
+| `DAD-DDB-03` | Criação única e atualização concorrente usam escrita condicional (`attribute_not_exists` ou versão) | DEVE | Crítico | não |
+| `DAD-DDB-04` | `BatchWriteItem`/`BatchGetItem` reprocessa `UnprocessedItems`/`UnprocessedKeys` com backoff e limite de tentativas | DEVE | Crítico | não |
+| `DAD-DDB-05` | Ler de GSI (eventualmente consistente) para decisão que exige read-your-writes | NÃO DEVERIA | Importante | não |
+| `DAD-DDB-06` | Chave de partição com cardinalidade alta e distribuição uniforme (sem status, data ou constante como PK) | DEVERIA | Importante | sim |
+| `DAD-DDB-07` | Tabela de produção com PITR e deletion protection; TTL para dado expirável | DEVERIA | Importante | sim |
+| `DAD-DDL-01` | Schema em produção só por migration versionada: sem `spring.jpa.hibernate.ddl-auto` `update`/`create`/`create-drop` fora de perfil local/test | NÃO DEVE | Crítico | não |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ DAD-DDB-02**
+```
+table.query(cond).items().stream().toList(); // carrega todas as páginas em memória
+```
+
+**✅ DAD-DDB-02**
+```
+table.query(r -> r.queryConditional(cond).limit(50).exclusiveStartKey(cursor)); // uma página por vez, com cursor
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Deixar o ORM decidir tudo | Nenhum esforço inicial | N+1, lost update e migrations destrutivas chegam à produção | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 6 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0010)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Mudança de banco ou de padrão de acesso dominante. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `DAD`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0011-padrao-aws.md" bytes=4058 sha256=5cb95283f531df23d8fc94eae9c7f6c1a0d54343e889f07b58196f39881a70aa codificacao=texto quebra_final=sim
+# ADR-TIME-0011: Padrão de engenharia — AWS (AWS)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 11 AWS — `AWS`
+
+## Contexto
+
+Exposição de rede e identidade na AWS têm alto raio de impacto. Os combinados cobrem origem de tráfego, security groups, ownership e endpoints.
+
+- Escopo: aplica-se a serviços na AWS.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-runtime-cloud.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 11 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0011) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `AWS-IAM-01` | Policy da aplicação com `Action` ou `Resource` curinga | NÃO DEVE | Crítico | não |
+| `AWS-ENC-01` | Dado em repouso e em trânsito criptografado (S3, EBS, RDS, SQS, tópicos) | DEVERIA | Importante; Crítico com dado sensível | não |
+| `AWS-S3-01` | Bucket S3 sem bloqueio de acesso público | NÃO DEVE | Crítico | não |
+| `AWS-TAG-01` | Recurso AWS com tags de alocação de custo (serviço, time, ambiente) | DEVERIA | Importante | sim |
+| `AWS-NET-01` | Serviço atrás de API Gateway exposto por LB ou IP público que contorne o gateway | NÃO DEVE | Crítico | não |
+| `AWS-NET-02` | Security group do serviço aceitando entrada de `0.0.0.0/0` (ou `::/0`) | NÃO DEVE | Crítico | não |
+| `AWS-NET-03` | Timeout de integração do gateway maior que o deadline do serviço e menor que o timeout do cliente | DEVERIA | Importante | não |
+| `AWS-NET-04` | Health check do target group em HTTP na readiness da aplicação | DEVERIA | Importante | não |
+| `AWS-NET-05` | `deregistration_delay` do target group menor que o tempo de encerramento da aplicação, ou default de 300 s acima do `terminationGracePeriodSeconds` | DEVERIA | Importante | não |
+| `AWS-NET-06` | Stage do API Gateway com throttling e access log | DEVERIA | Importante | sim |
+| `AWS-OWN-01` | Fila SQS ponto a ponto e sua DLQ declaradas no repositório do consumidor; produtor só com `sqs:SendMessage` no ARN recebido | DEVERIA | Importante | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ AWS-NET-01**
+```
+resource "aws_lb" "pagamentos" { internal = false } # LB público: contorna o API Gateway
+```
+
+**✅ AWS-NET-01**
+```
+resource "aws_lb" "pagamentos" { internal = true } # só o API Gateway (VPC Link) alcança o serviço
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Segurança de rede por serviço, sem padrão | Nenhum esforço inicial | Serviço exposto à internet sem querer | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 4 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0011)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Mudança de conta/landing zone ou de provedor. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `AWS`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0012-padrao-observabilidade.md" bytes=3947 sha256=ad9b183d4f1fd6762fde129ab256f8e67fc4b33491c06af85c5b7129bf903860 codificacao=texto quebra_final=sim
+# ADR-TIME-0012: Padrão de engenharia — Observabilidade (OBS)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 12 Observabilidade — `OBS`
+
+## Contexto
+
+Sem log estruturado, métricas corretas e trace propagado, investigar incidente vira adivinhação. Os combinados cobrem log sem dado sensível, nível coerente, MDC, cardinalidade, Counter vs Gauge e traceparent.
+
+- Escopo: vale para todo serviço do time.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-logs-arquitetura.md`, `checklist-observabilidade.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 9 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0012) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `OBS-LOG-01` | Logar dado sensível (senha, token, CPF, cartão, payload com PII), em qualquer nível | NÃO DEVE | Crítico | não |
+| `OBS-LOG-02` | Log de falha traz contexto para investigar sem reproduzir (ids de negócio, etapa) e a causa como último argumento | DEVERIA | Importante | sim |
+| `OBS-LOG-03` | Nível coerente com a severidade real do evento (`error` exige ação, `warn` degradação, `info` marco de negócio) | RECOMENDADO | Menor | sim |
+| `OBS-LOG-04` | Log estruturado em JSON com `traceId` e ids de negócio no MDC (campos, não texto da mensagem) | DEVERIA | Importante | sim |
+| `OBS-CRD-01` | `traceId`, id de negócio ou valor livre virar label de métrica (explosão de cardinalidade) | NÃO DEVERIA | Importante | não |
+| `OBS-MET-01` | Contagem cumulativa (eventos, erros, rejeições) é Counter, não Gauge | DEVERIA | Importante | não |
+| `OBS-TRC-01` | `traceparent` (W3C Trace Context) é propagado em chamadas HTTP e mensagens entre serviços | DEVERIA | Importante | sim |
+| `OBS-ALR-01` | Alerta por consumo do orçamento de erro do SLO (burn rate), com duração `for` e runbook | DEVERIA | Importante | sim |
+| `OBS-SMP-01` | Amostragem de trace definida por ambiente (probabilidade ou tail sampling); 100% só fora de produção | DEVERIA | Importante | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ OBS-LOG-01**
+```
+log.info("login {} senha {}", email, senha); // dado sensível em log
+```
+
+**✅ OBS-LOG-01**
+```
+log.info("login iniciado usuarioId={}", usuarioId);
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Logs em texto livre | Nenhum esforço inicial | Correlação manual entre serviços e vazamento de PII | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 1 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0012)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Troca de stack de observabilidade. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `OBS`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0013-padrao-seguranca.md" bytes=4571 sha256=2ccffc702f48a32fd3c9f7aa546d90c73b3ae26680a5cddef1ffca7acd2fe61f codificacao=texto quebra_final=sim
+# ADR-TIME-0013: Padrão de engenharia — Segurança de aplicação (SEG)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 13 Segurança de aplicação — `SEG`
+
+## Contexto
+
+Falhas clássicas (injeção, segredo no código, IDOR) se repetem quando não há combinado. Os combinados cobrem SQL, senhas, CORS/CSRF, JWT, SSRF, controle de acesso, desserialização e varredura de dependências.
+
+- Escopo: vale para todo serviço do time.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-seguranca.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 14 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0013) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `SEG-SQL-01` | Concatenar entrada em SQL, JPQL ou HQL | NÃO DEVE | Crítico | não |
+| `SEG-SEN-01` | Senha armazenada em texto puro, encriptada de forma reversível ou com hash fraco (MD5, SHA-1, SHA-256 sem custo) | NÃO DEVE | Crítico | não |
+| `SEG-SEC-01` | Segredo ou credencial no código ou em configuração versionada | NÃO DEVE | Crítico | não |
+| `SEG-COR-01` | `allowedOrigins("*")` (ou padrão curinga) com `allowCredentials(true)` | NÃO DEVE | Crítico | não |
+| `SEG-CSR-01` | `csrf.disable()` com autenticação por cookie de sessão | NÃO DEVE | Crítico | não |
+| `SEG-HDR-01` | Headers de segurança (CSP, HSTS, `X-Frame-Options`/`frame-ancestors`) configurados na `SecurityFilterChain` | DEVERIA | Importante | sim |
+| `SEG-JWT-01` | JWT validado por assinatura com algoritmo fixo, `exp`, `iss` e `aud` | DEVE | Crítico | não |
+| `SEG-SSR-01` | Chamar URL de saída vinda do cliente sem allowlist de destinos | NÃO DEVE | Crítico | não |
+| `SEG-ACL-01` | Acessar recurso pelo id da URL sem verificar o dono pelo usuário do token (IDOR) | NÃO DEVE | Crítico | não |
+| `SEG-DSR-01` | Desserializar dado do cliente com serialização Java (`ObjectInputStream`, `readObject`) | NÃO DEVE | Crítico | não |
+| `SEG-DEP-01` | CI executa varredura de CVEs das dependências e falha acima de um limiar definido | DEVERIA | Importante | sim |
+| `SEG-TRC-01` | Resposta de erro expõe stack trace, mensagem de exceção ou detalhe de SQL/infraestrutura | NÃO DEVE | Crítico | não |
+| `SEG-RLM-01` | Endpoint de autenticação, recuperação de senha e emissão de token tem limite de tentativas (rate limit ou bloqueio progressivo) | DEVERIA | Importante | sim |
+| `SEG-TLS-01` | Tráfego externo só por HTTPS: TLS terminado no LB/gateway ou na aplicação, sem endpoint HTTP aberto à internet | DEVERIA | Importante | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ SEG-SQL-01**
+```
+em.createQuery("from Pedido where cliente = '" + cliente + "'"); // injeção
+```
+
+**✅ SEG-SQL-01**
+```
+em.createQuery("from Pedido where cliente = :cliente").setParameter("cliente", cliente);
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Segurança só na auditoria final | Nenhum esforço inicial | Vulnerabilidade chega ao merge e custa mais para corrigir | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 10 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0013)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Nova exigência regulatória ou incidente de segurança. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `SEG`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0014-padrao-testes.md" bytes=3914 sha256=f1a95584feee8903b465e822112ad490f8840ba55b8f6d140a1f3fcb6a700707 codificacao=texto quebra_final=sim
+# ADR-TIME-0014: Padrão de engenharia — Testes (TST)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 14 Testes — `TST`
+
+## Contexto
+
+Teste que só prova o caminho feliz não protege o comportamento. Os combinados cobrem casos de teste, evidência executada (nunca `-DskipTests` como prova), Docker em integração e provas de concorrência, falha e recuperação.
+
+- Escopo: vale para todo serviço do time.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-testes-resiliencia.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 8 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0014) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `TST-CAS-01` | Teste cobre feliz + borda + erro, com nome descritivo e sem depender de ordem ou de estado de outro teste | DEVERIA | Importante | sim |
+| `TST-EVD-01` | Veredicto exige evidência executada por categoria (compilação, unitários, integração, carga) com comando e contagem; `-DskipTests` nunca aprova | DEVE | Crítico | não |
+| `TST-EVD-02` | Proteção de resiliência é provada nas três famílias: concorrência, falha e recuperação | DEVE | Crítico | não |
+| `TST-SLP-01` | `Thread.sleep` como sincronização em teste (ou em produção só para o teste esperar) | NÃO DEVERIA | Importante | sim |
+| `TST-INT-01` | Comportamento de banco ou broker real (SQL do dialeto, lock, ack/offset, DLQ) é provado com o componente real (Testcontainers) | DEVERIA | Importante | não |
+| `TST-EVD-03` | Perfil de integração sem Docker termina em falha; ausência de infraestrutura nunca vira verde | DEVE | Crítico | não |
+| `TST-MCK-01` | Teste Spring Boot 4 usa `@MockitoBean`/`@MockitoSpyBean`; `@MockBean`/`@SpyBean` foram removidos | DEVE | Crítico | não |
+| `TST-ARQ-01` | Regra de dependência entre camadas (`EST-DEP-01`) é provada por teste de arquitetura (ArchUnit) que falha com o import proibido | DEVERIA | Importante | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ TST-EVD-01**
+```
+mvn verify -DskipTests # build verde como evidência
+```
+
+**✅ TST-EVD-01**
+```
+mvn clean verify # testes executados; pendências declaradas no relatório
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Cobertura percentual como meta única | Nenhum esforço inicial | Teste de implementação que passa e não detecta defeito | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 4 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0014)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Mudança de ferramenta de testes ou de pipeline. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `TST`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0015-padrao-carga-e-performance.md" bytes=3458 sha256=88c9a290fb440e2e7e94bc92c5b11f2da48f9964dbddadec859ee0acdb85df31 codificacao=texto quebra_final=sim
+# ADR-TIME-0015: Padrão de engenharia — Carga e performance (CRG)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 15 Carga e performance — `CRG`
+
+## Contexto
+
+Capacidade sem medição é palpite. Os combinados cobrem plano de ensaio, malha aberta, limites de entrada (N e N+1) e regressão contra baseline.
+
+- Escopo: aplica-se a serviços expostos a tráfego.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-carga.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 7 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0015) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `CRG-GER-01` | Concluir capacidade a partir de gerador em loop fechado | NÃO DEVERIA | Importante | não |
+| `CRG-PCT-01` | Resultado de carga com histograma e contagens por desfecho | DEVERIA | Importante | não |
+| `CRG-WRM-01` | Aquecimento excluído da medição | DEVERIA | Importante | sim |
+| `CRG-SLO-01` | Critério de aceite derivado do SLO; número de laboratório não vira SLO | DEVERIA | Importante | sim |
+| `CRG-PER-01` | Ensaio de serviço exposto cobre pico acima da capacidade com retorno e resistência | DEVERIA | Importante | sim |
+| `CRG-BND-01` | Limite de entrada provado no limite e no limite + 1 | DEVERIA | Importante | não |
+| `CRG-REG-01` | Mudança em caminho quente comparada a baseline versionado com tolerância | RECOMENDADO | Menor; Importante quando há SLO de latência | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ CRG-GER-01**
+```
+// concluir capacidade com gerador em loop fechado (a carga cai quando o serviço desacelera)
+```
+
+**✅ CRG-GER-01**
+```
+// gerador em malha aberta: taxa oferecida constante, com aquecimento e percentis (p50/p95/p99)
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Ensaio de carga ocasional e sem plano | Nenhum esforço inicial | Resultados não reproduzíveis e regressão sem aviso | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 0 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0015)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Mudança de perfil de tráfego ou de SLO. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `CRG`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/0016-padrao-reducao-de-custo.md" bytes=3298 sha256=4a12d2cabd117f48cad9f1089bb38fdeac6d957b672545b5c3be82e0d64380e9 codificacao=texto quebra_final=sim
+# ADR-TIME-0016: Padrão de engenharia — Redução de custo (CUS)
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** 2026-12-02
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** 16 Redução de custo — `CUS`
+
+## Contexto
+
+Custo cresce em silêncio: retenção sem fim, escala sem teto, tráfego via NAT. Os combinados cobrem retenção, lifecycle, teto de autoscaling, endpoints e dimensionamento medido.
+
+- Escopo: aplica-se a serviços na AWS.
+- Fonte das regras: tabelas "Regras verificáveis" de `checklist-custo.md` em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as 7 regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-0016) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| `CUS-RET-01` | Log group sem retenção definida | NÃO DEVERIA | Importante | não |
+| `CUS-LIF-01` | S3 de temporários, logs e artefatos ou ECR sem lifecycle | NÃO DEVERIA | Importante | não |
+| `CUS-ESC-01` | Autoscaling sem teto coerente com o downstream | NÃO DEVERIA | Importante | não |
+| `CUS-NAT-01` | S3 e DynamoDB de subnet privada por gateway endpoint, não por NAT | DEVERIA | Importante | sim |
+| `CUS-RSZ-01` | `requests` com base em medição (p95 e margem) | RECOMENDADO | Menor | sim |
+| `CUS-EBS-01` | Volume `gp3` onde `gp3` atende | RECOMENDADO | Menor | sim |
+| `CUS-NPR-01` | Ambiente não produtivo com schedule de desligamento ou escala a zero | RECOMENDADO | Menor | sim |
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+**❌ CUS-RET-01**
+```
+resource "aws_cloudwatch_log_group" "app" {} # sem retention_in_days
+```
+
+**✅ CUS-RET-01**
+```
+resource "aws_cloudwatch_log_group" "app" { retention_in_days = 30 }
+```
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Revisar custo só na fatura | Nenhum esforço inicial | Surpresa mensal e retenção infinita de logs | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as 0 regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em 2026-12-02; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-0016)` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+Mudança de contrato de custo ou de provedor. Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `CUS`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/README.md" bytes=3014 sha256=4a0cc5491ffd9691414ce83bbb6d2d7eded99bc57bf94052760fe1d7cd15ff89 codificacao=texto quebra_final=sim
+# ADRs de time — padrões de codificação
+
+Combinados do time derivados do registro de regras verificáveis do foundry (`skills/revisao-de-codigo-java/references/checklist-*.md`). Cada ADR é do tipo `padrão`, adota os níveis e severidades do registro **sem ajustes** e traz só ID, resumo, nível, severidade e ajustável; a definição completa (como detectar, o que não é violação, prova) fica no checklist de origem.
+
+## Como funciona
+
+- **Status `Aceita`:** as ADRs estão em vigor. O `java-revisor` e o hook de sessão só tratam como regra ADR `Aceita`; ADR `Substituída` ou `Descontinuada` é ignorada.
+- **Ajustes:** só regras `Ajustável: sim` podem ser ajustadas, **por uma ADR do projeto** que cite `ID (ADR-TIME-NNNN)` (seção "Ajustes do projeto"), com motivo e dono. Regra `não` (perda de dado, efeito duplicado, segurança, custo sem teto) nunca é ajustada. Precedência: ADR do projeto > ADR de time > registro.
+- **Code review:** achados citam `ID (ADR-TIME-NNNN)` (ADR de time) ou `ID (ADR-NNNN)` (ADR do projeto); o gate de PR é [checklist-pr.md](checklist-pr.md). Uma cópia destas ADRs vai embutida na skill `revisao-de-codigo-java` (`assets/adrs-time/`).
+- **Tecnologia ausente:** regra de tecnologia que o serviço não usa (ex.: `MSG-SQS-*` sem SQS) não se aplica.
+
+## ADRs
+
+| ADR | Assunto | Prefixo | Regras | DEVE/NÃO DEVE | Status |
+|---|---|---|---|---|---|
+| [ADR-TIME-0001](0001-padrao-qualidade-de-codigo.md) | Qualidade de código | `QCJ` | 22 | 3 | Aceita |
+| [ADR-TIME-0002](0002-padrao-configuracao-e-segredos.md) | Configuração e segredos | `CFG` | 6 | 3 | Aceita |
+| [ADR-TIME-0003](0003-padrao-estrutura-central.md) | Estrutura central (camadas e portas) | `EST` | 7 | 1 | Aceita |
+| [ADR-TIME-0004](0004-padrao-erro-nas-bordas.md) | Erro nas bordas (REST, listener, publisher) | `ERR` | 8 | 3 | Aceita |
+| [ADR-TIME-0005](0005-padrao-mensageria.md) | Mensageria (Kafka, SQS, SNS) | `MSG` | 17 | 8 | Aceita |
+| [ADR-TIME-0006](0006-padrao-cache.md) | Cache | `CCH` | 7 | 1 | Aceita |
+| [ADR-TIME-0007](0007-padrao-resiliencia.md) | Resiliência | `RES` | 14 | 6 | Aceita |
+| [ADR-TIME-0008](0008-padrao-concorrencia.md) | Concorrência | `CON` | 4 | 1 | Aceita |
+| [ADR-TIME-0009](0009-padrao-runtime-jvm-em-container.md) | Runtime JVM em container | `JVM` | 16 | 2 | Aceita |
+| [ADR-TIME-0010](0010-padrao-dados.md) | Dados (PostgreSQL e DynamoDB) | `DAD` | 18 | 6 | Aceita |
+| [ADR-TIME-0011](0011-padrao-aws.md) | AWS | `AWS` | 11 | 4 | Aceita |
+| [ADR-TIME-0012](0012-padrao-observabilidade.md) | Observabilidade | `OBS` | 9 | 1 | Aceita |
+| [ADR-TIME-0013](0013-padrao-seguranca.md) | Segurança de aplicação | `SEG` | 14 | 10 | Aceita |
+| [ADR-TIME-0014](0014-padrao-testes.md) | Testes | `TST` | 8 | 4 | Aceita |
+| [ADR-TIME-0015](0015-padrao-carga-e-performance.md) | Carga e performance | `CRG` | 7 | 0 | Aceita |
+| [ADR-TIME-0016](0016-padrao-reducao-de-custo.md) | Redução de custo | `CUS` | 7 | 0 | Aceita |
+
+Total: 175 regras em 16 ADRs.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/adrs-time/checklist-pr.md" bytes=8620 sha256=19322971561f56cc9b8dcd4a87ed28d1f1f5dca39b2a53daef71686fe0a11ada codificacao=texto quebra_final=sim
+# Checklist de PR — regras obrigatórias do time
+
+Gerado a partir das ADRs de time (`Aceita`) de `docs/ADrsTeam`. Contém **só** regras `DEVE` / `NÃO DEVE` (Crítico): qualquer caixa não marcada bloqueia o merge. Regras `DEVERIA` e `RECOMENDADO` ficam nas ADRs. Regra de tecnologia que o serviço não usa (ex.: `MSG-SQS-*` sem SQS) não se aplica.
+
+Em comentário de PR, cite o ID e a ADR: `viola <ID> (ADR-TIME-NNNN)`.
+
+## 01 Qualidade de código — ADR-TIME-0001
+
+- [ ] `QCJ-OPT-01` — DEVE: `Optional` é consumido com `orElse`/`orElseThrow`/`map`, nunca com `get()` sem checagem (ADR-TIME-0001)
+- [ ] `QCJ-REC-01` — DEVE: Recurso `AutoCloseable` aberto no método é fechado com try-with-resources (ADR-TIME-0001)
+- [ ] `QCJ-ENT-01` — DEVE: Classe `@SpringBootApplication` mantém `public static void main(String[] args)` (ADR-TIME-0001)
+
+## 02 Configuração e segredos — ADR-TIME-0002
+
+- [ ] `CFG-DEF-01` — NÃO DEVE: Placeholder com default em configuração ativa em produção (ADR-TIME-0002)
+- [ ] `CFG-PRF-01` — NÃO DEVE: Manifest de produção sem `SPRING_PROFILES_ACTIVE` quando há `spring.profiles.default` (ADR-TIME-0002)

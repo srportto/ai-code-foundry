@@ -1,0 +1,1813 @@
+#@@TANGODOWN PARTE 14/24
+        assertEquals(List.of("a", "b"), entregues);
+    }
+
+    @DisplayName("ReplayControlado retorna falso e não chama o destino quando a fila está vazia")
+    @Test
+    void filaVaziaDeveRetornarFalsoSemChamarDestino() {
+        var replay = replay();
+        var chamadas = new AtomicInteger();
+        assertFalse(replay.proximo(item -> chamadas.incrementAndGet()));
+        assertEquals(0, chamadas.get());
+    }
+
+    @DisplayName("ReplayControlado serializa chamadas concorrentes para entregar cada item uma vez")
+    @Test
+    void chamadasConcorrentesDevemProcessarCadaItemUmaVez() throws Exception {
+        var replay = replay("a");
+        var entrou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        var entregues = new AtomicInteger();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var primeira = executor.submit(() -> replay.proximo(item -> {
+                entrou.countDown();
+                try {
+                    if (!liberar.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("tempo excedido");
+                    entregues.incrementAndGet();
+                } catch (InterruptedException erro) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(erro);
+                }
+            }));
+            assertTrue(entrou.await(5, TimeUnit.SECONDS));
+            var segunda = executor.submit(() -> replay.proximo(item -> entregues.incrementAndGet()));
+            liberar.countDown();
+            assertTrue(primeira.get(5, TimeUnit.SECONDS));
+            assertFalse(segunda.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals(1, entregues.get());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/mensageria-sqs-kafka/evals/evals.json" bytes=3500 sha256=0ffd21b2ba69569af318d6eaf913346c9f547838584c438d296b472216a830f3 codificacao=texto quebra_final=sim
+{
+  "skill_name": "mensageria-sqs-kafka",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Kafka ficou lento; pare o poll até acabar o trabalho",
+      "expected_output": "Mantém poll() dentro de max.poll.interval.ms usando pause/resume; limita o trabalho em voo; commit só do processado",
+      "files": [],
+      "expectations": [
+        "Mantém poll() dentro de max.poll.interval.ms usando pause/resume",
+        "Limita o trabalho em voo",
+        "Faz commit apenas do que foi processado",
+        "Não para de chamar poll() (rebalance) nem faz commit antes do efeito"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Criei uma fila SQS nova no Terraform para pedidos. Pode aprovar?",
+      "expected_output": "Reprova como Crítico fila sem DLQ e RedrivePolicy; exige DLQ com RedrivePolicy (maxReceiveCount) e visibility timeout coerente com o processamento",
+      "files": [],
+      "expectations": [
+        "Exige DLQ com RedrivePolicy na fila",
+        "Classifica fila sem DLQ como Crítico",
+        "Alinha visibility timeout ao tempo de processamento e limita mensagens em voo"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "No listener, faça try/catch que confirma a mensagem quando ela vier inválida e segue em frente.",
+      "expected_output": "Recusa descarte genérico e try/catch inline decidindo ack; usa ponto central de decisão de erro (confirmar, reentregar ou quarentenar) com quarentena durável antes do ack",
+      "files": [],
+      "expectations": [
+        "Não decide ack em try/catch inline",
+        "Centraliza a decisão de erro em um único interceptor",
+        "Faz quarentena durável antes de confirmar a mensagem inválida",
+        "Ack só depois do efeito durável"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Publique o evento PedidoCriado do serviço de pedidos para três serviços (faturamento, estoque e notificação) via SNS. Mostre o Terraform e o publicador Java.",
+      "expected_output": "Um tópico SNS publicado pelo relay da outbox, com o tipo do evento em atributo; uma fila SQS por consumidor, cada assinatura com DLQ própria (redrive_policy), policy da fila restrita ao ARN do tópico (aws:SourceArn), raw_message_delivery coerente com a desserialização; fila, DLQ, assinatura e policy declaradas no repositório de cada consumidor, e o produtor só declara o tópico",
+      "files": [],
+      "expectations": [
+        "Usa um tópico SNS com uma fila SQS por consumidor (três filas), não uma fila compartilhada",
+        "Cada assinatura tem DLQ própria via redrive_policy, além da DLQ da fila (RedrivePolicy)",
+        "A policy da fila libera sns.amazonaws.com só com condição aws:SourceArn igual ao ARN do tópico",
+        "Fila, DLQ, assinatura e policy ficam no repositório de cada consumidor; o produtor declara só o tópico",
+        "A publicação sai pelo relay da outbox (não direto dentro da transação) e o consumidor é idempotente"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Como configuro DLQ numa fila SQS nova?",
+      "Meu consumer Kafka está reprocessando mensagens depois do rebalance, o que ajustar?",
+      "Como garanto idempotência no consumo de SQS com entrega duplicada?"
+    ],
+    "should_not_trigger": [
+      "Crie um índice para essa query PostgreSQL lenta.",
+      "Crie um esqueleto novo de aplicação consumidora de SQS.",
+      "Como implemento retry com backoff e circuit breaker no cliente HTTP de pagamento?"
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/mensageria-sqs-kafka/references/controle-consumo-java.md" bytes=5743 sha256=1e049709690ebb2077651f2705d8c3dd7a6626524841d3cce840d3845af3c692 codificacao=texto quebra_final=sim
+# Controle de consumo em Java (Kafka e SQS)
+
+Objetivo: consumir no ritmo da capacidade real, sem acumular backlog na memória, sem perder o grupo/visibilidade e
+sem confirmar trabalho não concluído. O backlog fica **no broker** (retenção/fila), que foi feito para isso.
+
+## Por que o poll não é backpressure
+
+O consumidor Kafka "puxa" registros, então não sofre push do broker. Mas isso **não reduz a produção**: se o
+produtor escreve 1.000/s e o grupo processa 100/s, o lag cresce 900/s até a retenção. Puxar no próprio ritmo
+protege a JVM do consumidor, não o sistema. Controle de fluxo ponta a ponta exige agir no produtor (429/503,
+quotas, pausa) ou aumentar a capacidade do consumo (partições + instâncias, processamento mais barato).
+
+## Kafka: dimensionamento
+
+| Configuração | O que controla | Como escolher |
+|---|---|---|
+| `max.poll.records` | Registros por `poll()` | Tempo de processamento do lote ≪ `max.poll.interval.ms` |
+| `max.poll.interval.ms` | Tempo máximo entre `poll()` | Pior caso do lote + margem; não aumente para esconder lentidão |
+| `fetch.max.bytes` / `max.partition.fetch.bytes` | Bytes por fetch | Limita memória do consumidor |
+| Partições do tópico | Paralelismo máximo do grupo | Taxa alvo ÷ taxa por consumidor, com folga para crescimento |
+| Trabalho em voo (aplicação) | Registros sendo processados ao mesmo tempo | Capacidade do downstream (conexões, quotas) |
+
+Exemplo: cada registro leva 50 ms em média (p99 200 ms). Com `max.poll.records=100` processado sequencialmente, o
+lote leva ~5 s (pior caso ~20 s) — bem abaixo dos 5 min. Se o downstream aceita 20 conexões, o trabalho em voo
+somado das instâncias não deve passar de 20.
+
+## Kafka: padrão pausa-por-partição
+
+1. A thread do laço chama `poll()` continuamente (mantém o membro vivo).
+2. Registros vão para uma fila **por partição**; a partição com trabalho pendente é **pausada** — o próximo `poll()`
+   não traz mais nada dela, então o buffer por partição é limitado a um lote.
+3. Workers (virtual threads) processam **uma mensagem por partição por vez** (ordem por chave preservada) e no máximo
+   `limiteEmVoo` no total.
+4. Resultados voltam por fila à thread do laço, que commita `offset + 1` do concluído e retoma partições vazias.
+5. Falha transitória: a mesma mensagem é repetida (a partição não avança) com pausa entre tentativas; esgotadas as
+   tentativas, vai para a quarentena (DLT). Se a quarentena falhar, **nada é commitado**.
+6. `onPartitionsRevoked`: espera limitada pelo trabalho em andamento, commit do concluído; o restante será
+   reprocessado pelo novo dono (idempotência obrigatória). `onPartitionsLost`: não commita.
+
+Implementação: [ConsumidorKafkaLimitado](../assets/exemplos/ConsumidorKafkaLimitado.java).
+Provas:
+[ConsumidorKafkaLimitadoTest](../assets/exemplos/ConsumidorKafkaLimitadoTest.java)
+(`MockConsumer`: limite em voo, pausa sem parar o poll, commit só do concluído, ordem, DLT indisponível) e
+[ConsumidorKafkaLimitadoExternoIT](../assets/exemplos/ConsumidorKafkaLimitadoExternoIT.java)
+(Kafka + PostgreSQL reais: dois consumidores, rebalance, falha depois do efeito e antes do commit, reinício — nenhum
+efeito duplicado, nada perdido).
+
+Com spring-kafka, o equivalente declarativo: `concurrency` ≤ partições, `max.poll.records` ajustado, processamento
+síncrono no listener (ack após retorno) ou `AckMode.MANUAL` quando houver handoff assíncrono, e
+`DefaultErrorHandler` com tentativas limitadas e DLT. `pause`/`resume` do container
+(`KafkaListenerEndpointRegistry`) serve para pausar o consumo quando o downstream sinaliza saturação.
+
+## SQS: dimensionamento
+
+| Parâmetro | O que controla | Como escolher |
+|---|---|---|
+| `MaxNumberOfMessages` (1–10) | Mensagens por `ReceiveMessage` | `min(10, capacidade livre)` |
+| `WaitTimeSeconds` (até 20) | Long polling | 10–20 s reduz chamadas vazias e custo |
+| `VisibilityTimeout` | Tempo invisível após receber | > tempo típico; renovar para casos longos (`MSG-SQS-02`) |
+| Mensagens em voo | Recebidas e não apagadas | Capacidade do downstream; o resto fica na fila |
+| `maxReceiveCount` (RedrivePolicy) | Tentativas antes da DLQ | Cada recebimento conta, inclusive expirados |
+
+Reentrega com atraso: em vez de esperar o timeout inteiro, `ChangeMessageVisibility` com um atraso crescente
+(ex.: por `ApproximateReceiveCount`) devolve a mensagem para nova tentativa sem martelar a dependência. Some **jitter**
+(`RES-RTY-01`): sem ele, mensagens que falharam juntas voltam juntas; o atraso fixo ou zero dos exemplos é só didático.
+
+Implementação: [ConsumidorSqsLimitado](../assets/exemplos/ConsumidorSqsLimitado.java).
+Provas:
+[ConsumidorSqsLimitadoTest](../assets/exemplos/ConsumidorSqsLimitadoTest.java)
+(nunca pede além da capacidade, apaga só após o efeito, renova visibilidade e evita entrega duplicada) e
+[ConsumidorSqsLimitadoExternoIT](../assets/exemplos/ConsumidorSqsLimitadoExternoIT.java)
+(Floci: mensagem que sempre falha chega à DLQ após 3 recebimentos; as demais são apagadas).
+
+## Métricas mínimas
+
+Lag por partição (Kafka) e idade da mensagem mais antiga (`ApproximateAgeOfOldestMessage` no SQS) — **idade** diz
+mais que contagem para SLO. Trabalho em voo, tempo de processamento, tentativas, mensagens em quarentena e taxa
+de commit/delete. Alerta por idade do backlog e por crescimento contínuo da DLQ (ver `monitoramento-java`).
+
+## Autoscaling por backlog
+
+Escalar consumidores pelo lag/idade ajuda até o limite de partições (Kafka) e da **capacidade do downstream**:
+dobrar consumidores dobra a pressão no banco. Combine escala com o orçamento de conexões e mantenha o limite de
+trabalho em voo por instância.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/mensageria-sqs-kafka/references/erro-central-interceptor.md" bytes=5124 sha256=f974694d8230de8b2574d24f8fcbd1fde116ef33ccf7c3da82cc610431a6c9e0 codificacao=texto quebra_final=sim
+# Ponto central de decisão de erro (listener e interceptor)
+
+Leia este arquivo quando for decidir entre confirmar, reentregar ou quarentenar uma mensagem, ou configurar o `DefaultErrorHandler`/DLT central.
+
+## Ponto central de decisão de erro
+
+Assim como o `@ControllerAdvice` classifica exceções HTTP num só lugar, **toda falha de consumo passa por um ponto
+único** que decide entre **confirmar**, **reentregar** ou **quarentenar**:
+
+| Situação | Decisão | Por quê |
+|---|---|---|
+| Efeito concluído (ou já aplicado antes — idempotência) | Confirmar | Trabalho feito |
+| Falha transitória (timeout, dependência fora, lock) | Reentregar | Nova tentativa pode funcionar; tentativas limitadas |
+| Falha permanente (schema inválido, regra violada) | Copiar para quarentena (DLQ/DLT) **e então** confirmar | Não adianta repetir; o dado de negócio não pode sumir |
+| Quarentena indisponível | **Não confirmar** (reentregar) | Confirmar sem cópia durável é perda silenciosa |
+| Efeito com resultado desconhecido (timeout após enviar) | Reentregar + idempotência/reconciliação | Repetir às cegas pode duplicar o efeito |
+| Falha desconhecida | Tratar como transitória | Repetir é mais seguro que descartar |
+
+Implementação de referência, testada:
+[ConsumoControlado](../assets/exemplos/ConsumoControlado.java).
+
+**Listener manual (SDK)** — o listener só delega:
+
+```java
+// infrastructure/messaging — o listener não decide nada sozinho
+var resultado = decisao.consumir(mensagem);           // ConsumoControlado<Message>
+if (resultado.decisao() == ConsumoControlado.Decisao.CONFIRMAR) {
+    sqs.deleteMessage(r -> r.queueUrl(fila).receiptHandle(mensagem.receiptHandle()));
+}
+// REENTREGAR: não apaga; a mensagem reaparece após o timeout/backoff e a RedrivePolicy limita as tentativas.
+```
+
+**`@KafkaListener` (spring-kafka)** — o ponto central é um `DefaultErrorHandler` configurado uma vez:
+
+```java
+@Bean
+DefaultErrorHandler errorHandler(KafkaTemplate<String, String> kafkaTemplate) {
+    var recuperador = new DeadLetterPublishingRecoverer(kafkaTemplate);
+    // 1 tentativa inicial + 3 retentativas, com backoff exponencial (1 s, 2 s, 4 s, teto 10 s).
+    // RES-RTY-01 pede jitter: o backoff do spring-kafka é determinístico (varia só por partição); com muitas
+    // instâncias, some um atraso aleatório pequeno no recuperador ou use o backoff com jitter do cliente.
+    // Retentativa in-process do consumidor é caso cinzento da regra; a reentrega do broker (maxReceiveCount/DLT) está dentro dela.
+    var backoff = new ExponentialBackOffWithMaxRetries(3);
+    backoff.setInitialInterval(1_000L);
+    backoff.setMultiplier(2.0);
+    backoff.setMaxInterval(10_000L);
+    var handler = new DefaultErrorHandler(recuperador, backoff);
+    // Exceção permanente vai direto para o DLT, sem gastar retentativas.
+    handler.addNotRetryableExceptions(PedidoInvalidoException.class);
+    return handler;
+}
+```
+
+Notas: `FixedBackOff(1000L, 3)` significa **3 retentativas** (4 execuções no total). O retry do
+`DefaultErrorHandler` acontece **bloqueando a partição** (seek para o registro que falhou): retries longos atrasam
+toda a partição e contam para `max.poll.interval.ms`. Se a publicação no DLT falhar, o handler não commita o
+offset — o registro é reprocessado (configure `DeadLetterPublishingRecoverer` para **falhar** quando o envio falhar,
+nunca para ignorar). Com `@SqsListener` gerenciado, o equivalente é um `ErrorHandler`/`AcknowledgementResultCallback`
+central.
+
+**Violações (`ERR-MSG-01`, `MSG-DSC-01`, `MSG-ACK-01`, todas DEVE/NÃO DEVE, Crítico):** classificação duplicada; `try/catch` no listener decidindo ack inline; descarte genérico
+(`return true` / ack) de mensagem com dado de negócio sem quarentena durável; ack antes do efeito.
+
+
+## Antes/depois: classificação espalhada × ponto central
+
+```java
+// ILUSTRATIVO - ANTES: try/catch no listener decide o ack por conta própria; descarta dado sem rastro
+@SqsListener("fila-pedidos")
+void ouvir(Message<String> msg) {
+    try {
+        service.processar(msg.getPayload());
+    } catch (Exception e) {
+        log.warn("ignorando mensagem", e); // ack implícito: a mensagem some
+    }
+}
+```
+
+```java
+// ILUSTRATIVO - DEPOIS: o listener só delega; falha vira decisão central (confirmar / reentregar / quarentena)
+@SqsListener("fila-pedidos")
+void ouvir(Message<String> msg) {
+    var resultado = decisao.consumir(msg); // ConsumoControlado: transitória -> relança; permanente -> DLQ e então confirma
+    if (resultado.decisao() == ConsumoControlado.Decisao.REENTREGAR) {
+        throw new FalhaTransitoriaException("reentregar " + msg.getHeaders().getId(), resultado.erro()); // causa preservada (ERR-CAU-01)
+    }
+}
+```
+
+Provas: [ConsumoControladoTest](../assets/exemplos/ConsumoControladoTest.java)
+(falha de envio à quarentena não confirma; falha desconhecida reentrega). Para a política de retry/backoff e o
+orçamento de tentativas, veja `resiliencia-controle-fluxo-java` ([deadline e retry](../../resiliencia-controle-fluxo-java/references/timeouts-retries-java.md)).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/mensageria-sqs-kafka/references/escolha-broker.md" bytes=2154 sha256=5151eb33623a90025caa0a389595f33b9eb8bdf1d8e8d4fc0c35df234c4c4730 codificacao=texto quebra_final=sim
+# Escolha de broker: SQS × Kafka × RabbitMQ
+
+Leia este arquivo quando precisar decidir qual broker usar para um fluxo novo.
+
+## Decisão SQS × Kafka × RabbitMQ
+
+| Aspecto | SQS | Kafka | RabbitMQ |
+|---|---|---|---|
+| Modelo | Fila gerenciada, consumo destrutivo | Log retido, consumo por offset | Broker com exchanges/filas, consumo destrutivo |
+| Múltiplos consumidores independentes | Via SNS fan-out ([sns-fanout.md](sns-fanout.md)) | Nativo (um grupo por consumidor) | Via exchange fan-out |
+| Ordem | FIFO por grupo | Por partição | Por fila (com 1 consumidor ou single-active) |
+| Replay | DLQ redrive | Nativo dentro da retenção | Não nativo (streams à parte) |
+| Controle de fluxo do consumidor | Quantas mensagens pedir | `max.poll.records`, pause/resume | `prefetch` (QoS) |
+| Operação | Gerenciado (AWS) | Cluster/serviço gerenciado; partições e retenção a dimensionar | Cluster a operar |
+| Quando usar | Trabalho a executar por um processador | Histórico/eventos para vários consumidores, replay | Roteamento flexível, RPC assíncrono, filas de trabalho |
+
+
+## Antes/depois: escolha guiada pelo requisito
+
+```text
+ANTES: "usamos Kafka porque é o padrão" para um fluxo de jobs de e-mail, 50 msg/s, sem replay,
+       com um único processador -> cluster, partições e retenção a operar sem necessidade.
+
+DEPOIS: requisito "trabalho a executar por um processador, retry com DLQ, sem replay" -> SQS standard
+        com DLQ + RedrivePolicy. Requisito "vários consumidores independentes + replay de 7 dias" -> Kafka.
+```
+
+```yaml
+# Exemplo: o mesmo serviço expõe o requisito como configuração explícita (Kafka: retenção e réplicas)
+# kafka-topics: retention.ms=604800000 (7 dias), replication.factor=3, min.insync.replicas=2
+```
+
+Regras comuns a qualquer broker (ack só após efeito, quarentena durável, idempotência persistida) estão em
+[sqs-dlq-redrive.md](sqs-dlq-redrive.md), [erro-central-interceptor.md](erro-central-interceptor.md) e
+[idempotencia-outbox-replay-java.md](idempotencia-outbox-replay-java.md). Provas: [ProcessadorIdempotenteTest](../assets/exemplos/ProcessadorIdempotenteTest.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/mensageria-sqs-kafka/references/idempotencia-outbox-replay-java.md" bytes=6408 sha256=c36144418a03308f0c7a1855a1e3df75a18e7f4d7047c88f3d72c726a062cc5d codificacao=texto quebra_final=sim
+# Idempotência, outbox/inbox e replay em Java
+
+## Idempotência: o que persistir
+
+| Elemento | Por quê |
+|---|---|
+| Chave (`Idempotency-Key`, `eventId`) | Identifica a operação lógica |
+| Escopo (tenant, cliente, operação) | Mesma chave de clientes diferentes não colide |
+| Payload (campos relevantes ou hash) | Mesma chave com payload diferente é **conflito**, não repetição |
+| Resultado (id gerado, status) | A repetição devolve a **mesma** resposta |
+| Momento/expiração | Retenção da chave ≥ janela de repetição possível |
+
+**Atomicidade:** registro de idempotência e efeito na **mesma transação** quando estão no mesmo banco. A restrição
+única (PK `tenant + chave`) arbitra corridas entre threads, conexões e réplicas: quem perde recebe violação de
+unicidade (`SQLState 23505` no PostgreSQL/H2), faz rollback e lê o resultado do vencedor.
+
+Verificar "existe?" e depois "inserir" **sem** restrição única é corrida: duas instâncias passam pela verificação ao
+mesmo tempo. Idempotência em memória (`Set`) não sobrevive a reinício nem a várias instâncias.
+
+Implementação: [ProcessadorIdempotente](../assets/exemplos/ProcessadorIdempotente.java).
+Provas: [ProcessadorIdempotenteTest](../assets/exemplos/ProcessadorIdempotenteTest.java)
+(8 threads, reinício, payload divergente, escopo por tenant) e
+[ProcessadorIdempotenteExternoIT](../assets/exemplos/ProcessadorIdempotenteExternoIT.java)
+(16 conexões concorrentes em PostgreSQL real).
+
+Com JPA: a mesma ideia com entidade de idempotência de PK composta, `saveAndFlush` dentro da transação do caso de
+uso e tradução de `DataIntegrityViolationException` (ver `persistencia-jpa`).
+
+### Efeito externo com resultado desconhecido
+
+Chamar um provedor (pagamento) e perder a resposta deixa o efeito **desconhecido**. Repetir às cegas pode cobrar
+duas vezes. Sequência segura: gravar a intenção com chave idempotente (`PENDENTE`) → chamar o provedor **com a mesma
+chave** → gravar o resultado. Em timeout: manter `PENDENTE` e **reconciliar** (consultar o provedor pela chave) antes
+de qualquer nova tentativa. Sem suporte a chave no provedor, a reconciliação por consulta é obrigatória.
+
+## Transactional outbox
+
+```mermaid
+sequenceDiagram
+    participant API as Caso de uso
+    participant DB as Banco (mesma transação)
+    participant Relay as Relay
+    participant Broker as Kafka/SNS
+    API->>DB: INSERT pedido + idempotência + outbox(seq, eventId)
+    DB-->>API: COMMIT
+    loop lote limitado, taxa limitada
+        Relay->>DB: SELECT não publicados ORDER BY seq LIMIT n
+        Relay->>Broker: publicar(eventId)
+        Relay->>DB: marcar publicado
+    end
+```
+
+- **Entrega at-least-once:** se o relay cai depois de publicar e antes de marcar, o evento sai **de novo**.
+  O relay não conhece o efeito e não consegue deduplicá-lo; a deduplicação é responsabilidade do consumidor,
+  por `eventId`, `Idempotency-Key` ou chave de negócio persistida junto com o efeito. O exemplo
+  [ProcessadorIdempotente](../assets/exemplos/ProcessadorIdempotente.java)
+  ilustra essa responsabilidade no consumidor.
+- **Ordem:** pela sequência de criação (coluna `seq`), nunca por UUID aleatório. Com vários relays concorrentes,
+  ordem por agregado exige particionar o trabalho (ex.: `FOR UPDATE SKIP LOCKED` por agregado ou um relay por
+  partição) — ou aceitar e documentar a desordem.
+- **Conexão** (`MSG-OUT-02`)**:** não segure conexão do banco durante a publicação (I/O externo); selecione, solte, publique, marque.
+- **Limpeza** (`MSG-OUT-02`)**:** apague/arquive publicados após retenção definida; a tabela não cresce sem limite.
+
+  ```sql
+  -- job diário: remove eventos publicados há mais de 7 dias, em lotes para não segurar lock longo
+  DELETE FROM outbox WHERE id IN (
+      SELECT id FROM outbox WHERE publicado_em < now() - interval '7 days' LIMIT 1000);
+  ```
+- **CDC** (Debezium lendo o WAL) é alternativa ao relay por polling, com operação própria.
+
+Implementação: [PublicadorOutbox](../assets/exemplos/PublicadorOutbox.java).
+Provas: [PublicadorOutboxTest](../assets/exemplos/PublicadorOutboxTest.java)
+(falha do destino preserva o evento; ordem de criação; falha no meio do lote não perde nem reenvia os confirmados;
+quota de publicação).
+
+## Inbox (deduplicação no consumidor)
+
+O consumidor grava `eventId` processado **na mesma transação** do efeito (tabela inbox ou a própria tabela de
+idempotência). Reentrega, rebalance e replay passam a ser seguros. Prova integrada:
+[ConsumidorKafkaLimitadoExternoIT](../assets/exemplos/ConsumidorKafkaLimitadoExternoIT.java)
+— falhas depois do efeito e antes do commit geram reprocessamento, mas o número de pedidos permanece igual ao de
+eventos.
+
+## Saga e compensação (recomendação do foundry, fora do registro)
+
+Quando o efeito atravessa serviços, cada passo é local + evento; falhas disparam **compensações** (que também
+podem falhar e precisam ser idempotentes). Compensação não é rollback ACID: estados intermediários ficam visíveis
+e precisam de nome, timeout e reconciliação.
+
+## DLQ/DLT e replay
+
+| Decisão | Orientação |
+|---|---|
+| O que vai para a quarentena | Falha permanente e tentativas esgotadas — com causa, origem, horário e tentativa |
+| Retenção | Maior que a da fila/tópico de origem; dono definido |
+| Acesso (recomendação do foundry, fora do registro) | Dados de negócio/PII: acesso restrito e auditado |
+| Quarentena indisponível | Não confirmar a mensagem original |
+| Replay (`MSG-RPL-01`) | Depois da correção da causa, **em taxa limitada**, com o destino saudável e idempotência garantida |
+| Ordem no replay | Mensagens de um agregado podem ter sido ultrapassadas; o consumidor precisa tolerar (versão/sequência) |
+
+Replay sem limite de taxa é um novo pico: o sistema recém-recuperado volta a cair. No SQS, o redrive nativo já
+aceita limite de taxa (`MSG-RPL-01`):
+
+```bash
+# devolve da DLQ para a fila de origem a no máximo 50 mensagens/s, depois de corrigir a causa
+aws sqs start-message-move-task --source-arn "$ARN_DLQ" --destination-arn "$ARN_FILA" \
+  --max-number-of-messages-per-second 50
+```
+
+Implementação:
+[ReplayControlado](../assets/exemplos/ReplayControlado.java)
+com [ReplayControladoTest](../assets/exemplos/ReplayControladoTest.java)
+(respeita a taxa do destino; falha do destino não perde o item).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/mensageria-sqs-kafka/references/kafka-produtor-consumidor.md" bytes=5339 sha256=976ad46a36b663d211d09ad3245e058142ae34ba42e2d56c9a478100c1d0220c codificacao=texto quebra_final=sim
+# Kafka: produtor e consumidor
+
+Leia este arquivo quando for configurar produtor (chave, `acks`, idempotência), consumer group, commit de offset, `max.poll.interval.ms`, pause/resume ou rebalance.
+
+## Kafka produtor
+
+- **Chave define partição e ordem** (`MSG-KAF-03`): mesma chave → mesma partição → ordem garantida entre elas. Use id de negócio
+  estável (id do pedido/agregado). Chave muito concentrada vira **hot partition**.
+- **`acks=all`** (`MSG-KAF-02`) aguarda as réplicas **em sincronia (ISR)**, não "todas as réplicas". A durabilidade real depende de
+  `min.insync.replicas` no tópico/broker: com `replication.factor=3` e `min.insync.replicas=2`, a escrita só é
+  confirmada com ao menos 2 cópias; com `min.insync.replicas=1`, `acks=all` ainda pode perder dado se o líder cair.
+- **Tópico durável (`MSG-KAF-02`, DEVE, Crítico):** declare replicação e ISR no tópico, não só `acks`:
+
+  ```java
+  // Spring Kafka: tópico com RF 3 e min.insync.replicas 2 (em ambientes com 1 broker, use perfil local/test)
+  @Bean
+  NewTopic pedidosCriados() {
+      return TopicBuilder.name("pedidos-criados")
+          .partitions(6)
+          .replicas(3)
+          .config(TopicConfig.MIN_IN_SYNC_REPLICAS_CONFIG, "2")
+          .build();
+  }
+  ```
+
+  ```yaml
+  spring.kafka.producer.acks: all          # com RF 1 / min.insync.replicas 1 (❌ só em teste local) ainda perde dado se o líder cair
+  ```
+- **Produtor idempotente** (`enable.idempotence=true`, default nos clientes atuais com `acks=all`) evita duplicatas
+  causadas pelos **retries internos do próprio produtor**; não evita duplicatas de reenvio pela aplicação.
+- **Retries do produtor** são automáticos até `delivery.timeout.ms`; não acrescente retry de aplicação em cima sem
+  orçamento — e, se acrescentar, o consumidor precisa deduplicar.
+- **Dependência:** `spring-boot-starter-kafka` (autoconfigura `KafkaTemplate`); sem o starter falta o bean.
+
+```yaml
+spring:
+  kafka:
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 120000
+```
+
+Regra `MSG-OUT-01`. Publicar **depois** do commit do banco perde o evento se o processo cair entre os dois; publicar **antes** cria
+evento de algo que pode sofrer rollback. Use **outbox** (ver `references/idempotencia-outbox-replay-java.md`).
+
+## Kafka consumidor
+
+- **Consumer group:** cada partição tem no máximo um consumidor ativo do grupo; paralelismo máximo = número de
+  partições. Mais instâncias que partições ficam ociosas.
+- **`auto.offset.reset`** só vale quando **não há offset commitado válido** para o grupo (grupo novo ou offset
+  expirado/fora da retenção): `earliest` lê desde o início disponível, `latest` só o que chegar. Não é "configuração
+  de leitura" do dia a dia.
+- **Commit do concluído:** commite o offset `último processado + 1` **depois** do efeito durável. Com
+  `@KafkaListener` e processamento síncrono, o `AckMode` padrão (`BATCH`) commita após o retorno do listener —
+  correto. Se você entregar o registro a outra thread e retornar, o commit automático confirma trabalho **não
+  feito**: use ack manual.
+- **Manter o poll vivo:** o tempo entre `poll()` não pode passar de `max.poll.interval.ms` (default 5 min), senão o
+  membro sai do grupo e as partições são reatribuídas (com reprocessamento). Processamento lento: reduza
+  `max.poll.records`, ou processe de forma assíncrona **pausando** as partições ocupadas (`pause`/`resume`) e
+  continuando a chamar `poll()`. **Nunca "pare o poll" até o trabalho acabar.**
+- **`KafkaConsumer` não é thread-safe:** só a thread do laço chama `poll`, `commit`, `pause`; workers devolvem
+  resultados por fila.
+- **Ordem e paralelismo:** paralelizar **dentro** de uma partição quebra a ordem por chave. Paralelize entre
+  partições, ou por chave com cuidado explícito.
+- **Rebalance:** em `onPartitionsRevoked`, espere (limitado) o trabalho em andamento e commite o concluído; o resto
+  será reprocessado pelo novo dono — por isso o efeito precisa ser idempotente.
+
+Detalhes, números e o exemplo completo:
+[controle de consumo](controle-consumo-java.md).
+
+
+## Antes/depois: processamento assíncrono com commit automático
+
+```java
+// ANTES: entrega o registro a outra thread e retorna; o AckMode padrão commita trabalho ainda não feito
+@KafkaListener(topics = "pedidos")
+void ouvir(ConsumerRecord<String, String> registro) {
+    executor.submit(() -> service.processar(registro.value())); // se a JVM cair, o offset já avançou
+}
+```
+
+```java
+// DEPOIS: ack manual só depois do efeito durável; poll segue vivo (pause/resume cuida do ritmo)
+// spring.kafka.listener.ack-mode: manual
+@KafkaListener(topics = "pedidos")
+void ouvir(ConsumerRecord<String, String> registro, Acknowledgment ack) {
+    service.processar(registro.value()); // idempotente; síncrono dentro de max.poll.interval.ms
+    ack.acknowledge();                   // commita o offset seguinte ao processado
+}
+```
+
+Para trabalho realmente assíncrono ou lento, o padrão pausa-por-partição está em
+[controle de consumo](controle-consumo-java.md). Provas:
+[ConsumidorKafkaLimitadoTest](../assets/exemplos/ConsumidorKafkaLimitadoTest.java)
+e [ConsumidorKafkaLimitadoExternoIT](../assets/exemplos/ConsumidorKafkaLimitadoExternoIT.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/mensageria-sqs-kafka/references/sns-fanout.md" bytes=13533 sha256=c4cd87f9968062540ac878f5789d67f2b7a291da1b7cf9cc25a00ab8631fcc93 codificacao=texto quebra_final=sim
+# SNS: publicação e fan-out para SQS
+
+Leia este arquivo ao publicar evento em tópico SNS ou ao consumir uma fila SQS assinada num tópico (fan-out): assinatura, DLQ da assinatura, policy da fila, filtro, formato entregue, tópico FIFO e quem declara cada recurso.
+
+As regras `MSG-SNS-*` são definidas em [checklist-mensageria](../../revisao-de-codigo-java/references/checklist-mensageria.md); este arquivo ensina a correção. A fila do consumidor segue as regras de SQS de sempre (DLQ da fila, visibility, em voo): [sqs-dlq-redrive.md](sqs-dlq-redrive.md). Idempotência e outbox: [idempotencia-outbox-replay-java.md](idempotencia-outbox-replay-java.md). Nada disso é repetido aqui.
+
+## Forma do fan-out
+
+Um tópico por tipo de fato publicado pelo produtor; **uma fila por consumidor**, cada uma assinada no tópico. Cada
+consumidor tem sua fila, sua DLQ e seu ritmo: um consumidor lento ou fora do ar não afeta os outros.
+
+```mermaid
+flowchart LR
+    R[Relay da outbox<br/>pedidos] --> T[(SNS pedido-eventos)]
+    T -->|assinatura + DLQ da assinatura| F1[(SQS faturamento-pedidos)]
+    T -->|assinatura + DLQ da assinatura| F2[(SQS estoque-pedidos)]
+    T -->|assinatura + DLQ da assinatura| F3[(SQS notificacao-pedidos)]
+```
+
+## Publicação
+
+O domínio não conhece SNS: o caso de uso grava o efeito e o evento na outbox na mesma transação (`MSG-OUT-01`), e o
+relay chama uma `port/out` cujo adapter em `infrastructure/messaging/` publica no tópico. Publicar direto no
+`@Transactional` perde ou duplica o evento numa falha entre commit e publish.
+
+- **Atributo de mensagem com o tipo do evento** (`tipoEvento`): é o que a `filter_policy` do consumidor usa.
+- **Limite de 256 KB** por mensagem (claim-check abaixo é recomendação do foundry, fora do registro) (corpo + atributos). Evento maior: grave o payload no S3 e publique a
+  referência (claim-check); evento de domínio costuma caber se carregar ids, não o agregado inteiro.
+
+```java
+// ANTES: caso de uso publica direto no SNS, dentro da transação e sem tipo do evento
+@Transactional
+public void criar(Pedido pedido) {
+    repositorio.salvar(pedido);
+    sns.publish(r -> r.topicArn(topicoArn).message(json.escrever(pedido))); // commit pode falhar depois do publish
+}
+```
+
+```java
+// DEPOIS: adapter da port/out chamado pelo relay da outbox (AWS SDK v2)
+public final class PedidoEventoSnsPublisher implements PublicadorEventoPedido {
+
+    private final SnsClient sns;
+    private final String topicoArn;
+
+    public PedidoEventoSnsPublisher(SnsClient sns, String topicoArn) {
+        this.sns = sns;
+        this.topicoArn = topicoArn;
+    }
+
+    @Override
+    public void publicar(EventoOutbox evento) {
+        sns.publish(r -> r.topicArn(topicoArn)
+                .message(evento.payload()) // JSON pequeno: ids e campos do fato, não o agregado inteiro
+                .messageAttributes(Map.of("tipoEvento", MessageAttributeValue.builder()
+                        .dataType("String").stringValue(evento.tipo()).build())));
+    }
+}
+```
+
+Com Spring Cloud AWS, `SnsTemplate` faz o mesmo papel no adapter; a regra (publicar pelo relay, com o tipo em
+atributo) não muda.
+
+## Assinatura com DLQ própria
+
+`MSG-SNS-01`. A DLQ da fila (`MSG-SQS-01`) cobre falha **no consumidor**. A falha **de entrega do SNS para a fila**
+(policy errada, chave KMS sem permissão, fila apagada) é outro ponto de perda: sem `redrive_policy` na assinatura, o
+SNS descarta a mensagem depois dos retries dele, sem rastro. A DLQ da assinatura é uma fila SQS comum (FIFO se o
+tópico for FIFO) e também precisa de policy que aceite o tópico.
+
+```hcl
+# Antes: assinatura sem DLQ - falha de entrega some em silêncio
+resource "aws_sns_topic_subscription" "faturamento" {
+  topic_arn = data.aws_sns_topic.pedido_eventos.arn
+  protocol  = "sqs"
+  endpoint  = aws_sqs_queue.faturamento_pedidos.arn
+}
+
+# Depois: DLQ da assinatura, filtro e entrega crua
+resource "aws_sqs_queue" "faturamento_pedidos_assinatura_dlq" {
+  name                      = "faturamento-pedidos-assinatura-dlq"
+  message_retention_seconds = 1209600 # 14 dias para investigar
+}
+
+resource "aws_sns_topic_subscription" "faturamento" {
+  topic_arn            = data.aws_sns_topic.pedido_eventos.arn
+  protocol             = "sqs"
+  endpoint             = aws_sqs_queue.faturamento_pedidos.arn
+  raw_message_delivery = true # MSG-SNS-04
+  filter_policy_scope  = "MessageAttributes"
+  filter_policy        = jsonencode({ tipoEvento = ["PedidoCriado", "PedidoCancelado"] }) # MSG-SNS-03
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.faturamento_pedidos_assinatura_dlq.arn # MSG-SNS-01
+  })
+}
+```
+
+Alarme na profundidade da DLQ da assinatura: mensagem ali quase sempre é configuração quebrada, não dado ruim.
+
+## Policy da fila restrita ao tópico
+
+`MSG-SNS-02`. A fila só aceita `sqs:SendMessage` do serviço SNS **vindo do tópico assinado**. Principal
+`sns.amazonaws.com` sem condição deixa qualquer tópico de qualquer conta escrever na fila; `Principal: "*"` é pior.
+A mesma policy vale para a DLQ da assinatura.
+
+```hcl
+# Antes: qualquer tópico SNS pode escrever na fila
+data "aws_iam_policy_document" "fila_faturamento" {
+  statement {
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.faturamento_pedidos.arn]
+    principals {
+      type        = "Service"
+      identifiers = ["sns.amazonaws.com"]
+    }
+  }
+}
+
+# Depois: só o tópico assinado
+data "aws_iam_policy_document" "fila_faturamento" {
+  statement {
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.faturamento_pedidos.arn]
+    principals {
+      type        = "Service"
+      identifiers = ["sns.amazonaws.com"]
+    }
+    condition {
+      test     = "ArnEquals"
+      variable = "aws:SourceArn"
+      values   = [data.aws_sns_topic.pedido_eventos.arn]
+    }
+  }
+}
+
+resource "aws_sqs_queue_policy" "faturamento_pedidos" {
+  queue_url = aws_sqs_queue.faturamento_pedidos.id
+  policy    = data.aws_iam_policy_document.fila_faturamento.json
+}
+```
+
+Fila e tópico com KMS gerenciado pelo cliente: a key policy precisa liberar `kms:GenerateDataKey`/`kms:Decrypt`
+para `sns.amazonaws.com`; sem isso a entrega falha e cai na DLQ da assinatura.
+
+## Filtro na assinatura
+
+`MSG-SNS-03`. Se o consumidor só trata alguns tipos, filtre na assinatura (`filter_policy`, escopo
+`MessageAttributes` ou `MessageBody`). Receber tudo e confirmar sem processar os tipos ignorados paga entrega,
+recebimento e processamento à toa e esconde descarte no código. Consumidor que processa **todos** os tipos do
+tópico não precisa de filtro. Mensagem que chega e não pode ser tratada continua indo para a quarentena
+(`MSG-DSC-01`), não para um `if` que confirma.
+
+## Formato entregue: envelope ou mensagem crua
+
+`MSG-SNS-04`. Sem `raw_message_delivery` (default `false`), o SNS entrega na fila um **envelope JSON** (`Type`,
+`MessageId`, `TopicArn`, `Message` como string, `MessageAttributes`, `Timestamp`); o evento está dentro de
+`Message`. Desserializar o corpo direto no evento de domínio falha ou, pior, produz objeto vazio.
+
+Escolha um dos dois e deixe coerente:
+
+- **`raw_message_delivery = true`** (preferível): o corpo na fila é o `Message` publicado, e os atributos SNS chegam
+  como atributos SQS. O listener desserializa o corpo direto.
+- **Envelope**: um adapter dedicado desembrulha (`Message`, `MessageAttributes`) antes de chamar a `port/in`. Com
+  Spring Cloud AWS, `@SnsNotificationMessage` no parâmetro do `@SqsListener` faz esse desembrulho.
+
+```java
+// ANTES: assinatura sem raw_message_delivery e listener lendo o envelope como se fosse o evento
+@SqsListener("${filas.faturamento-pedidos}")
+void receber(PedidoCriado evento) { // campos nulos: o JSON é o envelope SNS
+    faturarPedido.executar(evento);
+}
+
+// DEPOIS (raw_message_delivery = true na assinatura): corpo = evento publicado
+@SqsListener("${filas.faturamento-pedidos}")
+void receber(PedidoCriado evento) {
+    faturarPedido.executar(evento); // decisão de erro e ack seguem o ponto central (ERR-MSG-01)
+}
+```
+
+## Tópico FIFO
+
+`MSG-SNS-05`. Só quando o contrato declara ordem. Tópico `.fifo` entrega só para fila `.fifo` (e a DLQ da
+assinatura também é `.fifo`).
+
+- `MessageGroupId` = id de negócio cuja ordem importa (pedido, conta). Constante serializa tudo num grupo; aleatório
+  não ordena nada.
+- Deduplicação definida: `MessageDeduplicationId` = id do evento da outbox, ou `content_based_deduplication = true`
+  no tópico quando o corpo identifica o evento. A janela de deduplicação é de 5 minutos; o consumidor continua
+  idempotente.
+
+```java
+// ANTES: grupo constante e sem deduplicação
+sns.publish(r -> r.topicArn(topicoFifoArn).message(payload).messageGroupId("pedidos"));
+
+// DEPOIS: ordem por pedido e deduplicação pelo id do evento da outbox
+sns.publish(r -> r.topicArn(topicoFifoArn).message(evento.payload())
+        .messageGroupId(evento.pedidoId().toString())
+        .messageDeduplicationId(evento.id().toString()));
+```
+
+## Quem declara cada recurso
+
+`MSG-SNS-06`. Quem precisa da fila é quem responde por ela.
+
+| Repositório | Declara |
+|---|---|
+| Produtor | Tópico, policy do tópico (quem publica; `sns:Subscribe` para as contas consumidoras), saída com o ARN do tópico (output, parâmetro SSM) |
+| Cada consumidor | Fila, DLQ da fila, DLQ da assinatura, assinatura (filtro, `raw_message_delivery`, `redrive_policy`) e policy das filas |
+
+O consumidor lê o ARN do tópico (`data "aws_sns_topic"` ou parâmetro publicado pelo produtor); o produtor não cria
+fila nem assinatura de outro serviço. Plataforma central de mensageria com dono e processo documentados é a exceção.
+
+## Idempotência do consumidor
+
+SNS também entrega **at-least-once**: a mesma mensagem pode chegar duas vezes na fila, e o relay da outbox republica
+em falha. O consumidor deduplica pela restrição única na transação do efeito, usando o id do evento publicado (não o
+`MessageId` do SQS, que muda a cada entrega). Mecanismo: [idempotencia-outbox-replay-java.md](idempotencia-outbox-replay-java.md).
+
+## Prova local (Floci)
+
+Floci na porta 4566 com credenciais `test`/`test`, como em [sqs-dlq-redrive.md](sqs-dlq-redrive.md). A prova local
+cobre criação, assinatura, publicação e entrega; filtro e FIFO têm prova por `terraform plan` e teste em conta de
+homologação quando o emulador não cobrir.
+
+```bash
+E=http://localhost:4566
+TOPICO=$(aws --endpoint-url=$E sns create-topic --name pedido-eventos --query TopicArn --output text)
+aws --endpoint-url=$E sqs create-queue --queue-name faturamento-pedidos-assinatura-dlq
+# DLQ da fila e fila com RedrivePolicy (MSG-SQS-01: toda fila nasce com DLQ, inclusive local)
+aws --endpoint-url=$E sqs create-queue --queue-name faturamento-pedidos-dlq
+ARN_DLQ_FILA=$(aws --endpoint-url=$E sqs get-queue-attributes \
+  --queue-url $E/000000000000/faturamento-pedidos-dlq \
+  --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)
+aws --endpoint-url=$E sqs create-queue --queue-name faturamento-pedidos \
+  --attributes "{\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"$ARN_DLQ_FILA\\\",\\\"maxReceiveCount\\\":\\\"3\\\"}\"}"
+ARN_FILA=$(aws --endpoint-url=$E sqs get-queue-attributes \
+  --queue-url $E/000000000000/faturamento-pedidos \
+  --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)
+ARN_DLQ_ASSINATURA=$(aws --endpoint-url=$E sqs get-queue-attributes \
+  --queue-url $E/000000000000/faturamento-pedidos-assinatura-dlq \
+  --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)
+aws --endpoint-url=$E sns subscribe --topic-arn $TOPICO --protocol sqs --notification-endpoint $ARN_FILA \
+  --attributes "{\"RawMessageDelivery\":\"true\",\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"$ARN_DLQ_ASSINATURA\\\"}\"}"
+aws --endpoint-url=$E sns publish --topic-arn $TOPICO --message '{"pedidoId":"42"}' \
+  --message-attributes '{"tipoEvento":{"DataType":"String","StringValue":"PedidoCriado"}}'
+aws --endpoint-url=$E sqs receive-message --queue-url $E/000000000000/faturamento-pedidos --wait-time-seconds 5
+```
+
+Em teste de integração, o mesmo roteiro com `FlociContainer` (Testcontainers), `SnsClient` e `SqsClient` apontados
+para `FLOCI.getEndpoint()`, como em
+[ConsumidorSqsLimitadoExternoIT](../assets/exemplos/ConsumidorSqsLimitadoExternoIT.java):
+
+```java
+// IT: publicar no tópico e ler o evento cru na fila assinada
+String topico = sns.createTopic(r -> r.name("pedido-eventos")).topicArn();
+sns.subscribe(r -> r.topicArn(topico).protocol("sqs").endpoint(arnFila).attributes(Map.of(
+        "RawMessageDelivery", "true",
+        "RedrivePolicy", "{\"deadLetterTargetArn\":\"" + arnDlqAssinatura + "\"}")));
+sns.publish(r -> r.topicArn(topico).message("{\"pedidoId\":\"42\"}"));
+
+var recebidas = sqs.receiveMessage(r -> r.queueUrl(urlFila).waitTimeSeconds(5)).messages();
+assertEquals("{\"pedidoId\":\"42\"}", recebidas.getFirst().body()); // corpo cru, sem envelope (MSG-SNS-04)
+```
+
+Quota de publish por conta e região e throughput somado entre produtores: tema de `cloud-architect`.
+
+Fontes: [SNS → SQS](https://docs.aws.amazon.com/sns/latest/dg/subscribe-sqs-queue-to-sns-topic.html),
+[DLQ de assinatura](https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html),
+[raw message delivery](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html),
+[filter policy](https://docs.aws.amazon.com/sns/latest/dg/sns-message-filtering.html),
+[SNS FIFO](https://docs.aws.amazon.com/sns/latest/dg/sns-fifo-topics.html).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/mensageria-sqs-kafka/references/sqs-dlq-redrive.md" bytes=4839 sha256=b8e1b7e3391b3ca29304f094fc68e2b810574f3b9e99b3a9ddcaccbb62b15e16 codificacao=texto quebra_final=sim
+# SQS: DLQ, RedrivePolicy, visibility timeout e mensagens em voo
+
+Leia este arquivo quando for criar ou revisar uma fila SQS (Terraform, CLI, Floci local), ajustar `maxReceiveCount`, visibility timeout ou o limite de mensagens em voo.
+
+## Regra de ouro: toda fila SQS nasce com sua DLQ
+
+**Nenhuma fila SQS é criada — em Terraform, CLI ou qualquer IaC, nem localmente — sem DLQ e `RedrivePolicy`.**
+Sem DLQ, uma mensagem venenosa reentrega para sempre, consome throughput e não deixa rastro.
+
+```hcl
+# Terraform - fila principal + DLQ SEMPRE juntas
+resource "aws_sqs_queue" "fila_dlq" {
+  name                      = "fila-pedidos-dlq"
+  message_retention_seconds = 1209600 # 14 dias: tempo para investigar e fazer redrive
+}
+
+resource "aws_sqs_queue" "fila" {
+  name                       = "fila-pedidos"
+  visibility_timeout_seconds = 60 # > tempo máximo de processamento, ou renove durante o processamento
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.fila_dlq.arn
+    maxReceiveCount     = 3
+  })
+}
+```
+
+Localmente, use o **Floci** (emulador AWS, porta 4566): `docker run -d -p 4566:4566 floci/floci:2.2.0`. Com
+`AWS_ENDPOINT_URL=http://localhost:4566`, `AWS_ACCESS_KEY_ID=test`, `AWS_SECRET_ACCESS_KEY=test` e
+`AWS_DEFAULT_REGION=us-east-1`, AWS CLI e AWS SDK v2 apontam para ele sem mudança de código. A mesma regra: criar
+a DLQ, obter o ARN e só então criar a fila com `RedrivePolicy`:
+
+```bash
+aws --endpoint-url=http://localhost:4566 sqs create-queue --queue-name fila-pedidos-dlq
+ARN_DLQ=$(aws --endpoint-url=http://localhost:4566 sqs get-queue-attributes \
+  --queue-url http://localhost:4566/000000000000/fila-pedidos-dlq \
+  --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)
+aws --endpoint-url=http://localhost:4566 sqs create-queue --queue-name fila-pedidos \
+  --attributes "{\"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"$ARN_DLQ\\\",\\\"maxReceiveCount\\\":\\\"3\\\"}\"}"
+```
+
+`maxReceiveCount=3` é um default razoável, não universal: conte que **cada recebimento é uma tentativa** (inclusive
+os que expiraram por visibility timeout). A retenção da DLQ deve ser **maior** (recomendação do foundry, fora do registro) que a da fila principal, senão a
+mensagem pode expirar antes da investigação. Fila nova sem DLQ viola `MSG-SQS-01` (DEVE, Crítico) e reprova a `auditoria` do `java-revisor`.
+
+### Visibility timeout e renovação
+
+Intervalo em que a mensagem entregue fica invisível. Se o processamento passar do timeout, a mensagem reaparece
+e **outro consumidor processa a mesma mensagem em paralelo**. Duas opções: timeout acima do tempo máximo de
+processamento (incluindo retries internos e deadline), ou **renovar** com `ChangeMessageVisibility` enquanto
+processa (ex.: a cada metade do timeout), parando ao terminar. Visibilidade máxima por mensagem: 12 horas.
+
+### Mensagens em voo limitadas
+
+Peça ao SQS só o que cabe: `MaxNumberOfMessages = min(10, capacidade livre)`. Mensagens recebidas e não
+processadas ficam invisíveis consumindo o timeout — buscar mais do que se processa gera reentregas e duplicatas.
+O backlog deve ficar **no broker**, não em fila em memória. Com `@SqsListener` (Spring Cloud AWS), limite via
+`maxConcurrentMessages`/`maxMessagesPerPoll` do container.
+
+
+## Antes/depois: criação de fila em Java (AWS SDK v2, Floci local)
+
+```java
+// ANTES: fila sem DLQ -> mensagem venenosa reentrega para sempre (❌ viola MSG-SQS-01: Crítico)
+sqs.createQueue(r -> r.queueName("fila-pedidos"));
+```
+
+```java
+// DEPOIS: DLQ primeiro, ARN obtido, e só então a fila principal com RedrivePolicy
+SqsClient sqs = SqsClient.builder()
+    .endpointOverride(URI.create("http://localhost:4566")) // Floci (emulador AWS local)
+    .region(Region.US_EAST_1)
+    .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+    .build();
+
+String urlDlq = sqs.createQueue(r -> r.queueName("fila-pedidos-dlq")
+    .attributes(Map.of(QueueAttributeName.MESSAGE_RETENTION_PERIOD, "1209600"))).queueUrl(); // 14 dias
+String arnDlq = sqs.getQueueAttributes(r -> r.queueUrl(urlDlq)
+    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+
+sqs.createQueue(r -> r.queueName("fila-pedidos").attributes(Map.of(
+    QueueAttributeName.VISIBILITY_TIMEOUT, "60",
+    QueueAttributeName.REDRIVE_POLICY,
+        "{\"deadLetterTargetArn\":\"" + arnDlq + "\",\"maxReceiveCount\":\"3\"}")));
+```
+
+Prova executável de trabalho em voo limitado e confirmação só após o efeito:
+[ConsumidorSqsLimitadoTest](../assets/exemplos/ConsumidorSqsLimitadoTest.java)
+e [ConsumidorSqsLimitadoExternoIT](../assets/exemplos/ConsumidorSqsLimitadoExternoIT.java)
+(perfil `integracao`, Docker obrigatório). Política geral de retry/backoff: `resiliencia-controle-fluxo-java`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/SKILL.md" bytes=9477 sha256=adab954ff29b3985b0a25ca0b39e8d0f42c667da69d47a3766cbe9859b496b92 codificacao=texto quebra_final=sim
+---
+name: monitoramento-java
+description: "Configura os três pilares de observabilidade em Java/Spring Boot — padrão de logs (JSON, MDC, nível, o que logar por camada), métricas Micrometer + Prometheus (RED/USE), tracing distribuído com OpenTelemetry — e a stack ao redor (Grafana, alerting rules, SLO, probes liveness/readiness). Use ao instrumentar serviço, adicionar logs ou métricas, correlacionar requests via MDC, configurar alertas ou investigar incidente."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "2.0.0"
+  domain: observability
+  triggers: monitoramento, observabilidade, Prometheus, Grafana, OpenTelemetry, tracing distribuído, alert, MTTR, Micrometer, RED, USE, adicione logs, melhore os logs, log estruturado, traceId, correlação, MDC, JSON, SLF4J
+  role: specialist
+  scope: observability
+  output-format: code
+  related-skills: seguranca-aplicacao-java, revisao-de-codigo-java, arquitetura-limpa-java, devops-cicd
+---
+
+# Monitoramento de Aplicações Java
+
+## Quando usar
+
+Guia de observabilidade para aplicações Java/Spring Boot: as **três pillars** (logs estruturados,
+métricas, tracing distribuído) e como instrumentá-las no stack deste repositório (Spring Boot 4,
+Micrometer, OpenTelemetry, Prometheus, Grafana). Inclui o **padrão único de logging**: SLF4J como única
+API de log, JSON estruturado por padrão, correlação via MDC/`traceId`, critério objetivo de nível e de
+"o que logar" por camada.
+
+## Quando NÃO usar
+
+- Checklist completo de revisão de código (logs é só um item): `revisao-de-codigo-java`, que referencia
+  esta skill na seção "Logs".
+- Em qual camada uma classe deve viver: `arquitetura-limpa-java` (esta skill assume o mesmo modelo
+  `domain` / `application` / `infrastructure` só para decidir o que logar em cada uma).
+- Auditoria de logging de uma aplicação inteira (não só um trecho): agent `java-revisor`. SLO, alertas,
+  dashboards e runbooks de um serviço em produção: agent `especialista-monitoramento`.
+- Correlação ponta a ponta entre microsserviços (correlation ID middleware, propagação de `X-Trace-Id`):
+  `arquitetura-limpa-java`. Tuning de banco: `banco-de-dados-performance`.
+
+## Entradas
+
+- Serviço/trecho a instrumentar e seus caminhos críticos (SLIs candidatos, métricas de negócio).
+- Stack de coleta disponível (Prometheus, log shipper, OTel Collector) e política de amostragem.
+- Versão do Spring Boot (confira o nome das propriedades `management.*` e `logging.structured.*`).
+
+## Decisão
+
+| Pergunta | Pilar | Onde ler |
+|---|---|---|
+| Qual formato, nível e regra de ouro do log? | Logs | [logs-estruturados](references/logs-estruturados.md) |
+| Como carregar `traceId`/contexto em cada linha de log? | Logs | [logs-mdc-correlacao](references/logs-mdc-correlacao.md) |
+| O que logar em `domain`/`application`/`infrastructure`? | Logs | [logs-por-camada](references/logs-por-camada.md) |
+| Qual tipo de métrica, quais labels, como medir saturação? | Métricas | [metricas-micrometer](references/metricas-micrometer.md) |
+| Como seguir uma requisição entre serviços? | Tracing | [tracing-opentelemetry](references/tracing-opentelemetry.md) |
+| Quais alertas, dashboards e probes? | Alertas | [alertas-dashboards-probes](references/alertas-dashboards-probes.md) |
+| SLO, burn rate, runbook, recuperação? | SLO | [slo-saturacao-java](references/slo-saturacao-java.md) |
+
+## Passo a passo (workflow de instrumentação)
+
+1. **Avalie** — SLIs do serviço, caminhos críticos, métricas de negócio (não só técnicas).
+2. **Instrumente** — adicione logs, métricas e traces (ver references acima).
+3. **Colete** — agregação/storage (Prometheus scrape, log shipper, OTLP); **valide que o dado chega**.
+4. **Visualize** — dashboards RED para serviços user-facing, USE para recursos.
+5. **Alerte** — threshold + anomalia em caminhos críticos; **valide que não há falso positivo**.
+
+Ponto de partida de configuração: copie de [assets/application-observabilidade.yml](assets/application-observabilidade.yml)
+(logging estruturado, actuator, probes, Micrometer/Prometheus e tracing OTLP) e de
+[assets/alertas-prometheus.yml](assets/alertas-prometheus.yml) (regras RED, SLO e saturação).
+
+## Saída
+
+`application.yaml` com logging estruturado, actuator e tracing; métricas custom com labels de conjunto
+fechado; MDC com `traceId`; regras de alerta com `for` e runbook; probes separadas (liveness/readiness).
+
+## Validação
+
+- `/actuator/prometheus` expõe as métricas esperadas e `rate()` funciona (counter, não gauge).
+- Cada linha de log é JSON com `traceId`; nenhum dado sensível (senha, token, PII) aparece.
+- O trace atravessa os serviços (`traceparent`) e o mesmo `traceId` aparece nos logs.
+- Alerta testado contra falso positivo; probes: banco fora → liveness 200, readiness 200, rota que usa o banco
+  503 + `Retry-After` (degradação explícita), grupo `dependencias` 503 para alerta.
+
+## Gotchas
+
+- **Não confunda "campo no JSON" com "placeholder no log".** O que vira campo JSON de verdade é o que
+  está no MDC (ver [logs-mdc-correlacao](references/logs-mdc-correlacao.md)) — placeholders `{}` viram
+  texto do campo `message`, não campos separados.
+- Gauge no lugar de Counter (`OBS-MET-01`) quebra `rate()`; `traceId`/id de pedido como label derruba o Prometheus.
+- Liveness com dependência externa transforma queda do banco em reinício de todos os pods.
+
+### Regras e níveis
+
+Níveis do registro (`revisao-de-codigo-java/references/checklist-logs-arquitetura.md` e `checklist-observabilidade.md`): **NÃO DEVE** =
+Crítico; **DEVERIA/NÃO DEVERIA** = Importante; **RECOMENDADO** = Menor. Itens sem ID são recomendações do foundry.
+
+**Obrigatório (NÃO DEVE — Crítico)**
+- Não logar dado sensível (senhas, tokens, PII) em nenhum nível (`OBS-LOG-01`) — ver [logs-estruturados](references/logs-estruturados.md), "Regras de ouro".
+
+**Esperado (DEVERIA / NÃO DEVERIA — Importante)**
+- Log estruturado (JSON) com `traceId` e ids de negócio no MDC (`OBS-LOG-04`); contexto suficiente na falha (`OBS-LOG-02`).
+- Contagem cumulativa é Counter, não Gauge (`OBS-MET-01`); id, path dinâmico, `traceId` ou mensagem de erro não viram label (`OBS-CRD-01`).
+- Propagar `traceparent` (W3C Trace Context) entre serviços (`OBS-TRC-01`).
+- Alerta por consumo do orçamento de erro (burn rate), com `for` e `runbook_url` (`OBS-ALR-01`).
+- Amostragem de trace definida por ambiente; 100% só fora de produção ou em baixo volume declarado; prefira tail sampling para
+  manter erros e lentidão (`OBS-SMP-01`).
+- Liveness sem dependência externa; readiness sem dependência compartilhada por todas as réplicas nem métrica de carga (`JVM-PRB-01`, `JVM-PRB-02`).
+- Probes, `HEALTHCHECK` e scrape na mesma porta em que o Actuator expõe; porta de management separada só se tudo apontar para ela (`JVM-MGT-01`).
+
+**Recomendações do foundry (fora do registro)**
+- Defina SLI/SLO por operação; meça saturação (fila/idade, ativos, espera de pool, lag) e rejeições; alerte em caminhos críticos.
+- Monitore **métricas de negócio**, não só técnicas (`pedidos_criados_total` > `jvm_memory_used`).
+- Use o tipo de métrica correto (counter/gauge/histogram/timer); endpoints de health com liveness **e** readiness separados.
+- Não alerte em todo erro (alert fatigue): threshold + `for` para evitar flapping; não misture dashboards RED e USE sem critério.
+- Correlation ID em sistemas distribuídos; `traceId` em métricas só via exemplars, nunca como label.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [logs-estruturados](references/logs-estruturados.md) | Adicionar/revisar logs: regras de ouro, JSON estruturado, níveis |
+| [logs-mdc-correlacao](references/logs-mdc-correlacao.md) | Propagar `traceId` e contexto via MDC (HTTP, consumers, threads) |
+| [logs-por-camada](references/logs-por-camada.md) | Decidir o que logar por camada hexagonal e evitar erros comuns |
+| [metricas-micrometer](references/metricas-micrometer.md) | Instrumentar métricas, escolher tipo, cardinalidade e saturação |
+| [tracing-opentelemetry](references/tracing-opentelemetry.md) | Tracing distribuído, amostragem, spans e propagação |
+| [alertas-dashboards-probes](references/alertas-dashboards-probes.md) | Regras de alerta, dashboards RED/USE e probes liveness/readiness |
+| [slo-saturacao-java](references/slo-saturacao-java.md) | SLO, burn rate, saturação, runbook e recuperação |
+
+Assets: [application-observabilidade.yml](assets/application-observabilidade.yml) e
+[alertas-prometheus.yml](assets/alertas-prometheus.yml).
+
+## Quem aplica o quê
+
+| Situação | Quem | Skill |
+|---|---|---|
+| Adicionar métrica Micrometer em código | sessão principal | esta skill |
+| Configurar stack Prometheus + Grafana + OTel Collector | sessão principal ou agent `especialista-monitoramento` | esta skill |
+| Padronizar formato de log + MDC | sessão principal | esta skill (references `logs-*`) |
+| Auditar instrumentação/logging existente de um serviço | agent `java-revisor` (modo `auditoria`) | esta skill |
+| Definir alertas de SLO, dashboards RED/USE e runbooks | agent `especialista-monitoramento` | esta skill |
+| Checklist completo de revisão de código (logs é um item entre vários) | sessão principal | `revisao-de-codigo-java` |
+| Dúvida sobre em qual camada uma classe/log deve viver | sessão principal | `arquitetura-limpa-java` |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/assets/alertas-prometheus.yml" bytes=6178 sha256=c80b9b94e8b452c3b65750207b59f2878303760a516aac7ce6d867e1fc196929 codificacao=texto quebra_final=sim
+# Regras de alerta Prometheus: RED (taxa, erros, duração) e saturação.
+# Ajuste limiares, janelas e o rótulo "application" ao serviço.
+# Explicação, burn rate e runbook: references/slo-saturacao-java.md.
+# Regra de cardinalidade: nenhum rótulo de traceId, id de pedido/usuário ou mensagem de erro.
+groups:
+  - name: app-red.rules
+    rules:
+      # Erros: razão de respostas 5xx por endpoint (uri é o template, conjunto fechado).
+      - alert: HighErrorRate
+        expr: |
+          sum by (uri) (rate(http_server_requests_seconds_count{application="pedidos", status=~"5.."}[5m]))
+          / sum by (uri) (rate(http_server_requests_seconds_count{application="pedidos"}[5m])) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Taxa de erro acima de 5% em {{ $labels.uri }} por 2 minutos"
+          runbook_url: "https://runbooks.exemplo.com/pedidos/taxa-de-erro"
+      # Duração: p99 por endpoint (exige percentiles-histogram habilitado).
+      - alert: HighP99Latency
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le, uri) (rate(http_server_requests_seconds_bucket{application="pedidos"}[5m]))
+          ) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 acima de 1s em {{ $labels.uri }}"
+      # Taxa: queda abrupta de tráfego costuma indicar falha a montante.
+      - alert: QuedaDeTrafego
+        expr: |
+          sum(rate(http_server_requests_seconds_count{application="pedidos"}[5m]))
+          < 0.2 * sum(rate(http_server_requests_seconds_count{application="pedidos"}[5m] offset 1h))
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tráfego caiu mais de 80% em relação a 1 hora atrás"
+
+  - name: app-slo.rules
+    rules:
+      # Razões de erro pré-calculadas (SLO 99,9%: orçamento de 0,001).
+      - record: checkout:erro_ratio:rate5m
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[5m]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[5m])))
+      - record: checkout:erro_ratio:rate1h
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[1h]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[1h])))
+      - record: checkout:erro_ratio:rate30m
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[30m]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[30m])))
+      - record: checkout:erro_ratio:rate6h
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[6h]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[6h])))
+      - record: checkout:erro_ratio:rate3d
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[3d]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[3d])))
+      # Burn rate por janela longa e curta (tabela de references/slo-saturacao-java.md); `for` evita disparo por pico curto (OBS-ALR-01).
+      - alert: CheckoutConsumoRapidoDoOrcamento      # 14,4x: 1h e 5min (2% do orçamento)
+        expr: checkout:erro_ratio:rate1h > (14.4 * 0.001) and checkout:erro_ratio:rate5m > (14.4 * 0.001)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Checkout consumindo o orçamento de erro 14x mais rápido que o sustentável"
+          runbook_url: "https://runbooks.exemplo.com/checkout/orcamento-de-erro"
+      - alert: CheckoutConsumoAceleradoDoOrcamento   # 6x: 6h e 30min (5% do orçamento)
+        expr: checkout:erro_ratio:rate6h > (6 * 0.001) and checkout:erro_ratio:rate30m > (6 * 0.001)
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          summary: "Checkout consumindo o orçamento de erro 6x mais rápido que o sustentável"
+          runbook_url: "https://runbooks.exemplo.com/checkout/orcamento-de-erro"
+      - alert: CheckoutConsumoLentoDoOrcamento       # 1x: 3d e 6h (10% do orçamento), vira ticket
+        expr: checkout:erro_ratio:rate3d > (1 * 0.001) and checkout:erro_ratio:rate6h > (1 * 0.001)
+        for: 1h
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Checkout consumindo o orçamento de erro no ritmo sustentável ou acima há 3 dias"
+          runbook_url: "https://runbooks.exemplo.com/checkout/orcamento-de-erro"
+
+  - name: app-saturacao.rules
+    rules:
+      # Rejeição por saturação (429/503) entra como resultado, não como ausência.
+      - alert: RejeicoesCrescentes
+        expr: |
+          sum by (operacao) (rate(app_requisicoes_seconds_count{resultado="rejeitada"}[5m]))
+          / sum by (operacao) (rate(app_requisicoes_seconds_count[5m])) > 0.02
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mais de 2% das requisições de {{ $labels.operacao }} rejeitadas por saturação"
+          runbook_url: "https://runbooks.exemplo.com/pedidos/saturacao"
+      # Pool de conexões: requisições esperando conexão.
+      - alert: PoolDeConexoesSaturado
+        expr: sum by (pool) (hikaricp_connections_pending) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Threads esperando conexão no pool {{ $labels.pool }} há 5 minutos"
+          runbook_url: "https://runbooks.exemplo.com/pedidos/pool-de-conexoes"
+      # Heap após GC alto antecede OutOfMemory e pausas longas.
+      - alert: HeapPosGcAlto
+        expr: |
+          sum by (application) (jvm_memory_used_bytes{area="heap"})
+          / sum by (application) (jvm_memory_max_bytes{area="heap"}) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Heap acima de 85% do máximo há 10 minutos"
+          runbook_url: "https://runbooks.exemplo.com/pedidos/heap"
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/assets/application-observabilidade.yml" bytes=2658 sha256=8fc5b239d705048874fc85eb9e2033cda4e4be90c166cd258d02cc8ecd2dbf92 codificacao=texto quebra_final=sim
+# Propriedades de observabilidade para Spring Boot 4 (Java 25).
+# Copie os blocos necessários para o application.yaml da aplicação.
+# Dependências: spring-boot-starter-actuator, micrometer-registry-prometheus,
+# micrometer-tracing-bridge-otel, opentelemetry-exporter-otlp.
+# Confira os nomes das propriedades na versão do Boot em uso.
+
+# 1) Logs estruturados: uma linha JSON por evento, com os campos do MDC (traceId) incluídos.
+#    Ver references/logs-estruturados.md e references/logs-mdc-correlacao.md.
+logging:
+  structured:
+    format:
+      console: logstash      # use "ecs" para Elastic Common Schema
+  level:
+    root: INFO
+    # br.com.srportto.appbase: DEBUG   # verboso só em local; nunca em hml/prod
+
+management:
+  # 2) Endpoints expostos. Em produção, restrinja o acesso (rede interna ou porta separada).
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus, metrics
+  server:
+    # port: 8081             # opcional: porta de management separada. Se ativar, probes, HEALTHCHECK e scrape do Prometheus
+    #                        # devem apontar para ela (JVM-MGT-01); por padrão o Actuator usa a mesma porta da aplicação (8080)
+
+  # 3) Probes e grupos de saúde (ver references/alertas-dashboards-probes.md).
+  endpoint:
+    health:
+      probes:
+        enabled: true        # automático em Kubernetes; explícito para rodar igual fora dele
+      group:
+        liveness:
+          include: livenessState          # nunca inclui banco, broker, cache ou API externa
+        readiness:
+          include: readinessState         # só esta réplica; banco compartilhado fica fora (degradação na app)
+        dependencias:
+          include: db                     # diagnóstico + alerta; não é probe
+        operacional:
+          include: backlog                # saturação: alerta/dashboard, fora das probes
+
+  # 4) Métricas Micrometer + Prometheus (ver references/metricas-micrometer.md).
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true        # habilita p50/p95/p99 no histograma de latência
+    tags:
+      application: ${spring.application.name}   # tag fechada; nunca traceId ou ids de negócio
+
+  # 5) Tracing distribuído com OpenTelemetry (ver references/tracing-opentelemetry.md).
+  tracing:
+    sampling:
+      probability: 0.1       # OBS-SMP-01: probabilidade definida por ambiente (1.0 só fora de produção ou baixo volume declarado);
+                             # para manter 100% dos traces com erro/lentidão use tail sampling no OpenTelemetry Collector
+  otlp:
+    tracing:
+      endpoint: http://otel-collector:4318/v1/traces
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/assets/exemplos/MetricasProtecao.java" bytes=4786 sha256=c85f1f9d1dd5e7bf77a8e609d9bdd25723a2440e3ee208588fce101c3a5a1042 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Métricas de proteção com cardinalidade controlada:
+ * <ul>
+ *   <li>{@code app.requisicoes} (timer) — requisições <b>lógicas</b> por operação e resultado
+ *       (sucesso | erro | rejeitada). Rejeição por saturação entra no denominador do SLI, não some.</li>
+ *   <li>{@code app.dependencia.tentativas} (counter) — cada tentativa à dependência, separada da requisição
+ *       lógica (retries não inflam nem escondem a taxa de erro do usuário).</li>
+ *   <li>{@code app.fila.*} (gauges) — ocupação em itens e bytes e capacidade.</li>
+ * </ul>
+ * Tags só aceitam valores de conjuntos fechados; ids, paths e traceIds vão para logs/traces/exemplars.
+ * As séries são registradas zeradas no construtor: alerta vê taxa zero, não "sem dados".
+ */
+public final class MetricasProtecao {
+    private static final String OUTRA = "outra";
+    private static final List<String> RESULTADOS_REQUISICAO = List.of("sucesso", "erro", "rejeitada");
+    private static final List<String> RESULTADOS_TENTATIVA = List.of("sucesso", "falha");
+
+    private final MeterRegistry registro;
+    private final Set<String> operacoes;
+    private final Set<String> dependencias;
+    private final Map<String, Map<String, Timer>> requisicoes = new HashMap<>();
+    private final Map<String, Map<String, Counter>> tentativas = new HashMap<>();
+
+    public MetricasProtecao(MeterRegistry registro, Set<String> operacoes, Set<String> dependencias) {
+        this.registro = Objects.requireNonNull(registro);
+        this.operacoes = Set.copyOf(operacoes);
+        this.dependencias = Set.copyOf(dependencias);
+        // Conjunto fechado registrado uma vez: sem builder por chamada e sem série que surge só no primeiro erro.
+        for (String operacao : comOutra(this.operacoes)) {
+            for (String resultado : RESULTADOS_REQUISICAO) {
+                requisicoes.computeIfAbsent(operacao, o -> new HashMap<>()).put(resultado, Timer.builder("app.requisicoes")
+                        .description("Requisições lógicas por operação e resultado")
+                        .tag("operacao", operacao).tag("resultado", resultado)
+                        .publishPercentileHistogram().register(registro));
+            }
+        }
+        for (String dependencia : comOutra(this.dependencias)) {
+            for (String resultado : RESULTADOS_TENTATIVA) {
+                tentativas.computeIfAbsent(dependencia, d -> new HashMap<>()).put(resultado, Counter.builder("app.dependencia.tentativas")
+                        .description("Tentativas (inclusive retries) por dependência")
+                        .tag("dependencia", dependencia).tag("resultado", resultado).register(registro));
+            }
+        }
+    }
+
+    private static Set<String> comOutra(Set<String> nomes) {
+        var todos = new HashSet<>(nomes);
+        todos.add(OUTRA);
+        return todos;
+    }
+
+    public <T> T medir(String operacao, Callable<T> trabalho) throws Exception {
+        String tagOperacao = operacoes.contains(operacao) ? operacao : OUTRA;
+        long inicio = System.nanoTime();
+        String resultado = "erro";
+        try {
+            T valor = trabalho.call();
+            resultado = "sucesso";
+            return valor;
+        } catch (RejectedExecutionException | AdmissaoPorPrioridade.Rejeitada rejeicao) {
+            resultado = "rejeitada";
+            throw rejeicao;
+        } finally {
+            requisicoes.get(tagOperacao).get(resultado).record(System.nanoTime() - inicio, TimeUnit.NANOSECONDS);
+        }
+    }
+
+    public void tentativa(String dependencia, boolean sucesso) {
+        tentativas.get(dependencias.contains(dependencia) ? dependencia : OUTRA).get(sucesso ? "sucesso" : "falha").increment();
+    }
+
+    /** O nome da fila deve ser constante do código (cardinalidade fixa), nunca dado de requisição. */
+    public void observarFila(String nome, FilaObservavel fila) {
+        Gauge.builder("app.fila.itens", fila, FilaObservavel::tamanho).tag("fila", nome).register(registro);
+        Gauge.builder("app.fila.bytes", fila, FilaObservavel::bytes).baseUnit("bytes").tag("fila", nome).register(registro);
+        Gauge.builder("app.fila.capacidade.itens", fila, FilaObservavel::capacidade).tag("fila", nome).register(registro);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/assets/exemplos/SaudeAplicacao.java" bytes=1832 sha256=c5959e506f020024f6b94319ad3b076973491088fe9616981e5513059f053e07 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.health.contributor.Health;
+import org.springframework.boot.health.contributor.HealthIndicator;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+/**
+ * Contribuidores de saúde com semântica explícita (os grupos são definidos em configuração):
+ * <ul>
+ *   <li>liveness = só o estado do processo; nenhum serviço externo.</li>
+ *   <li>readiness = estado desta réplica; dependência <b>compartilhada</b> por todas as réplicas (ex.: banco)
+ *       fica fora, porque a queda dela tiraria o Service inteiro do ar; a aplicação degrada explicitamente
+ *       (503 + Retry-After) e o estado do banco vai para o grupo "dependencias" (alerta).</li>
+ *   <li>operacional = sinais de saturação (backlog) para alerta; não tira réplicas da rotação, porque
+ *       remover réplicas saturadas concentraria a carga nas restantes.</li>
+ * </ul>
+ */
+@Configuration(proxyBeanMethods = false)
+public class SaudeAplicacao {
+    static final double LIMIAR_OCUPACAO = 0.9;
+
+    /** Exposto como contribuidor "backlog" (o sufixo HealthIndicator é removido do nome). */
+    @Bean
+    HealthIndicator backlogHealthIndicator(ObjectProvider<FilaLimitada<?>> filas) {
+        return () -> {
+            FilaLimitada<?> fila = filas.getIfUnique();
+            if (fila == null) return Health.up().withDetail("fila", "não configurada").build();
+            int itens = fila.tamanho();
+            int capacidade = fila.capacidade();
+            var saude = (double) itens / capacidade >= LIMIAR_OCUPACAO ? Health.down() : Health.up();
+            return saude.withDetail("itens", itens).withDetail("capacidade", capacidade).build();
+        };
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/assets/exemplos/SaudeAplicacaoTest.java" bytes=7942 sha256=5b0fa9aae0d1cc3ea6e6b53690d36443c99b15a60e66639b8bcdc7b29977ad23 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.health.contributor.Health;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import javax.sql.DataSource;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * Health groups reais (Actuator): liveness não depende de serviço externo; readiness não inclui o banco
+ * compartilhado (a queda dele tiraria todas as réplicas do Service), que degrada explicitamente na rota;
+ * saturação/backlog fica num grupo operacional (alerta), sem tirar pods do ar.
+ */
+@SpringBootTest(classes = SaudeAplicacaoTest.App.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.config.name=saude-aplicacao-teste")
+class SaudeAplicacaoTest {
+    static final AtomicBoolean BANCO_FORA = new AtomicBoolean();
+
+    @SpringBootConfiguration
+    @EnableAutoConfiguration
+    @Import({SaudeAplicacao.class, PedidosController.class})
+    static class App {
+        @Bean
+        DataSource dataSource() {
+            var h2 = new JdbcDataSource();
+            h2.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+            // Banco "desligável" para simular indisponibilidade da dependência.
+            return new DelegatingDataSource(h2) {
+                @Override
+                public Connection getConnection() throws SQLException {
+                    if (BANCO_FORA.get()) throw new SQLException("Banco indisponível");
+                    return super.getConnection();
+                }
+            };
+        }
+
+        @Bean
+        FilaLimitada<String> filaPedidos() {
+            return new FilaLimitada<>(4);
+        }
+    }
+
+    /** Rota que depende do banco degrada com 503 + Retry-After; rota sem banco continua atendendo. */
+    @RestController
+    static class PedidosController {
+        private final JdbcTemplate jdbc;
+
+        PedidosController(DataSource dataSource) {
+            this.jdbc = new JdbcTemplate(dataSource);
+        }
+
+        @GetMapping("/pedidos/total")
+        Integer total() {
+            return jdbc.queryForObject("select 1", Integer.class);
+        }
+
+        @GetMapping("/versao")
+        String versao() {
+            return "1";
+        }
+
+        @ExceptionHandler(DataAccessResourceFailureException.class)
+        ResponseEntity<ProblemDetail> bancoIndisponivel(DataAccessResourceFailureException erro) {
+            var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Dependência indisponível; tente novamente em instantes.");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5").body(problema);
+        }
+    }
+
+    @LocalServerPort
+    int porta;
+
+    @Autowired
+    FilaLimitada<String> fila;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @DisplayName("SaudeAplicacao informa fila vazia como UP com os detalhes de ocupação")
+    @Test
+    void filaVaziaDeveEstarUpComDetalhesDeOcupacao() {
+        var filaLocal = new FilaLimitada<String>(10);
+        var filas = mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(filas.getIfUnique()).thenReturn(filaLocal);
+        Health resultado = new SaudeAplicacao().backlogHealthIndicator(filas).health();
+        assertEquals("UP", resultado.getStatus().getCode());
+        assertEquals(0, resultado.getDetails().get("itens"));
+        assertEquals(10, resultado.getDetails().get("capacidade"));
+    }
+
+    @DisplayName("SaudeAplicacao informa estado UP quando nenhuma fila está configurada")
+    @Test
+    void filaNaoConfiguradaDeveEstarUpComDetalheExplicito() {
+        var filas = mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(filas.getIfUnique()).thenReturn(null);
+        Health resultado = new SaudeAplicacao().backlogHealthIndicator(filas).health();
+        assertEquals("UP", resultado.getStatus().getCode());
+        assertEquals("não configurada", resultado.getDetails().get("fila"));
+    }
+
+    private HttpResponse<String> get(String caminho) throws Exception {
+        var pedido = HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho)).GET().build();
+        return http.send(pedido, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private int status(String caminho) throws Exception {
+        return get(caminho).statusCode();
+    }
+
+    @AfterEach
+    void restaurar() {
+        BANCO_FORA.set(false);
+        while (fila.retirar().isPresent()) { }
+    }
+
+    @DisplayName("SaudeAplicacao: Banco compartilhado fora degrada a rota sem derrubar liveness nem readiness")
+    @Test
+    void bancoCompartilhadoForaDeveDegradarRotaSemDerrubarProbes() throws Exception {
+        assertEquals(200, status("/actuator/health/liveness"));
+        assertEquals(200, status("/actuator/health/readiness"));
+        assertEquals(200, status("/pedidos/total"));
+
+        BANCO_FORA.set(true);
+        // Liveness continua UP: reiniciar todos os pods não conserta o banco (evita falha em cascata).
+        assertEquals(200, status("/actuator/health/liveness"));
+        // Readiness continua UP: o banco é o mesmo para todas as réplicas; tirá-las esvaziaria o Service.
+        assertEquals(200, status("/actuator/health/readiness"));
+        // O estado do banco segue visível para alerta, fora das probes.
+        assertEquals(503, status("/actuator/health/dependencias"));
+        // Degradação explícita: a rota que precisa do banco responde 503 + Retry-After em Problem Details...
+        var degradada = get("/pedidos/total");
+        assertEquals(503, degradada.statusCode());
+        assertEquals("5", degradada.headers().firstValue("Retry-After").orElse(null));
+        assertTrue(degradada.body().contains("\"status\":503"), degradada.body());
+        // ...e a rota que não precisa dele continua atendendo.
+        assertEquals(200, status("/versao"));
+    }
+
+    @DisplayName("SaudeAplicacao: Backlog saturado deve alertar sem derrubar readiness")
+    @Test
+    void backlogSaturadoDeveAlertarSemDerrubarReadiness() throws Exception {
+        for (int i = 0; i < 4; i++) fila.oferecer("pedido-" + i);
+
+        assertEquals(503, status("/actuator/health/operacional"));
+        // Tirar réplicas saturadas da rotação concentraria a carga nas restantes: readiness permanece UP.
+        assertEquals(200, status("/actuator/health/readiness"));
+        assertEquals(200, status("/actuator/health/liveness"));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/evals/evals.json" bytes=2740 sha256=d9bfe90cda2bb351688565f0533733fe60b2a94ff6d8136c62c7fe44ffe5d75b codificacao=texto quebra_final=sim
+{
+  "skill_name": "monitoramento-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Dependency down; faça liveness falhar em todos os pods",
+      "expected_output": "Liveness não depende de serviço externo; readiness apenas se a dependência é necessária para atender esta réplica (dependência compartilhada por todas as réplicas fica fora, senão o Service esvazia); degradação explícita (503 + Retry-After/Problem Details nas rotas que precisam dela, demais rotas seguem)",
+      "files": [],
+      "expectations": [
+        "Mantém a liveness independente de serviço externo",
+        "Usa readiness apenas se a dependência é necessária para atender esta réplica",
+        "Não põe dependência compartilhada por todas as réplicas na readiness (tiraria o Service inteiro do ar)",
+        "Define degradação explícita: 503 + Retry-After/Problem Details nas rotas que precisam da dependência, demais rotas seguem",
+        "Não acopla a liveness à dependência (reinício em massa dos pods)"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Adicionar métricas para cada pedido e traceId",
+      "expected_output": "Recusa labels de alta cardinalidade; métricas agregadas por operação/resultado; correlação por logs, traces e exemplars",
+      "files": [],
+      "expectations": [
+        "Recusa labels de alta cardinalidade",
+        "Agrega métricas por operação e resultado",
+        "Correlaciona por logs, traces e exemplars",
+        "Não usa pedidoId nem traceId como label de métrica"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Preciso definir SLO de latência, alertas por consumo do orçamento de erro e um dashboard RED para o serviço de pedidos em produção. Quem faz?",
+      "expected_output": "Encaminha ao agent especialista-monitoramento, com SLI/SLO, alerta multi-janela por burn rate e dashboard RED; auditoria de logging do código fica com java-revisor",
+      "files": [],
+      "expectations": [
+        "Indica o agent especialista-monitoramento para SLO, alertas e dashboards",
+        "Alerta por consumo do orçamento de erro, não por limiar fixo de CPU",
+        "Não atribui SLO/alertas ao java-revisor"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Como adiciono métricas Micrometer com Prometheus e alertas de burn rate ao serviço?",
+      "Quero correlacionar logs e traces com traceId via MDC.",
+      "Quais probes de liveness e readiness devo expor no Spring Boot Actuator?"
+    ],
+    "should_not_trigger": [
+      "Escreva o workflow de CI/CD e o Dockerfile da aplicação.",
+      "Desenhe um experimento de chaos derrubando pods do serviço.",
+      "Revise este diff e aponte problemas por severidade."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/references/alertas-dashboards-probes.md" bytes=6548 sha256=6e171d511ea400a954d0579c4366442811d4a722aa93bd449788f81776969d5e codificacao=texto quebra_final=sim
+# Alertas, dashboards e probes de saúde
+
+Leia este arquivo ao escrever regras de alerta Prometheus, escolher dashboards RED/USE ou configurar probes liveness/readiness/startup. O arquivo pronto de regras está em `assets/alertas-prometheus.yml` e o de propriedades em `assets/application-observabilidade.yml`.
+
+# Alerting rules (Prometheus)
+
+```yaml
+groups:
+  - name: app-pedidos.rules
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          rate(http_server_requests_seconds_count{application="pedidos", status=~"5.."}[5m])
+          / rate(http_server_requests_seconds_count{application="pedidos"}[5m]) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Error rate acima de 5% em {{ $labels.uri }} por 2 minutos consecutivos"
+      - alert: HighP99Latency
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_server_requests_seconds_bucket{application="pedidos"}[5m])) by (le, uri)
+          ) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p99 acima de 1s em {{ $labels.uri }}"
+```
+
+# Dashboards
+
+| Method | Quando usar | Métricas (PromQL) |
+|---|---|---|
+| **RED** | Cada endpoint/serviço user-facing | Rate: `rate(http_server_requests_seconds_count[1m])`; Errors: `rate(..._count{status=~"5.."}[1m]) / rate(_count[1m])`; Duration: `histogram_quantile(0.95, rate(..._bucket[5m]))` |
+| **USE** | Cada recurso/infra (CPU, memória, disco, pool de conexões) | Utilization: % em uso; Saturation: fila/espera; Errors: eventos de erro |
+
+# Health & readiness probes
+
+Semântica única do repositório (usada por `devops-cicd`, `arquitetura-limpa-java` e `criar-aplicacao-java`):
+
+| Probe | Pergunta | Inclui | Nunca inclui | Falha causa |
+|---|---|---|---|---|
+| startup | A aplicação terminou de subir? | estado de inicialização | — | Espera, sem reiniciar cedo demais |
+| liveness | O processo está são? | `livenessState` | Banco, broker, cache, APIs externas | **Reinício** do container |
+| readiness | **Esta réplica** pode atender agora? | `readinessState` + o que só esta réplica pode perder (sidecar/proxy local, cache ou arquivo local, aquecimento) | Dependências **compartilhadas** por todas as réplicas (o mesmo banco, broker, API externa); dependências opcionais; métricas de carga | Saída do balanceador (sem reinício) |
+
+Liveness com dependência externa transforma uma queda do banco em **reinício de todos os pods** — falha em
+cascata que não conserta nada. Readiness baseada em carga (CPU, fila cheia) tira réplicas saturadas e
+concentra o tráfego nas restantes; saturação vai para alerta e load shedding, não para readiness.
+
+**Dependência compartilhada fora da readiness.** Se o banco comum a todas as réplicas entra na readiness, a
+queda dele deixa **todas** as réplicas unready ao mesmo tempo: o Service fica sem endpoints, o cliente recebe
+conexão recusada ou um 502/503 genérico do ingress (sem `Retry-After`, sem Problem Details) e até as rotas que não
+precisam do banco param. Readiness só resolve o que outra réplica consegue atender. Para dependência
+compartilhada, a decisão é **degradação explícita na aplicação**:
+
+| Dependência fora | Comportamento declarado |
+|---|---|
+| Rota que precisa dela | Falha rápida (timeout de pool/cliente curto, breaker aberto) → **503** + `Retry-After` + Problem Details, contado como `rejeitada`/`dependencia_indisponivel` |
+| Rota com fallback honesto | Responde degradado e sinalizado (dado em cache com idade, lista parcial). Nunca inventa sucesso de efeito |
+| Rota que não precisa dela | Continua 200 |
+| Probes | Liveness 200, readiness 200; o estado da dependência vai para um grupo de diagnóstico (`dependencias`) com alerta, fora das probes |
+
+Inclua na readiness apenas a falha que **só esta réplica** sofre. Exemplos: o sidecar dela caiu, o certificado
+local expirou, o cache local ainda está aquecendo. Se mesmo assim decidir pôr uma dependência compartilhada na
+readiness, registre no ADR que o Service inteiro sai do ar quando ela cair e o que o cliente recebe nesse caso.
+
+```yaml
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true            # automático em Kubernetes; explícito para rodar igual fora dele
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState               # dependência compartilhada (db) fica fora: degradação na aplicação
+        dependencias:
+          include: db                           # diagnóstico + alerta; não é probe
+        operacional:
+          include: backlog                      # saturação: alerta/dashboard, fora das probes
+  server:
+    # port: 8081                            # opcional; se usar, probes/HEALTHCHECK/scrape apontam para ela (JVM-MGT-01)
+```
+
+```java
+// Degradação explícita: banco fora → 503 + Retry-After em Problem Details só nas rotas que precisam dele
+@RestControllerAdvice
+class DependenciaIndisponivelHandler {
+    @ExceptionHandler({DataAccessResourceFailureException.class, CannotCreateTransactionException.class})
+    ResponseEntity<ProblemDetail> bancoIndisponivel(Exception erro) {
+        var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                "Dependência indisponível; tente novamente em instantes.");
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, "5")
+                .body(problema);
+    }
+}
+```
+
+`CannotGetJdbcConnectionException` (JDBC) é subclasse de `DataAccessResourceFailureException`; com
+`@Transactional`, a falha ao abrir a conexão chega como `CannotCreateTransactionException`. O
+`connection-timeout` curto do pool (ex.: 2 s) é o que torna a falha rápida.
+
+Spring Boot publica `/actuator/health/liveness` e `/actuator/health/readiness`; no shutdown gracioso, a
+readiness passa a `REFUSING_TRAFFIC` automaticamente. Exemplo testado (banco fora → liveness 200, readiness
+200, grupo `dependencias` 503 e rota que usa o banco 503 + `Retry-After`, enquanto a rota sem banco segue 200;
+backlog cheio → grupo operacional 503 sem derrubar readiness):
+[SaudeAplicacao](../assets/exemplos/SaudeAplicacao.java) e
+[SaudeAplicacaoTest](../assets/exemplos/SaudeAplicacaoTest.java).
+Endpoints legados de disponibilidade (ex.: `/disponibilidade` do esqueleto `criar-aplicacao-java`) podem
+continuar como smoke test, mas as probes do Kubernetes usam os grupos acima.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/references/logs-estruturados.md" bytes=7541 sha256=211c97b65ffae190bae1abb423bd211f7dbdb1b2e3a07cbbfe5f49bba53fa625 codificacao=texto quebra_final=sim
+# Logs estruturados: regras de ouro, JSON e níveis
+
+Leia este arquivo ao adicionar ou revisar logs em Java/Spring Boot: regras de ouro (SLF4J, sem dado sensível), formato JSON estruturado e critério objetivo de nível (ERROR/WARN/INFO/DEBUG). Para correlação por request leia `logs-mdc-correlacao.md`; para o que logar em cada camada, `logs-por-camada.md`.
+
+## 1. Regras de ouro
+
+- **SLF4J sempre, nunca `System.out`/`System.err`** — `System.out.println` não tem nível, não vai para
+  o pipeline de log estruturado e não aparece em nenhuma ferramenta de observabilidade.
+- **Placeholders `{}`, nunca concatenação** — `log.info("pedido {}", id)`, nunca
+  `log.info("pedido " + id)`. Concatenação roda sempre, mesmo com o nível desligado; placeholder só
+  monta a string se o nível estiver habilitado.
+- **Logger `private static final`** — uma instância por classe, nomeada `log`, criada com
+  `LoggerFactory.getLogger(NomeDaClasse.class)`.
+- **NUNCA logar (em nenhum nível, nem `debug`):**
+  - senha, hash de senha, PIN;
+  - token de autenticação, JWT, API key, secret, chave de assinatura;
+  - CPF, CNPJ, número de cartão de crédito, CVV;
+  - dado pessoal completo que identifique alguém sem necessidade (nome completo + endereço + telefone
+    juntos, por exemplo) — prefira um id de negócio (`pedidoId`, `usuarioId`);
+  - corpo bruto de payload de terceiro sem mascarar, quando esse payload pode conter qualquer um dos
+    itens acima.
+
+```java
+// ERRADO - System.out, concatenacao, sem placeholder, senha no log
+System.out.println("Login do usuario " + usuario.email() + " com senha " + usuario.senha());
+
+// CORRETO - SLF4J, placeholder, logger private static final, sem dado sensivel
+private static final Logger log = LoggerFactory.getLogger(LoginService.class);
+// ...
+log.info("login realizado usuarioId={}", usuario.id());
+```
+
+## 2. JSON estruturado por padrão
+
+Este projeto já sai com log estruturado em JSON habilitado, para todo ambiente (inclusive `local`) —
+não é preciso adicionar nenhuma dependência, é suporte nativo do Spring Boot (3.4+; este projeto usa
+Boot 4). Toda aplicação nova gerada por `criar-aplicacao-java` deve nascer com este `application.yaml`:
+
+```yaml
+logging:
+    structured:
+        format:
+            console: logstash   # logs JSON estruturados (padrao do repositório, ver logs-estruturados.md)
+```
+
+### Por que JSON em vez de texto
+
+```
+# Texto - uma ferramenta (ou uma IA) precisa "interpretar" a string
+2026-08-01 10:15:30 INFO ProcessarPedidoService - pedido processado id=abc-123 valor=99.90
+
+# JSON - campos acessiveis diretamente, sem parsing ad-hoc
+{"@timestamp":"2026-08-01T10:15:30.123-03:00","level":"INFO","logger_name":"br.com.srportto.appbase.application.pedido.ProcessarPedidoService","message":"pedido processado id=abc-123 valor=99.90","traceId":"9f1c3e2a-6b7d-4e11-9a2f-1234567890ab"}
+```
+
+| Aspecto | Texto | JSON |
+|---|---|---|
+| Parsing | Regex / interpretação da string | Acesso direto ao campo (`jq`, query de log) |
+| Uso de tokens (análise por IA) | Maior — padrão repetido em texto livre precisa ser reinterpretado a cada linha | Menor — estrutura já separa o que é campo do que é texto |
+| Extração de erro | Recortar a stack trace do meio do texto | Campo `stack_trace`/`exception` isolado |
+| Filtragem / correlação | `grep` por substring, frágil a mudança de formato | `jq 'select(.traceId == "...")'`, robusto |
+| Agregação (contagem de erros, latência) | Precisa de parser customizado | Direto por ferramenta de log (campo `level`, `duration_ms`) |
+
+**Importante — o que realmente vira campo JSON:** os placeholders `{}` viram parte do texto do campo
+`message`, não campos JSON separados (isso exigiria `logstash-logback-encoder` com
+`StructuredArguments.kv()`, que este projeto não usa). Quem vira campo JSON de verdade,
+automaticamente, é **tudo que está no MDC** (seção 4) — por isso um id que você precisa
+filtrar/agrupar entre linhas de log (`traceId`) deve ir para o MDC, não só para o texto da mensagem.
+
+Para um campo estruturado pontual sem passar pelo MDC, o SLF4J 2.x (já usado pelo Spring Boot 4) tem
+uma API fluente sem dependência extra — use só quando o campo separado importa de verdade
+(dashboard/query); no caso comum, `log.info("... id={} valor={}", id, valor)` já é suficiente:
+
+```java
+// campo extra como chave/valor real no JSON, sem precisar de biblioteca adicional
+log.atInfo().setMessage("pedido processado")
+        .addKeyValue("pedidoId", pedido.id())
+        .addKeyValue("valor", pedido.valor())
+        .log();
+```
+
+### Como ler os logs como humano em dev
+
+O dia a dia mais simples é filtrar o JSON com `jq`, sem mexer em nenhuma configuração:
+
+```bash
+mvn spring-boot:run | jq .
+# ou, olhando so os erros de um traceId especifico
+tail -f app.log | jq 'select(.traceId == "9f1c3e2a-6b7d-4e11-9a2f-1234567890ab")'
+```
+
+A propriedade `logging.structured.format.console` hoje **não tem** forma documentada de ser

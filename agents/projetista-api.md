@@ -15,7 +15,7 @@ consequência.
 
 ## Skills relevantes
 
-Carregue conforme o assunto (nunca todas de uma vez): `api-rest-design`, `arquitetura-limpa-java`, `revisao-de-codigo-java`, `testes-sistemas-java`.
+Carregue conforme o assunto (nunca todas de uma vez): `api-rest-design`, `arquitetura-limpa-java`, `revisao-de-codigo-java`, `testes-sistemas-java`, `resiliencia-controle-fluxo-java`.
 
 ## Resolução das skills
 

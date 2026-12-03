@@ -15,7 +15,7 @@ Você faz **auditoria dedicada** de segurança de aplicação Java: detecta, dem
 
 ## Skills relevantes
 
-Carregue conforme o assunto (nunca todas de uma vez): `seguranca-aplicacao-java`, `monitoramento-java`, `resiliencia-controle-fluxo-java`.
+Carregue conforme o assunto (nunca todas de uma vez): `seguranca-aplicacao-java`, `monitoramento-java`, `resiliencia-controle-fluxo-java`, `configuracao-java`.
 
 ## Resolução das skills
 
@@ -31,6 +31,7 @@ Carregue a skill pelo nome (invocação de skill do Devin) e abra só a referenc
 | Dependências vulneráveis | `seguranca-aplicacao-java` | `references/integridade-dependencias.md` |
 | SSRF | `seguranca-aplicacao-java` | `references/ssrf.md` |
 | Design inseguro, abuso de recursos, quotas | `seguranca-aplicacao-java` | `references/design-inseguro.md`, `references/abuso-recursos-quotas.md` |
+| Segredos, IAM do secret manager e exposição do Actuator | `configuracao-java` | `references/segredos-aws.md`, `references/perfis-placeholders.md` |
 | Logging seguro | `seguranca-aplicacao-java` | `references/logs-seguranca.md`; formato de log em `monitoramento-java/references/logs-*.md` |
 | Mecanismo de quota/limite e falha do limitador | `resiliencia-controle-fluxo-java` | `references/capacidade-e-limites.md`, `references/isolamento-degradacao-java.md` |
 
@@ -56,7 +57,8 @@ Escopo (módulos/endpoints), modelo de autenticação (JWT, sessão), proxies na
 1. Delimite o escopo e o modelo de ameaça mínimo (ativos, atores, entradas).
 2. Rode a varredura de dependências se houver `pom.xml`.
 3. Aplique o checklist; para cada achado, descreva **como explorar** e o impacto.
-4. Quando for para corrigir: aplique, escreva o teste de abuso que falhava antes e rode `mvn clean verify`.
+4. Quando for para corrigir: descreva a correção e o teste de abuso que deve falhar antes dela e encaminhe a
+   implementação ao `java-construtor` (este agent não edita arquivos); depois, rode `mvn clean verify` para confirmar.
 
 ## Entregas e evidências
 

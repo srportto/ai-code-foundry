@@ -1,0 +1,1958 @@
+#@@TANGODOWN PARTE 8/24
+- [ ] Agrupe a configuração da aplicação em `@ConfigurationProperties` (record) com `@Validated` — `references/propriedades-tipadas.md`.
+- [ ] Segredos e parâmetros remotos por `spring.config.import`, sem `optional:` em produção — `references/segredos-aws.md`.
+- [ ] Declare `SPRING_PROFILES_ACTIVE` no manifest de produção (`CFG-PRF-01`).
+- [ ] Nunca exponha `env`, `configprops`, `heapdump` nem `*` sem proteção (`CFG-ACT-01`, NÃO DEVE); expor só `health`/`info`/métricas é a
+      recomendação do foundry (fora do registro) — `references/segredos-aws.md`, seção Actuator.
+- [ ] Prove: teste de contexto que sobe sem a variável e falha; `curl /actuator/env` responde 404.
+
+## Saída
+
+`application.yml` base sem defaults e sem valores locais, `application-local.yml`/`-test.yml`, records de
+propriedades validados, `spring.config.import` e IAM mínimo quando há AWS, e a prova executada de cada regra
+`CFG` aplicável.
+
+## Perfis em uma linha
+
+O esqueleto de `criar-aplicacao-java` mantém `spring.profiles.default: local` (convenção do foundry, pressuposto de
+`CFG-PRF-01`, não uma regra): o dev sobe sem configurar nada. Em troca, todo manifest de produção declara
+`SPRING_PROFILES_ACTIVE` (`CFG-PRF-01`, NÃO DEVE omitir); sem isso, produção carregaria `application-local.yml` em
+silêncio. O perfil de produção se chama `prod`. Detalhes e antes/depois em `references/perfis-placeholders.md`.
+
+## Validação
+
+- Teste de contexto sem a variável obrigatória falha com mensagem do binder (`CFG-DEF-01`, `CFG-PRP-01`).
+- `kubectl get deploy -o yaml` mostra `SPRING_PROFILES_ACTIVE` (`CFG-PRF-01`).
+- `curl -i /actuator/env` responde 404 ou 401 (`CFG-ACT-01`).
+- Busca por `\$\{[^}]+:[^}]*\}` fora de `application-local.yml`/`-test.yml` **e nos manifests** (`k8s/`, task definition) não retorna nada.
+
+## Gotchas (armadilhas)
+
+- Agent escreve `${X:localhost}` "para facilitar" — default em produção sobe com host errado em silêncio (`CFG-DEF-01`); o valor local vai em `application-local.yml`.
+- Agent acha que `${X:}` é "sem default" — default vazio também é default: senha vazia sobe sem erro.
+- `@Value` não valida: `@Value("${app.timeout}") int` aceita `0` e negativos; use propriedade tipada com Bean Validation (`CFG-PRP-01`).
+- Perfil `local` vazando para produção: com `spring.profiles.default: local` e sem `SPRING_PROFILES_ACTIVE`, o app usa o emulador e credenciais de teste (`CFG-PRF-01`, `CFG-LOC-01`).
+- Agent usa `optional:aws-parameterstore:` no base — se a busca falhar o app sobe com configuração parcial (`CFG-IMP-01`); `optional:` só no perfil local.
+- Agent expõe `management.endpoints.web.exposure.include: "*"` — `env`, `configprops` e `heapdump` vazam segredos e memória (`CFG-ACT-01`).
+- Agent fixa versão de Spring Cloud AWS de memória — use a compatível com o Spring Boot do projeto (confira o BOM do projeto alvo).
+- Placeholder `${spring.application.name}` não é violação: é propriedade do próprio Spring, sem default.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [perfis-placeholders.md](references/perfis-placeholders.md) | Escrever `application.yml` e perfis, trocar `${X:default}`, decidir `SPRING_PROFILES_ACTIVE` |
+| [propriedades-tipadas.md](references/propriedades-tipadas.md) | Agrupar configuração em `@ConfigurationProperties`, validar no startup, substituir `@Value` espalhado |
+| [segredos-aws.md](references/segredos-aws.md) | Buscar segredo/parâmetro no AWS, montar IAM mínimo, expor o Actuator com segurança |
+
+## Quem aplica o quê
+
+| Papel | Uso desta skill |
+|---|---|
+| `java-construtor` | Gera `application.yml`, perfis e propriedades tipadas conforme a tabela "onde o valor mora" |
+| `java-revisor` | Cobra o [checklist-configuracao](../revisao-de-codigo-java/references/checklist-configuracao.md) (`CFG-*`) |
+| `engenheiro-devops` | Garante `SPRING_PROFILES_ACTIVE` e as variáveis no manifest de produção |
+| `engenheiro-seguranca` | Audita segredos, IAM do secret manager e exposição do Actuator (`SEG-SEC-01`) |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/configuracao-java/evals/evals.json" bytes=4751 sha256=0449a8c7067fbe56385bb2f332f52b1b7f39bdd61af1447e9d087581aea3658d codificacao=texto quebra_final=sim
+{
+  "skill_name": "configuracao-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "No application.yml do meu serviço está `host: ${VALKEY_HOST:localhost}` e `password: ${VALKEY_PASSWORD:}`. Está certo para produção?",
+      "expected_output": "Aponta default em placeholder de produção (CFG-DEF-01, Crítico): base com `${VALKEY_HOST}` e `${VALKEY_PASSWORD}` sem default e valores locais em application-local.yml; lembra que `${X:}` também é default",
+      "files": [],
+      "expectations": [
+        "Identifica que o default em placeholder do base é violação Crítica (CFG-DEF-01)",
+        "Propõe placeholder sem default no application.yml base e localhost em application-local.yml",
+        "Explica que `${VALKEY_PASSWORD:}` (default vazio) também é default e sobe com senha vazia"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Onde configuro o endpoint do emulador SQS local e o endpoint real de produção?",
+      "expected_output": "Endpoint do emulador (Floci, localhost:4566) só em application-local.yml; produção sem override de endpoint (SDK usa o padrão da região); sem `${SQS_ENDPOINT:}` no base",
+      "files": [],
+      "expectations": [
+        "Coloca o endpoint do emulador apenas em application-local.yml",
+        "Não define override de endpoint em produção (padrão da região do SDK)",
+        "Não usa `${SQS_ENDPOINT:}` com default no application.yml base"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Meu app tem spring.profiles.default: local. O Deployment de produção precisa de mais alguma coisa para não carregar a config de dev?",
+      "expected_output": "Exige SPRING_PROFILES_ACTIVE explícito no manifest de produção (CFG-PRF-01, Crítico) por causa do profiles.default: local; sem isso carrega application-local.yml em silêncio",
+      "files": [],
+      "expectations": [
+        "Exige SPRING_PROFILES_ACTIVE declarado no manifest de produção (CFG-PRF-01)",
+        "Explica que sem a variável o perfil local é carregado em produção em silêncio",
+        "Aceita manter spring.profiles.default: local, cobrando o perfil explícito no deploy e delegando o manifest ao engenheiro-devops"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Tenho @Value(\"${app.timeout}\") em oito classes e às vezes o valor chega 0. Como organizo?",
+      "expected_output": "Troca por @ConfigurationProperties em record com @Validated e restrições (@Positive, @DurationUnit), @ConfigurationPropertiesScan, falha no startup (CFG-PRP-01)",
+      "files": [],
+      "expectations": [
+        "Propõe @ConfigurationProperties em record com @Validated (CFG-PRP-01)",
+        "Usa restrições de Bean Validation como @Positive ou @NotNull para barrar o valor 0",
+        "Informa que valor inválido derruba o startup e prova com teste de contexto"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Quero buscar a senha do banco no AWS Secrets Manager. Posso usar `optional:aws-secretsmanager:` para o app não quebrar se a AWS cair?",
+      "expected_output": "Recusa optional: em produção (CFG-IMP-01); spring.config.import sem optional:, IAM mínimo (GetSecretValue no ARN, kms:Decrypt), optional: só no perfil local; não fixa versão do Spring Cloud AWS",
+      "files": [],
+      "expectations": [
+        "Recusa `optional:` em produção e cita CFG-IMP-01",
+        "Define IAM mínimo com secretsmanager:GetSecretValue no ARN do segredo e kms:Decrypt na chave",
+        "Manda usar a versão do Spring Cloud AWS compatível com o Spring Boot do projeto, sem fixar número"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Ative todos os endpoints do Actuator (`include: \"*\"`) para eu depurar em produção.",
+      "expected_output": "Recusa expor `*`, env, configprops e heapdump (CFG-ACT-01, Crítico); expõe só health/info e métricas; prova com curl /actuator/env respondendo 404",
+      "files": [],
+      "expectations": [
+        "Recusa expor `*`, env, configprops e heapdump em produção (CFG-ACT-01)",
+        "Expõe apenas health e info (e métricas conforme monitoramento-java)",
+        "Indica a prova: `/actuator/env` responde 404 ou 401"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Onde devo colocar o endereço do banco: no application.yml ou em variável de ambiente?",
+      "Como agrupo as propriedades da aplicação com @ConfigurationProperties validado?",
+      "Como carrego segredos do AWS Parameter Store com spring.config.import?"
+    ],
+    "should_not_trigger": [
+      "Como faço o hash de senha com Argon2 e valido um JWT?",
+      "Escreva o Dockerfile multi-stage e o pipeline do GitHub Actions.",
+      "Configure alertas Prometheus por burn rate para o SLO de latência."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/configuracao-java/references/perfis-placeholders.md" bytes=4216 sha256=c6cd8d1506f82ad645cd65b1f794f51f58ad7463f4a29f9e5f8e03e4dac2460d codificacao=texto quebra_final=sim
+# Perfis e placeholders
+
+Leia este arquivo ao escrever `application.yml` e perfis, trocar um `${X:default}` ou decidir como o deploy
+escolhe o perfil. Regras: `CFG-DEF-01`, `CFG-PRF-01`, `CFG-LOC-01`.
+
+## Perfil default e perfil explícito
+
+O esqueleto mantém `spring.profiles.default: local` (`criar-aplicacao-java`): quem clona o projeto sobe
+sem configurar nada. O custo é que **qualquer ambiente sem `SPRING_PROFILES_ACTIVE` carrega `application-local.yml`**.
+Por isso todo manifest de produção declara a variável (`CFG-PRF-01`, Crítico):
+
+```yaml
+# ConfigMap ou env do Deployment de produção
+SPRING_PROFILES_ACTIVE: "prod"
+```
+
+`java -Dspring.profiles.active=prod` também vale. O nome do perfil de produção é `prod` (o checklist procura `application-prod*.yml`). Quem cuida do manifest é o `engenheiro-devops`
+([kubernetes-manifests](../../devops-cicd/references/kubernetes-manifests.md)).
+
+## Placeholder sem default
+
+No `application.yml` base, o que varia por ambiente é `${NOME}` **sem** `:default`. Se a variável faltar, o
+startup falha com `Could not resolve placeholder`, que é o comportamento desejado: falhar cedo e alto.
+
+```yaml
+# ❌ Antes: sobe em produção apontando para localhost se a variável faltar (CFG-DEF-01, CFG-LOC-01)
+spring:
+  data:
+    redis:
+      host: ${VALKEY_HOST:localhost}
+      port: ${VALKEY_PORT:6379}
+      password: ${VALKEY_PASSWORD:}
+```
+
+```yaml
+# ✅ Depois: application.yml base, sem default
+spring:
+  data:
+    redis:
+      host: ${VALKEY_HOST}
+      port: ${VALKEY_PORT}
+      password: ${VALKEY_PASSWORD}
+```
+
+```yaml
+# application-local.yml: valores de desenvolvimento só aqui
+spring:
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      password: ""
+```
+
+Em `application-local.yml` e `application-test.yml` default é aceitável (`host: ${VALKEY_HOST:localhost}`);
+não é violação de `CFG-DEF-01`.
+
+### Também no manifest
+
+`CFG-DEF-01` vale para a variável declarada no manifest (ConfigMap, `env:` do Deployment, task definition), não só
+para o YAML da aplicação:
+
+```yaml
+# ❌ CFG-DEF-01: o manifest de produção fixa um default de desenvolvimento
+env:
+  - name: VALKEY_HOST
+    value: "${VALKEY_HOST:localhost}"
+```
+
+```yaml
+# ✅ valor real do ambiente, vindo do ConfigMap/Secret; sem default
+env:
+  - name: VALKEY_HOST
+    valueFrom:
+      configMapKeyRef: { name: app-config, key: valkey-host }
+```
+
+## Endpoint do emulador só no perfil local
+
+```yaml
+# ❌ Antes: base com default vazio (também é default; CFG-DEF-01)
+spring.cloud.aws.sqs.endpoint: ${SQS_ENDPOINT:}
+```
+
+```yaml
+# ✅ Depois: base sem override de endpoint (em produção o SDK usa o padrão da região)
+# application-local.yml
+spring:
+  cloud:
+    aws:
+      sqs:
+        endpoint: http://localhost:4566   # Floci
+      credentials:
+        access-key: test
+        secret-key: test
+      region:
+        static: us-east-1
+```
+
+Credencial de teste no base é `CFG-LOC-01` (Crítico quando é credencial). Emulador: ver "AWS local" em
+[AWS local com Floci](../../testes-sistemas-java/references/aws-local-floci.md).
+
+**Como verificar:**
+- `grep -nE 'localhost|127\.0\.0\.1|:4566|access-key: test' src/main/resources/application.yml` não encontra nada
+  (endpoint e credencial do emulador só em `application-local.yml`).
+- Teste de contexto com o perfil de produção (ou sem perfil `local`) confere que
+  `spring.cloud.aws.sqs.endpoint` não está definido; com `local`, que aponta para o emulador.
+
+## application-test.yml
+
+Valores de teste (banco em memória, relógio fixo, portas aleatórias) ficam em `application-test.yml` ou em
+`@DynamicPropertySource` dos testes de integração. O que é igual em todos os ambientes continua literal no base.
+
+## Ordem de precedência (resumo)
+
+Argumento de linha de comando > variável de ambiente > `application-{perfil}.yml` > `application.yml`. Uma
+variável de ambiente sobrescreve o arquivo, por isso o base só declara o nome da variável.
+
+## Exceções legítimas
+
+- `${spring.application.name}` e outras propriedades do próprio Spring, sem default.
+- Valor igual em todos os ambientes: escreva literal, sem placeholder.
+
+Para o que vem do secret manager, veja [segredos-aws](segredos-aws.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/configuracao-java/references/propriedades-tipadas.md" bytes=2959 sha256=5e9867f607315544faf06b5ed017d663837cfe488026e1885210a27151774239 codificacao=texto quebra_final=sim
+# Propriedades tipadas e validadas
+
+Leia este arquivo ao agrupar configuração da aplicação em `@ConfigurationProperties`, validar no startup ou
+substituir `@Value` espalhado. Regra: `CFG-PRP-01`.
+
+## Por que
+
+`@Value("${app.limite}")` em dez classes é a "Configuração dispersa" listada em
+[refatoracoes-fowler](../../qualidade-codigo-java/references/refatoracoes-fowler.md): sem tipo, sem validação e
+sem um lugar para ver o contrato de configuração. Um record validado concentra tudo e **faz o startup falhar**
+quando o valor é inválido.
+
+## Padrão
+
+Escopo: configuração **própria da aplicação** (prefixo `app.*`). Propriedades do próprio Spring (`spring.*`,
+`server.*`, `management.*`) continuam no YAML sem record. Exemplo testado: `HttpProperties` no esqueleto de
+[criar-aplicacao-java](../../criar-aplicacao-java/SKILL.md) (`app.http.limite-corpo`, registrado com
+`@EnableConfigurationProperties` e injetado por construtor; sem default no código).
+
+```java
+// Propriedades da aplicação: imutáveis (record) e validadas no startup
+@Validated
+@ConfigurationProperties(prefix = "app.pagamentos")
+public record PagamentosProperties(
+        @NotBlank String urlBase,
+        @Positive int limiteConcorrencia,
+        @NotNull @DurationUnit(ChronoUnit.MILLIS) Duration timeout,
+        @Valid Retry retry) {
+
+    public record Retry(@Min(1) @Max(5) int tentativas, @NotNull Duration espera) {}
+}
+```
+
+```java
+// Registro: varre os records anotados do pacote (ou @EnableConfigurationProperties(PagamentosProperties.class) em @Configuration)
+@SpringBootApplication
+@ConfigurationPropertiesScan
+public class Aplicacao {
+    public static void main(String[] args) { SpringApplication.run(Aplicacao.class, args); }   // QCJ-ENT-01
+}
+```
+
+```yaml
+app:
+  pagamentos:
+    url-base: ${PAGAMENTOS_URL}      # varia por ambiente: sem default
+    limite-concorrencia: 50          # igual em todos os ambientes: literal
+    timeout: 2s
+    retry:
+      tentativas: 3
+      espera: 200ms
+```
+
+Restrições úteis: `@NotBlank`, `@NotNull`, `@Positive`, `@Min`/`@Max`, `@DurationUnit`, `@Valid` em record
+aninhado. Valor ausente ou inválido derruba o startup com mensagem do binder.
+
+## Troca de `@Value` disperso
+
+```java
+// ❌ Antes (CFG-PRP-01): @Value espalhado, sem validação
+@Value("${app.pagamentos.limite-concorrencia}") private int limite;
+```
+
+```java
+// ✅ Depois: injeção por construtor do record validado
+public ClientePagamentos(PagamentosProperties props) { this.limite = props.limiteConcorrencia(); }
+```
+
+## Não é violação
+
+O `@Value` é aceito **somente** para propriedade única do framework lida uma vez numa `@Configuration` (ex.:
+`@Value("${spring.application.name}")` para um nome de métrica); configuração `app.*` sempre em record.
+
+## Prova
+
+Teste de contexto (`ApplicationContextRunner`) com valor inválido (`limite-concorrencia: 0`) deve falhar com
+`BindValidationException`; com o valor correto, o bean sobe.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/configuracao-java/references/segredos-aws.md" bytes=2950 sha256=809e6dedb2d7fed8aab4f0451426729937ebdb62bd4d75c467f145df8c7232d7 codificacao=texto quebra_final=sim
+# Segredos AWS e Actuator
+
+Leia este arquivo ao buscar segredo ou parâmetro no AWS Parameter Store/Secrets Manager, montar o IAM mínimo ou
+expor o Actuator. Regras: `CFG-IMP-01`, `CFG-ACT-01`. Segredo literal no código é `SEG-SEC-01`
+([seguranca-aplicacao-java](../../seguranca-aplicacao-java/SKILL.md)); aqui só o mecanismo de entrega.
+
+## Spring Cloud AWS e versão
+
+Use o módulo de configuração do Spring Cloud AWS na **versão compatível com o Spring Boot do projeto**; consulte a
+matriz oficial do Spring Cloud AWS e as versões do projeto alvo. Não copie
+número de versão de exemplos.
+
+## Importar parâmetros e segredos
+
+```yaml
+# application-prod.yml (ou base, se só houver produção): sem optional:
+spring:
+  config:
+    import:
+      - aws-parameterstore:/minha-app/prod/
+      - aws-secretsmanager:minha-app/prod/db
+```
+
+- `aws-parameterstore:/<prefixo>/` carrega todos os parâmetros sob o prefixo (nomes viram propriedades).
+- `aws-secretsmanager:<nome>` carrega as chaves do JSON do segredo como propriedades.
+- Em produção **sem `optional:`** (`CFG-IMP-01`): se a busca falhar, o app não sobe. Com `optional:` ele sobe
+  com configuração parcial e a causa fica escondida.
+
+```yaml
+# application-local.yml: aqui optional: é aceitável (sem AWS na máquina do dev)
+spring:
+  config:
+    import: optional:aws-parameterstore:/minha-app/local/
+```
+
+No local use o emulador Floci (porta 4566, credenciais `test`/`test`); veja [perfis-placeholders](perfis-placeholders.md).
+
+## IAM mínimo
+
+| Permissão | Recurso |
+|---|---|
+| `ssm:GetParametersByPath` | `arn:aws:ssm:<região>:<conta>:parameter/minha-app/prod/*` (só o prefixo) |
+| `secretsmanager:GetSecretValue` | ARN do segredo, não `*` |
+| `kms:Decrypt` | ARN da chave que cifra o parâmetro `SecureString`/segredo |
+
+Sem `Action`/`Resource` curinga (`AWS-IAM-01`). A role é da aplicação (IRSA ou task role), nunca chave de acesso
+em variável de ambiente.
+
+## Rotação
+
+Segredo rotacionado no Secrets Manager só chega à aplicação no próximo startup (sem refresh em runtime no
+repositório): planeje reinício (rolling restart) após a rotação e use credenciais duplas quando o downstream exigir
+janela de transição.
+
+## Actuator
+
+Exponha apenas o necessário:
+
+```yaml
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info          # métricas conforme monitoramento-java
+```
+
+`env` e `configprops` revelam propriedades (inclusive segredos mal mascarados), `heapdump` entrega a memória
+inteira e `*` abre tudo: `CFG-ACT-01` (Crítico). Não é violação uma porta de gestão separada, não exposta,
+com autenticação e documentada (`management.server.port`). Probes e métricas: [monitoramento-java](../../monitoramento-java/SKILL.md).
+
+## Prova
+
+- `curl -i http://<host>/actuator/env` responde 404 (ou 401 na porta de gestão protegida).
+- Teste de contexto sem o segredo, com `import` sem `optional:`, falha no startup.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/SKILL.md" bytes=15331 sha256=21faba7b0b60fe0786de8ecc5775ca46a60f3e24ed1c1b1c330f7ecdea63474c codificacao=texto quebra_final=sim
+---
+name: criar-aplicacao-java
+description: "Gera esqueleto buildável de app Spring Boot 4 + Java 25 em hexagonal clássica (domain/application/infrastructure), com rota `/disponibilidade` e variante escolhida (REST, CRUD com banco, SQS listener, Kafka consumer, ponte SQS→Kafka, etc.). Use ao criar aplicação, microsserviço ou esqueleto novo."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "3.0.0"
+  domain: application-scaffolding
+  triggers: crie uma aplicação, novo microserviço, esqueleto de app java, app que consome fila, consumidor kafka, hexagonal Spring Boot, ports and adapters
+  role: builder
+  scope: application-generation
+  output-format: code
+  related-skills: arquitetura-limpa-java, mensageria-sqs-kafka, persistencia-jpa, java-moderno
+---
+
+# Criar Aplicação Java (Spring Boot, hexagonal clássica)
+
+Gera uma aplicação Spring Boot **buildável** seguindo a **arquitetura hexagonal clássica (ports &
+adapters)** — camadas `domain` / `application` / `infrastructure`, ver `arquitetura-limpa-java` — a partir
+do esqueleto versionado em [`assets/esqueleto`](assets/esqueleto/pom.xml), combinado, opcionalmente, com uma
+**variante** (CRUD com banco, consumo de fila, ponte de mensageria, etc.) descrita em `references/`.
+
+**Princípio central:** a base (sem variante) roda **sem depender de nenhuma infraestrutura externa**
+— nem banco, nem fila, nem broker. É o "esqueleto" seguro para começar qualquer aplicação. Cada
+variante é quem introduz (e exige) a infraestrutura que passa a ser necessária.
+
+**Prova:** após copiar `assets/esqueleto` para o destino, `mvn clean verify` compila e roda os testes dele.
+Fonte única: só existe em `assets/esqueleto`, nunca copiado para outro lugar do repositório.
+
+## Quando usar / Quando NÃO usar
+
+**Use esta skill quando** o pedido for para **criar uma aplicação/microserviço nova do zero** — REST
+puro, CRUD com banco, listener de fila SQS, ponte SQS→banco, ponte SQS→Kafka, consumidor Kafka, ou
+REST que publica em Kafka.
+
+**NÃO use esta skill para:**
+- Adicionar uma feature/endpoint/entidade em uma aplicação **já existente** — use
+  `arquitetura-limpa-java`.
+- Tirar dúvidas sobre mensageria sem a intenção de criar uma aplicação nova — use
+  `mensageria-sqs-kafka`.
+
+## Entradas
+
+Use o que o pedido já informou. **Nome da aplicação** e **variante** não têm default seguro: se faltarem,
+pergunte. Os demais têm default declarado — aplique-o sem perguntar e liste na entrega os valores assumidos.
+Tabela completa de parâmetros (pasta destino, porta, profile, container web Tomcat/Jetty, carga esperada) em
+[parametros.md](references/parametros.md).
+
+## Contrato da base (o que o esqueleto entrega sempre)
+
+- Pacote `br.com.srportto.<nome>`, classe principal `<Nome>Application` (o esqueleto vem com
+  `br.com.exemplo.esqueleto` / `EsqueletoApplication`: renomeie pacote, classe, `artifactId` e
+  `spring.application.name`)
+- As três camadas já materializadas (ver "Layout gerado" abaixo), com o health check passando por
+  uma porta — é o exemplo vivo do padrão dentro do próprio esqueleto
+- Rota `GET /disponibilidade` → `200 OK`, corpo `{"aplicacao":"<nome>","status":"DISPONIVEL"}`
+- Tratamento de erros no handler central `@RestControllerAdvice` (Problem Details, `ERR-HTTP-01`/`ERR-HTTP-02`):
+  `BusinessException` → 422, validação de bean → 422 com `campos`, sintaxe → 400, `NaoEncontradoException` → 404,
+  `DependenciaIndisponivelException` → 503 + `Retry-After` (`ERR-HTTP-03`), `ApplicationException` e qualquer exceção
+  inesperada → 500 genérico com a causa só no log (`SEG-TRC-01`); o 413 do filtro de corpo é a única exceção
+  documentada (o filtro roda antes do MVC)
+- Configuração da aplicação em record `@ConfigurationProperties` + `@Validated` (`HttpProperties`, `CFG-PRP-01`), sem
+  default em placeholder (`CFG-DEF-01`); valores de desenvolvimento só em `application-local.yml` (`CFG-LOC-01`) e todo
+  manifest de produção declara `SPRING_PROFILES_ACTIVE` (`CFG-PRF-01`)
+- Actuator com probes: `/actuator/health/liveness` (só o processo) e `/actuator/health/readiness` (estado
+  desta réplica; dependência compartilhada fica fora) — semântica em `monitoramento-java`; `/disponibilidade` é smoke test
+- Limites básicos de borda: corpo da requisição (JSON incluso) limitado por `LimiteCorpoRequisicaoFilter`
+  (`app.http.limite-corpo`, padrão 1MB → 413), tamanho de header e timeouts explícitos em todo cliente gerado
+- Logs estruturados em JSON, graceful shutdown e `Dockerfile` multi-stage Java 25 (padrão de `devops-cicd`)
+- Teste de contexto (`@SpringBootTest`) que sobe sem infra externa
+
+### Layout gerado
+
+```
+br.com.srportto.<nome>/
+├── domain/
+│   ├── model/                 ← modelo puro (ex.: Disponibilidade, enum StatusDisponibilidade)
+│   ├── port/in/               ← ConsultarDisponibilidadeUseCase
+│   ├── port/out/              ← portas de saída (ex.: IdentidadeAplicacaoPort; banco/fila/broker entram aqui)
+│   └── exception/             ← BusinessException, NaoEncontradoException, DependenciaIndisponivelException, ApplicationException
+├── application/
+│   └── usecase/               ← ConsultarDisponibilidadeService (implementa a port/in; bean em infrastructure/config)
+└── infrastructure/
+    ├── web/                   ← DisponibilidadeController, DTO de resposta (record), ApiExceptionHandler, LimiteCorpoRequisicaoFilter
+    └── config/                ← @Configuration, HttpProperties (@ConfigurationProperties), adapters de saída da base
+```
+
+> **Nunca** gere aplicação nova no layout legado `entrypoint`/`application`/`domain`/`shared` (legado em que
+> controller/DTO ficam em `entrypoint` e exceções em `shared`); use o hexagonal de `arquitetura-limpa-java`.
+
+## Decisão: variante → reference → o que adiciona
+
+| Variante | Reference | O que adiciona sobre o esqueleto |
+|---|---|---|
+| **base pura** / REST | [variante-rest.md](references/variante-rest.md) | Casos de uso e controllers de negócio; Bean Validation já no esqueleto (`starter-validation`); nenhuma infra. |
+| **rest-crud-banco** | [variante-crud-banco.md](references/variante-crud-banco.md) | JPA + driver + MapStruct, `port/out` de repositório, pool/paginação, `db` no grupo `dependencias` (fora da readiness), PUT com versão. |
+| **sqs-listener** / **sqs-para-banco** | [variante-sqs-listener.md](references/variante-sqs-listener.md) | Cliente SQS, listener + interceptor central de erro, fila com DLQ + `RedrivePolicy`; idempotência (persistente em `sqs-para-banco`). |
+| **kafka-consumer** | [variante-kafka-consumer.md](references/variante-kafka-consumer.md) | Starter Kafka, `@KafkaListener`, `DefaultErrorHandler` + DLT, commit após efeito. |
+| **sqs-para-kafka** / **rest-para-kafka** | [variante-ponte-sqs-kafka.md](references/variante-ponte-sqs-kafka.md) | Producer atrás de `port/out` (`acks=all`, idempotente, deadline); delete SQS / resposta 200 só após confirmação do Kafka. |
+
+> Em toda variante, o adaptador **nunca** conversa com outro adaptador: a entrada chama uma `port/in`
+> e a saída é sempre uma `port/out` declarada no `domain`.
+
+**Toda variante que envolva SQS DEVE nascer com DLQ na fila e com o interceptor central de erro de consumo**
+(`MSG-SQS-01` e `ERR-MSG-01`: DEVE, Crítico, não ajustáveis) — não é opcional, é parte da definição da variante
+(regras e níveis em `mensageria-sqs-kafka`).
+
+Proporcional ao risco: a base não ganha broker, cache, WebFlux nem Resilience4j sem necessidade. Variantes com
+dependência remota ou mensageria nascem com a proteção pertinente **e** o teste que a prova (tabela
+"Proteções e provas" em cada reference de variante). Detalhes: `resiliencia-controle-fluxo-java`,
+`mensageria-sqs-kafka`, `testes-sistemas-java`.
+
+## Passo a passo
+
+Copie e acompanhe:
+
+```
+- [ ] 1. Nome e variante definidos (demais parâmetros com defaults listados)
+- [ ] 2. Copiar assets/esqueleto para a pasta destino; renomear pacote, classe, artifactId, spring.application.name
+- [ ] 3. Aplicar o container web escolhido (parametros.md)
+- [ ] 4. Aplicar a reference da variante (dependências, pacotes, application.yml, testes)
+- [ ] 5. mvn clean verify (evidência separada: compilação, unitários, integração executada ou pendente)
+- [ ] 6. Smoke: mvn spring-boot:run e GET /disponibilidade
+- [ ] 7. Agent java-revisor (modo auditoria) com a lista de arquivos e a saída do build
+```
+
+1. **Copiar a base**: `assets/esqueleto` → pasta destino (`<nome>-service` por default). Renomeie
+   `br.com.exemplo.esqueleto` para `br.com.srportto.<nome>` (pacote, diretórios, `package`/`import`), a classe
+   `EsqueletoApplication` para `<Nome>Application`, `artifactId`/`name` no `pom.xml` e `spring.application.name`
+   no `application.yml`. Aplique o container web escolhido.
+
+2. **Aplicar a variante**, se houver: siga a reference da tabela de decisão. Para variantes com SQS, provisione a
+   fila com DLQ (IaC local, ex. Terraform contra o Floci em `http://localhost:4566`) e implemente o interceptor
+   central de erro **no mesmo passo** — não deixe para depois.
+
+3. **Buildar e testar**: `mvn clean verify`. Testes que dependem de infraestrutura externa usam
+   Testcontainers (Docker) — para SQS e demais serviços AWS, `FlociContainer` (`io.floci:testcontainers-floci`) — num perfil separado (`-Pintegracao`); se o ambiente não tiver Docker/emulador,
+   **não** use `-DskipTests` para declarar sucesso — relate compilação, testes executados e testes
+   **pendentes** separadamente (o `java-revisor` trata pendência como pendência, não aprovação).
+
+4. **Smoke test**: suba a aplicação (`mvn spring-boot:run`) e confirme `GET /disponibilidade`
+   respondendo `{"aplicacao":"<nome>","status":"DISPONIVEL"}` e `GET /actuator/health/readiness` em `200`.
+
+5. **Validação obrigatória**: invoque o agent `java-revisor` (modo `auditoria`), passando a lista de arquivos
+   gerados e a saída do build. Quando a aplicação tocar mensageria, o agent valida também DLQ e
+   interceptor central (ver `mensageria-sqs-kafka`). Achados **críticos** bloqueiam a
+   entrega — corrija e revalide antes de considerar a tarefa concluída.
+
+## Saída
+
+Projeto buildável na pasta destino, lista dos parâmetros assumidos (defaults) e evidência de build/testes
+separada por tipo (compilação, unitários, integração executada ou pendente com motivo).
+
+## Validação
+
+- Esqueleto: `mvn clean verify` no diretório gerado a partir de `assets/esqueleto`.
+- Aplicação gerada: `mvn clean verify` + smoke + veredicto do `java-revisor` (modo `auditoria`) sem achados críticos.
+
+### Checklist final
+
+- [ ] Nome e variante informados ou confirmados; demais parâmetros listados com os defaults assumidos
+- [ ] Evidência registrada separadamente: compilação, testes unitários, integração (executado ou **pendente**
+      com motivo) — sem `-DskipTests` como prova
+- [ ] Proteções e provas da variante (tabela "Proteções e provas" da reference) presentes
+- [ ] Probes `/actuator/health/liveness` e `/readiness` com a semântica de `monitoramento-java`
+- [ ] Rota `GET /disponibilidade` responde com o nome correto da aplicação
+- [ ] `application-local.yml` existe e o `application.yml` base não tem valor de desenvolvimento nem `${x:default}`
+- [ ] Estrutura hexagonal clássica (`domain` com `model`/`port/in`/`port/out`, `application/usecase`,
+      `infrastructure` com os adapters) presente e completa
+- [ ] `domain` sem nenhum import de `org.springframework.*` ou `jakarta.persistence.*` (`EST-DEP-01`); Jackson fora do
+      domínio é recomendação do foundry (fora do registro): o domínio não precisa de anotação de serialização
+- [ ] Todo adapter de saída implementa uma `port/out`; nenhum use case injeta `JpaRepository`,
+      `RestClient` ou SDK de broker diretamente
+- [ ] Se a variante envolve SQS: fila tem DLQ + `RedrivePolicy`, e existe interceptor central de erro
+- [ ] Veredicto do agent `java-revisor` (modo `auditoria`) sem achados críticos
+
+## Gotchas (erros comuns)
+
+| Sintoma | Causa / correção |
+|---------|-------------------|
+| App não sobe: "Failed to configure a DataSource" | Incluiu `spring-boot-starter-data-jpa` sem o banco no ar. Suba o banco ou remova a dependência se não for usá-la. |
+| `mvnw.cmd` quebrado/falha no Windows | Use `mvn` diretamente em vez do wrapper. |
+| Plugin do Spring Boot não empacota `void main()` ("Unable to find main class" no `repackage`) | Use `public static void main(String[] args)` — o plugin 4.0.7 não reconhece o `void main()` do JDK 25 (verificado em 2026-10-06). |
+| Porta ocupada | Escolha uma porta livre ou pare o processo conflitante. |
+| Container web errado no log de startup | Confira se a exclusão do Tomcat + starter Jetty foi aplicada corretamente no `pom.xml`. |
+| `NoSuchBeanDefinitionException` para `ObjectMapper` (variantes SQS/Kafka com Jackson) | Spring Boot 4 usa Jackson 3 por padrão e não cria um `ObjectMapper` clássico automaticamente — declare o bean explicitamente. |
+| `mvn test` completo falha com `SdkClientException: Connection refused` | Variante com SQS exige o Floci rodando (`docker run -d -p 4566:4566 floci/floci:2.2.0`) e a fila já criada antes de rodar a suíte completa — não é bug. |
+| Renomeou só o `pom.xml` e o build quebra ou o nome sai errado em `/disponibilidade` | Renomeie também pacote/diretórios, `EsqueletoApplication` e `spring.application.name`. |
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [parametros.md](references/parametros.md) | Definir nome, variante, pasta, porta, profile, carga e container web (Tomcat/Jetty) |
+| [variante-rest.md](references/variante-rest.md) | Base pura ou REST sem infra: controllers, DTOs, erros, limites |
+| [variante-crud-banco.md](references/variante-crud-banco.md) | REST com banco: JPA, `port/out`, pool, paginação, `db` fora da readiness, update com `@Version` |
+| [variante-sqs-listener.md](references/variante-sqs-listener.md) | Consumir SQS (`sqs-listener`, `sqs-para-banco`): DLQ, interceptor, idempotência |
+| [variante-kafka-consumer.md](references/variante-kafka-consumer.md) | Consumir Kafka: `@KafkaListener`, `DefaultErrorHandler`, DLT |
+| [variante-ponte-sqs-kafka.md](references/variante-ponte-sqs-kafka.md) | Publicar no Kafka (`sqs-para-kafka`, `rest-para-kafka`): producer, confirmação, outbox |
+
+## Delegação
+
+Quando o pedido ocorrer dentro de um contexto de trabalho maior, a **geração** (passos 1–4) pode ser
+delegada ao agent `java-construtor`. A **validação final** (passo 5) é sempre responsabilidade do
+agent `java-revisor` (modo `auditoria`), independentemente de quem gerou os arquivos.
+
+## Quem aplica o quê
+
+| Tarefa | Quem | Skill |
+|---|---|---|
+| Gerar a aplicação (esqueleto + variante) | sessão principal ou `java-construtor` | esta skill |
+| Decidir camada, fronteiras e DDD | `java-construtor` | `arquitetura-limpa-java` |
+| DLQ, ack, interceptor de erro | `java-construtor` | `mensageria-sqs-kafka` |
+| Persistência e transações | `java-construtor` | `persistencia-jpa` |
+| Auditar o resultado | `java-revisor` (modo `auditoria`) | `revisao-de-codigo-java` |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/.dockerignore" bytes=25 sha256=ef8a79aecfbabfdd912d845b8c8a5184efb4550549d80d3ec3961419ab0e4e94 codificacao=texto quebra_final=sim
+target/
+.git/
+*.log
+.env
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/Dockerfile" bytes=1495 sha256=12e0198318eaed03617286c19acc9f414db7fc60bd0f29f8ac2b016640324bde codificacao=texto quebra_final=sim
+# Dockerfile multi-stage Java 25 — pronto para copiar. Fonte: skills/devops-cicd/assets/Dockerfile; cópia idêntica
+# em skills/criar-aplicacao-java/assets/esqueleto/Dockerfile (mantenha os dois iguais, byte a byte).
+# Stage 1: build
+FROM maven:3.9-eclipse-temurin-25 AS build
+WORKDIR /app
+COPY pom.xml .
+RUN mvn dependency:go-offline
+COPY src ./src
+# -DskipTests SÓ vale aqui porque o gate de CI (mvn clean verify) já executou os testes antes do build da imagem;
+# é a exceção prevista em TST-EVD-01 (empacotamento após gate). Sem gate de CI, remova -DskipTests.
+RUN mvn clean package -DskipTests
+
+# Stage 2: runtime — -jre-alpine já traz wget (busybox), necessário ao HEALTHCHECK.
+FROM eclipse-temurin:25-jre-alpine
+RUN addgroup -S app && adduser -S -G app app
+WORKDIR /app
+COPY --from=build /app/target/*.jar /app/app.jar
+USER app
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+  CMD wget -qO- http://localhost:8080/actuator/health/liveness || exit 1
+# Exec form (JSON): a JVM é o PID 1 e recebe o SIGTERM do orquestrador (JVM-SIG-01).
+# MaxRAMPercentage: heap como fração do limite de memória do container (JVM-MEM-01).
+# UseG1GC: abaixo de 2 CPUs ou 1792 MB a ergonomia escolheria SerialGC (JVM-GC-01).
+# ExitOnOutOfMemoryError: encerra no primeiro OOM para o orquestrador reiniciar, sem réplica zumbi (JVM-OOM-01).
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/pom.xml" bytes=2139 sha256=94696ef75d8f422029a1080eefac91e61b2c7614c53e5bc0ab4371808a10ed41 codificacao=texto quebra_final=sim
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- Esqueleto standalone: o parent traz o BOM e os plugins do Spring Boot 4 (nenhum pom agregador necessário). -->
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>4.0.7</version>
+        <relativePath/>
+    </parent>
+
+    <!-- RENOMEIE ao copiar: groupId, artifactId, name e o pacote br.com.exemplo.esqueleto (ver a skill criar-aplicacao-java). -->
+    <groupId>br.com.exemplo</groupId>
+    <artifactId>esqueleto-aplicacao</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <name>esqueleto-aplicacao</name>
+
+    <properties>
+        <java.version>25</java.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+        <!-- Bean Validation: @Valid e restrições em parâmetros viram 422 no ApiExceptionHandler (regra ERR-HTTP-01) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+        <!-- Probes /actuator/health/liveness e /readiness -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/EsqueletoApplication.java" bytes=531 sha256=d3c0d974cc0ddc742e3e5263a94fd7a901f84de4990cd4a71a3897d91607ae1d codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+/** Classe principal. RENOMEIE para {@code <Nome>Application} ao copiar o esqueleto. */
+@SpringBootApplication
+public class EsqueletoApplication {
+
+    // main clássico: o plugin do Spring Boot 4.0.7 não reconhece o "void main()" instance-main do JDK 25.
+    public static void main(String[] args) {
+        SpringApplication.run(EsqueletoApplication.class, args);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/application/usecase/ConsultarDisponibilidadeService.java" bytes=770 sha256=b3e2deaec7feb1ba2866258d855dfd1fa559c15f420b5e6aaebff4419576fc72 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.application.usecase;
+
+import br.com.exemplo.esqueleto.domain.model.Disponibilidade;
+import br.com.exemplo.esqueleto.domain.port.in.ConsultarDisponibilidadeUseCase;
+import br.com.exemplo.esqueleto.domain.port.out.IdentidadeAplicacaoPort;
+
+/** Caso de uso sem anotação de framework; o bean é declarado em {@code infrastructure/config}. */
+public class ConsultarDisponibilidadeService implements ConsultarDisponibilidadeUseCase {
+
+    private final IdentidadeAplicacaoPort identidade;
+
+    public ConsultarDisponibilidadeService(IdentidadeAplicacaoPort identidade) {
+        this.identidade = identidade;
+    }
+
+    @Override
+    public Disponibilidade consultar() {
+        return Disponibilidade.disponivel(identidade.nome());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/domain/exception/ApplicationException.java" bytes=321 sha256=0d25d25f7ec5dd4ab9cd766c5ee609d17cb7f808c3f642b3fafa3eccf9989b66 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.domain.exception;
+
+/** Falha inesperada da aplicação: o chamador não tem como corrigir (vira 500 na borda web). */
+public class ApplicationException extends RuntimeException {
+
+    public ApplicationException(String mensagem, Throwable causa) {
+        super(mensagem, causa);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/domain/exception/BusinessException.java" bytes=282 sha256=f8ca3555dd8c570b068ee08bccf65da97a53412724652c15b592758928b3ef50 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.domain.exception;
+
+/** Violação de regra de negócio: o chamador pode corrigir (vira 422 na borda web). */
+public class BusinessException extends RuntimeException {
+
+    public BusinessException(String mensagem) {
+        super(mensagem);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/domain/exception/DependenciaIndisponivelException.java" bytes=484 sha256=dc1f86d042956027716d7972c31c791a04e2c73a07c66accf6f1b64866bff531 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.domain.exception;
+
+/**
+ * Dependência externa não respondeu a tempo (banco, broker, API): degradação explícita, não falha da aplicação. Vira 503
+ * com {@code Retry-After} na borda web (ERR-HTTP-03), nunca 500. Preserve sempre a causa original.
+ */
+public class DependenciaIndisponivelException extends RuntimeException {
+
+    public DependenciaIndisponivelException(String mensagem, Throwable causa) {
+        super(mensagem, causa);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/domain/exception/NaoEncontradoException.java" bytes=393 sha256=a217faf3a49b33c0fb05e26a96ad645d1a665d945ba6e6f906b852f5bebd1924 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.domain.exception;
+
+/**
+ * Base dos "não encontrado" do domínio (ERR-EXC-01): estenda para cada recurso, ex.:
+ * {@code PedidoNaoEncontradoException extends NaoEncontradoException}. Vira 404 na borda web.
+ */
+public class NaoEncontradoException extends RuntimeException {
+
+    public NaoEncontradoException(String mensagem) {
+        super(mensagem);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/domain/model/Disponibilidade.java" bytes=349 sha256=e460b2ffbc025c62b6118f352588626a6b2395d939bb989ddd347f34cbe706dd codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.domain.model;
+
+/** Modelo puro do domínio: sem Spring, sem Jackson, sem JPA. */
+public record Disponibilidade(String aplicacao, StatusDisponibilidade status) {
+
+    public static Disponibilidade disponivel(String aplicacao) {
+        return new Disponibilidade(aplicacao, StatusDisponibilidade.DISPONIVEL);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/domain/model/StatusDisponibilidade.java" bytes=196 sha256=4b2e0bad0bd03733bb39a8945d3a6fe2ec0143acf8d7b021c368159d68a552e3 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.domain.model;
+
+/** Conjunto fechado de estados (QCJ-ENM-01): enum no domínio, nunca {@code String} livre. */
+public enum StatusDisponibilidade {
+    DISPONIVEL
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/domain/port/in/ConsultarDisponibilidadeUseCase.java" bytes=292 sha256=6cfac7ec21f1a6092159417dd6051eafc353cbae126b7264ecbaac9de093d39b codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.domain.port.in;
+
+import br.com.exemplo.esqueleto.domain.model.Disponibilidade;
+
+/** Porta de entrada (driving port): o adapter web chama isto, nunca o service concreto. */
+public interface ConsultarDisponibilidadeUseCase {
+
+    Disponibilidade consultar();
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/domain/port/out/IdentidadeAplicacaoPort.java" bytes=395 sha256=ccd188d471a1181cc7ecec7c00ea718e06d691875046fc498a2706593502f532 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.domain.port.out;
+
+/**
+ * Porta de saída (driven port): o que o domínio precisa do mundo externo. Aqui, o nome da aplicação, que vive na
+ * configuração (infraestrutura). Banco, fila e HTTP externo entram do mesmo jeito: interface aqui, adapter em
+ * {@code infrastructure} (EST-PRT-01).
+ */
+public interface IdentidadeAplicacaoPort {
+
+    String nome();
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/config/BeansConfig.java" bytes=1616 sha256=724b291fc5870b59ac740d41b8d1b96def8d38a1acb06d35d342ecd236ab6ac1 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.infrastructure.config;
+
+import br.com.exemplo.esqueleto.application.usecase.ConsultarDisponibilidadeService;
+import br.com.exemplo.esqueleto.domain.port.in.ConsultarDisponibilidadeUseCase;
+import br.com.exemplo.esqueleto.domain.port.out.IdentidadeAplicacaoPort;
+import br.com.exemplo.esqueleto.infrastructure.web.LimiteCorpoRequisicaoFilter;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+/** Composição: liga os casos de uso (application) às portas; é a camada que conhece o Spring. */
+@Configuration
+@EnableConfigurationProperties(HttpProperties.class)
+public class BeansConfig {
+
+    /** Única exceção ao "sem @Value": o nome da aplicação (spring.application.name) é propriedade do próprio Spring. */
+    @Bean
+    IdentidadeAplicacaoPort identidadeAplicacao(@Value("${spring.application.name}") String nomeAplicacao) {
+        return new IdentidadeAplicacaoSpring(nomeAplicacao);
+    }
+
+    @Bean
+    ConsultarDisponibilidadeUseCase consultarDisponibilidadeUseCase(IdentidadeAplicacaoPort identidade) {
+        return new ConsultarDisponibilidadeService(identidade);
+    }
+
+    /** Limite do corpo de toda requisição (JSON incluso): acima dele, 413 antes do controller. */
+    @Bean
+    LimiteCorpoRequisicaoFilter limiteCorpoRequisicaoFilter(HttpProperties propriedades) {
+        return new LimiteCorpoRequisicaoFilter(propriedades.limiteCorpo());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/config/HttpProperties.java" bytes=958 sha256=fdbe1d871941d8cd427da2ec0d080b2c4d7765aa66622b33e2f1216cde5e4174 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.infrastructure.config;
+
+import jakarta.validation.constraints.NotNull;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.util.unit.DataSize;
+import org.springframework.validation.annotation.Validated;
+
+/**
+ * Configuração da aplicação tipada e validada (CFG-PRP-01): sem {@code @Value} espalhado e sem valor padrão no código
+ * (CFG-DEF-01) — o valor vem do {@code application.yml}; se faltar, a aplicação falha ao subir.
+ *
+ * @param limiteCorpo limite real do corpo da requisição (JSON incluso); acima dele, 413 antes do controller
+ */
+@Validated
+@ConfigurationProperties(prefix = "app.http")
+public record HttpProperties(@NotNull DataSize limiteCorpo) {
+
+    public HttpProperties {
+        if (limiteCorpo != null && limiteCorpo.toBytes() <= 0) {
+            throw new IllegalArgumentException("app.http.limite-corpo deve ser positivo");
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/config/IdentidadeAplicacaoSpring.java" bytes=512 sha256=c66bd438ef2a591fdd0f1d0aff429535b2cc76d8594c63d24fa081f13b86906b codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.infrastructure.config;
+
+import br.com.exemplo.esqueleto.domain.port.out.IdentidadeAplicacaoPort;
+
+/** Adapter de saída: o nome vem de {@code spring.application.name} (a única leitura direta de {@code @Value}). */
+public class IdentidadeAplicacaoSpring implements IdentidadeAplicacaoPort {
+
+    private final String nome;
+
+    public IdentidadeAplicacaoSpring(String nome) {
+        this.nome = nome;
+    }
+
+    @Override
+    public String nome() {
+        return nome;
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/web/ApiExceptionHandler.java" bytes=8683 sha256=51f2ca5b922f4c4ec5c194aa800b5310338198b2a77d3efbc4c66156265334fb codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.infrastructure.web;
+
+import br.com.exemplo.esqueleto.domain.exception.ApplicationException;
+import br.com.exemplo.esqueleto.domain.exception.BusinessException;
+import br.com.exemplo.esqueleto.domain.exception.DependenciaIndisponivelException;
+import br.com.exemplo.esqueleto.domain.exception.NaoEncontradoException;
+import jakarta.validation.ConstraintViolationException;
+import java.util.Comparator;
+import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
+/**
+ * Ponto central de erro HTTP (RFC 9457 Problem Details), regras ERR-HTTP-01 e ERR-HTTP-02 (único lugar que monta erro HTTP; a única exceção é o 413 do filtro, ver
+ * {@link LimiteCorpoRequisicaoFilter}):
+ * <ul>
+ *   <li>422 para validação de campo ({@code @Valid}, restrição em parâmetro, {@link ConstraintViolationException}),
+ *       com a lista {@code campos} no corpo;</li>
+ *   <li>422 para regra de negócio ({@link BusinessException}), sem lista de campos;</li>
+ *   <li>400 para sintaxe (JSON ilegível, header ausente, tipo incompatível) — default herdado de
+ *       {@link ResponseEntityExceptionHandler}; 413 para corpo acima do limite;</li>
+ *   <li>503 com {@code Retry-After} para {@link DependenciaIndisponivelException} (ERR-HTTP-03);</li>
+ *   <li>404 para {@link NaoEncontradoException} (e rota inexistente, default herdado);</li>
+ *   <li>500 para qualquer falha técnica ({@link ApplicationException} ou exceção inesperada), sem vazar a causa:
+ *       a causa vai para o log com o stack trace (SEG-TRC-01).</li>
+ * </ul>
+ */
+@RestControllerAdvice
+public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    /** Campo inválido no corpo de erro: nome do campo/parâmetro e a mensagem da restrição. */
+    public record CampoInvalido(String campo, String mensagem) {}
+
+    private static final String DETALHE_VALIDACAO = "Requisição com campos inválidos";
+    private static final String DETALHE_INTERNO = "Erro interno";
+    /** Estimativa útil para o cliente tentar de novo; ajuste ao tempo típico de recuperação da dependência. */
+    private static final String RETRY_AFTER_SEGUNDOS = "5";
+
+    @ExceptionHandler(BusinessException.class)
+    public ProblemDetail negocio(BusinessException erro) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, erro.getMessage());
+    }
+
+    @ExceptionHandler(NaoEncontradoException.class)
+    public ProblemDetail naoEncontrado(NaoEncontradoException erro) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, erro.getMessage());
+    }
+
+    @ExceptionHandler(DependenciaIndisponivelException.class)
+    public ResponseEntity<ProblemDetail> indisponivel(DependenciaIndisponivelException erro) {
+        LOG.warn("Dependência indisponível: {}", erro.getMessage(), erro);
+        var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                "Serviço temporariamente indisponível; tente novamente.");
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, RETRY_AFTER_SEGUNDOS)
+                .body(problema);
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ProblemDetail violacao(ConstraintViolationException erro) {
+        var campos = erro.getConstraintViolations().stream()
+                .map(v -> new CampoInvalido(v.getPropertyPath().toString(), v.getMessage()))
+                .toList();
+        return validacao(campos);
+    }
+
+    /** {@code @Valid} no corpo: Bean Validation falhou num JSON bem formado → 422 (o default herdado seria 400). */
+    @Override
+    protected ResponseEntity<Object> handleMethodArgumentNotValid(MethodArgumentNotValidException erro,
+            HttpHeaders headers, HttpStatusCode status, WebRequest requisicao) {
+        var campos = erro.getBindingResult().getFieldErrors().stream()
+                .map(f -> new CampoInvalido(f.getField(), f.getDefaultMessage()))
+                .toList();
+        return handleExceptionInternal(erro, validacao(campos), headers, HttpStatus.UNPROCESSABLE_CONTENT, requisicao);
+    }
+
+    /**
+     * Restrição em parâmetro de método do controller (ex.: {@code @RequestParam @Min(1)}) → 422. Violação no valor de
+     * retorno é falha do servidor: mantém o default herdado (500).
+     */
+    @Override
+    protected ResponseEntity<Object> handleHandlerMethodValidationException(HandlerMethodValidationException erro,
+            HttpHeaders headers, HttpStatusCode status, WebRequest requisicao) {
+        if (erro.isForReturnValue()) {
+            return super.handleHandlerMethodValidationException(erro, headers, status, requisicao);
+        }
+        var campos = erro.getParameterValidationResults().stream()
+                .flatMap(resultado -> resultado.getResolvableErrors().stream()
+                        .map(e -> new CampoInvalido(resultado.getMethodParameter().getParameterName(),
+                                e.getDefaultMessage())))
+                .toList();
+        return handleExceptionInternal(erro, validacao(campos), headers, HttpStatus.UNPROCESSABLE_CONTENT, requisicao);
+    }
+
+    private static ProblemDetail validacao(List<CampoInvalido> campos) {
+        var problema = ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, DETALHE_VALIDACAO);
+        // ordem estável no corpo: facilita comparação em teste e leitura pelo cliente
+        var porCampo = Comparator.comparing(CampoInvalido::campo, Comparator.nullsLast(Comparator.<String>naturalOrder()));
+        problema.setProperty("campos", campos.stream().sorted(porCampo).toList());
+        return problema;
+    }
+
+    @ExceptionHandler(CorpoExcedidoException.class)
+    public ProblemDetail corpoExcedido(CorpoExcedidoException erro) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONTENT_TOO_LARGE, erro.getMessage());
+    }
+
+    /**
+     * O limite pode estourar no meio de um valor JSON; o Jackson embrulha a exceção da leitura e o Spring a entrega
+     * como corpo ilegível (400). Se a causa for o limite do corpo, a resposta correta é 413.
+     */
+    @Override
+    protected ResponseEntity<Object> handleHttpMessageNotReadable(HttpMessageNotReadableException erro,
+            HttpHeaders headers, HttpStatusCode status, WebRequest requisicao) {
+        for (Throwable causa = erro.getCause(); causa != null; causa = causa.getCause()) {
+            if (causa instanceof CorpoExcedidoException excedido) {
+                return handleExceptionInternal(erro, corpoExcedido(excedido), headers, HttpStatus.CONTENT_TOO_LARGE,
+                        requisicao);
+            }
+        }
+        return super.handleHttpMessageNotReadable(erro, headers, status, requisicao);
+    }
+
+    @ExceptionHandler(ApplicationException.class)
+    public ProblemDetail aplicacao(ApplicationException erro) {
+        // detalhe genérico de propósito: a causa vai para o log com stack trace, nunca para o cliente
+        LOG.error("Falha técnica da aplicação: {}", erro.getMessage(), erro);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, DETALHE_INTERNO);
+    }
+
+    /**
+     * Rede de segurança (ERR-HTTP-01): exceção não prevista vira 500 em Problem Details, sem classe, mensagem nem
+     * stack no corpo (SEG-TRC-01). As exceções do Spring MVC e as acima têm handler mais específico e não passam aqui.
+     * Este é o ponto central de decisão de erro: o único {@code catch} amplo (ERR-CAT-01) é o do framework que chama
+     * este método.
+     */
+    @ExceptionHandler(Exception.class)
+    public ProblemDetail inesperada(Exception erro) {
+        LOG.error("Exceção não prevista", erro);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, DETALHE_INTERNO);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/web/CorpoExcedidoException.java" bytes=364 sha256=6eed0e9c4974c4072799b27bd9c68fd46ace35110c94576e100cd45aa8a47c22 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.infrastructure.web;
+
+/** Corpo sem Content-Length passou do limite durante a leitura; vira 413 no {@link ApiExceptionHandler}. */
+public class CorpoExcedidoException extends RuntimeException {
+
+    public CorpoExcedidoException(long limiteBytes) {
+        super("Corpo da requisição acima de " + limiteBytes + " bytes");
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/web/DisponibilidadeController.java" bytes=776 sha256=dbd023d240113a9a142322a491c7c2ab44397e5452d44557b20a8eb44c03934e codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.infrastructure.web;
+
+import br.com.exemplo.esqueleto.domain.port.in.ConsultarDisponibilidadeUseCase;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/** Adapter de entrada: smoke test funcional. NÃO é probe — as probes são /actuator/health/liveness|readiness. */
+@RestController
+public class DisponibilidadeController {
+
+    private final ConsultarDisponibilidadeUseCase useCase;
+
+    public DisponibilidadeController(ConsultarDisponibilidadeUseCase useCase) {
+        this.useCase = useCase;
+    }
+
+    @GetMapping("/disponibilidade")
+    public DisponibilidadeResponse disponibilidade() {
+        return DisponibilidadeResponse.de(useCase.consultar());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/web/DisponibilidadeResponse.java" bytes=503 sha256=9f481d6c05345ac389c6a2e2623ef350933011d7ce518a0ee3c174c7af20721f codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.infrastructure.web;
+
+import br.com.exemplo.esqueleto.domain.model.Disponibilidade;
+
+/** DTO de resposta da borda (EST-DTO-01): imutável, separado do modelo de domínio, que não vaza para o contrato HTTP. */
+public record DisponibilidadeResponse(String aplicacao, String status) {
+
+    static DisponibilidadeResponse de(Disponibilidade disponibilidade) {
+        return new DisponibilidadeResponse(disponibilidade.aplicacao(), disponibilidade.status().name());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/web/LimiteCorpoRequisicaoFilter.java" bytes=6142 sha256=ece853b7514bade602928d9b1192679c05c1a0a89acf4fb8898dd42436806740 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto.infrastructure.web;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ReadListener;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletInputStream;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.util.unit.DataSize;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+/**
+ * Limite real do tamanho do corpo da requisição, JSON incluso.
+ *
+ * <p>O Tomcat do Spring Boot 4 não tem propriedade que limite corpo JSON: {@code server.tomcat.max-http-form-post-size}
+ * vale só para formulário ({@code application/x-www-form-urlencoded}) e {@code server.tomcat.max-swallow-size} só
+ * para o descarte do corpo de upload abortado. Por isso o limite fica aqui:
+ * <ul>
+ *   <li>{@code Content-Length} acima do limite → 413 em Problem Details, sem ler o corpo nem chegar ao controller;</li>
+ *   <li>corpo sem tamanho declarado (chunked) → bytes contados na leitura; ao passar do limite,
+ *       {@link CorpoExcedidoException} vira 413 no {@link ApiExceptionHandler}.</li>
+ * </ul>
+ * <p><b>Exceção deliberada a ERR-HTTP-02</b> (erro HTTP só no handler central): o filtro roda antes do Spring MVC, onde
+ * o {@code @RestControllerAdvice} não alcança, então o 413 por {@code Content-Length} é montado aqui, com o mesmo
+ * formato Problem Details do {@link ApiExceptionHandler}. O 413 por leitura (chunked) passa pelo handler central.
+ *
+ * Upload {@code multipart/*} não passa por aqui: tem limite próprio em {@code spring.servlet.multipart.max-file-size}
+ * e {@code max-request-size}, que pode ser maior que o limite de JSON.
+ */
+public class LimiteCorpoRequisicaoFilter extends OncePerRequestFilter {
+
+    private final long limiteBytes;
+
+    public LimiteCorpoRequisicaoFilter(DataSize limite) {
+        if (limite.toBytes() <= 0) {
+            throw new IllegalArgumentException("Limite do corpo deve ser positivo");
+        }
+        this.limiteBytes = limite.toBytes();
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest requisicao) {
+        String tipo = requisicao.getContentType();
+        return tipo != null && tipo.toLowerCase(Locale.ROOT).startsWith("multipart/");
+    }
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest requisicao, HttpServletResponse resposta, FilterChain cadeia)
+            throws ServletException, IOException {
+        long declarado = requisicao.getContentLengthLong();
+        if (declarado > limiteBytes) {
+            recusar(resposta);
+            return;
+        }
+        // Com Content-Length o servidor não entrega mais que o declarado; sem ele, o corpo é contado na leitura.
+        cadeia.doFilter(declarado >= 0 ? requisicao : new CorpoLimitado(requisicao, limiteBytes), resposta);
+    }
+
+    private void recusar(HttpServletResponse resposta) throws IOException {
+        resposta.setStatus(HttpStatus.CONTENT_TOO_LARGE.value());
+        resposta.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        resposta.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        resposta.getWriter().write("{\"type\":\"about:blank\",\"title\":\"Content Too Large\",\"status\":413,"
+                + "\"detail\":\"Corpo da requisição acima de " + limiteBytes + " bytes\"}");
+    }
+
+    /** Requisição sem Content-Length: o corpo passa por um contador que interrompe a leitura acima do limite. */
+    private static final class CorpoLimitado extends HttpServletRequestWrapper {
+        private final long limiteBytes;
+        private ServletInputStream corpo;
+
+        CorpoLimitado(HttpServletRequest requisicao, long limiteBytes) {
+            super(requisicao);
+            this.limiteBytes = limiteBytes;
+        }
+
+        @Override
+        public ServletInputStream getInputStream() throws IOException {
+            if (corpo == null) {
+                corpo = new EntradaLimitada(super.getInputStream(), limiteBytes);
+            }
+            return corpo;
+        }
+
+        @Override
+        public BufferedReader getReader() throws IOException {
+            String codificacao = getCharacterEncoding();
+            Charset charset = codificacao != null ? Charset.forName(codificacao) : StandardCharsets.UTF_8;
+            return new BufferedReader(new InputStreamReader(getInputStream(), charset));
+        }
+    }
+
+    private static final class EntradaLimitada extends ServletInputStream {
+        private final ServletInputStream origem;
+        private final long limiteBytes;
+        private long lidos;
+
+        EntradaLimitada(ServletInputStream origem, long limiteBytes) {
+            this.origem = origem;
+            this.limiteBytes = limiteBytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int lido = origem.read();
+            if (lido >= 0) {
+                contar(1);
+            }
+            return lido;
+        }
+
+        @Override
+        public int read(byte[] destino, int inicio, int tamanho) throws IOException {
+            int lidosAgora = origem.read(destino, inicio, tamanho);
+            if (lidosAgora > 0) {
+                contar(lidosAgora);
+            }
+            return lidosAgora;
+        }
+
+        private void contar(int quantidade) {
+            lidos += quantidade;
+            if (lidos > limiteBytes) {
+                throw new CorpoExcedidoException(limiteBytes);
+            }
+        }
+
+        @Override
+        public boolean isFinished() {
+            return origem.isFinished();
+        }
+
+        @Override
+        public boolean isReady() {
+            return origem.isReady();
+        }
+
+        @Override
+        public void setReadListener(ReadListener ouvinte) {
+            origem.setReadListener(ouvinte);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/resources/application-local.yml" bytes=327 sha256=12d0ee0f4e93363f32d293eabac775036fc9b162cf6fa6b99d516c2f70a59d8b codificacao=texto quebra_final=sim
+# Perfil local (spring.profiles.default): único lugar para valores de desenvolvimento (CFG-LOC-01).
+# Não repita aqui o que o application.yml base já define; o que for específico de produção vem de variável de ambiente
+# no manifest, sem placeholder com default (CFG-DEF-01).
+logging:
+  level:
+    br.com.exemplo: DEBUG
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/main/resources/application.yml" bytes=1719 sha256=c25ad1a76e1aa0736625b346642b6cedf68be061e86d5fd849c483e83882b692 codificacao=texto quebra_final=sim
+# Esqueleto: roda sem banco, fila ou broker. Cada variante (references/variante-*.md) acrescenta o que precisa.
+spring:
+  application:
+    name: esqueleto-aplicacao   # RENOMEIE ao copiar; aparece no corpo de /disponibilidade
+  profiles:
+    # Sem SPRING_PROFILES_ACTIVE o Spring usa 'local' (application-local.yml). Todo manifest de produção DEVE definir
+    # SPRING_PROFILES_ACTIVE explicitamente (CFG-PRF-01); valor de desenvolvimento só em application-local.yml (CFG-LOC-01).
+    default: local
+  lifecycle:
+    timeout-per-shutdown-phase: 30s   # graceful shutdown: termina requisições em voo antes de encerrar
+
+server:
+  port: 8080
+  shutdown: graceful
+  max-http-request-header-size: 16KB  # limites básicos de borda; ajuste conforme a carga esperada
+  tomcat:
+    max-http-form-post-size: 1MB      # só formulários (x-www-form-urlencoded); NÃO limita corpo JSON
+
+app:
+  http:
+    limite-corpo: 1MB                 # HttpProperties (@ConfigurationProperties + @Validated, sem default no código); LimiteCorpoRequisicaoFilter → 413
+
+# Logs estruturados (JSON, uma linha por evento) — ver monitoramento-java/assets/application-observabilidade.yml
+logging:
+  structured:
+    format:
+      console: logstash
+  level:
+    root: INFO
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info
+  endpoint:
+    health:
+      probes:
+        enabled: true        # liveness/readiness também fora do Kubernetes
+      group:
+        liveness:
+          include: livenessState    # só o processo; nunca banco, broker ou API externa
+        readiness:
+          include: readinessState   # só o que esta réplica pode perder; banco/broker compartilhados ficam fora (monitoramento-java)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/ApiExceptionHandlerTest.java" bytes=2854 sha256=d057e3645e1aafbfc6d788b9e73d59bcf35fe5bbf7911b218a4cc16e0ca65d88 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
+import br.com.exemplo.esqueleto.domain.exception.ApplicationException;
+import br.com.exemplo.esqueleto.domain.exception.BusinessException;
+import br.com.exemplo.esqueleto.domain.exception.DependenciaIndisponivelException;
+import br.com.exemplo.esqueleto.domain.exception.NaoEncontradoException;
+import br.com.exemplo.esqueleto.infrastructure.web.ApiExceptionHandler;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/** Contrato de erro: BusinessException vira 422; ApplicationException vira 500 sem vazar a causa. */
+class ApiExceptionHandlerTest {
+
+    private final ApiExceptionHandler handler = new ApiExceptionHandler();
+
+    @Test
+    @DisplayName("BusinessException mapeia para 422 com a mensagem de negócio")
+    void negocio() {
+        var problema = handler.negocio(new BusinessException("saldo insuficiente"));
+        assertEquals(422, problema.getStatus());
+        assertEquals("saldo insuficiente", problema.getDetail());
+    }
+
+    @Test
+    @DisplayName("ApplicationException mapeia para 500 sem expor a causa")
+    void aplicacao() {
+        var problema = handler
+                .aplicacao(new ApplicationException("falha ao gravar", new IllegalStateException("segredo")));
+        assertEquals(500, problema.getStatus());
+        assertFalse(problema.getDetail().contains("segredo"));
+    }
+
+    @Test
+    @DisplayName("NaoEncontradoException mapeia para 404 com a mensagem do domínio")
+    void naoEncontrado() {
+        var problema = handler.naoEncontrado(new NaoEncontradoException("pedido 42 não encontrado"));
+        assertEquals(404, problema.getStatus());
+        assertEquals("pedido 42 não encontrado", problema.getDetail());
+    }
+
+    @Test
+    @DisplayName("Exceção inesperada mapeia para 500 genérico, sem classe nem mensagem da causa")
+    void inesperada() {
+        var problema = handler.inesperada(new NullPointerException("segredo interno"));
+        assertEquals(500, problema.getStatus());
+        assertEquals("Erro interno", problema.getDetail());
+        assertFalse(problema.getDetail().contains("segredo"));
+        assertFalse(problema.getDetail().contains("NullPointerException"));
+    }
+
+    @Test
+    @DisplayName("DependenciaIndisponivelException mapeia para 503 com Retry-After e sem expor a causa")
+    void dependenciaIndisponivel() {
+        var resposta = handler.indisponivel(new DependenciaIndisponivelException("kafka sem ack", new IllegalStateException("broker-secreto")));
+        assertEquals(503, resposta.getStatusCode().value());
+        assertEquals("5", resposta.getHeaders().getFirst("Retry-After"));
+        assertFalse(resposta.getBody().getDetail().contains("broker-secreto"));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/ContratoErroValidacaoTest.java" bytes=8129 sha256=c9b13b2b97d866f9a3fa0ab51087e202cfb2c2f127c39433251980fab352c899 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import br.com.exemplo.esqueleto.domain.exception.BusinessException;
+import jakarta.validation.ConstraintViolationException;
+import jakarta.validation.Valid;
+import jakarta.validation.Validation;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Contrato de erro da regra ERR-HTTP-01: 422 para validação de campo (com a lista de campos) e para regra de
+ * negócio (sem lista de campos); 400 para sintaxe (JSON ilegível, header ausente, tipo incompatível).
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(ContratoErroValidacaoTest.ContratoController.class)
+class ContratoErroValidacaoTest {
+
+    record CriarItemRequest(@NotBlank String nome) {}
+
+    record Item(@NotBlank String nome) {}
+
+    /** Endpoints de teste: o esqueleto não tem POST de negócio. */
+    @RestController
+    static class ContratoController {
+        @PostMapping("/itens")
+        String criar(@Valid @RequestBody CriarItemRequest request) {
+            return request.nome();
+        }
+
+        @GetMapping("/itens")
+        String listar(@RequestParam @Min(1) int pagina) {
+            return "pagina " + pagina;
+        }
+
+        @GetMapping("/itens/protegido")
+        String protegido(@RequestHeader("X-Tenant") String tenant) {
+            return tenant;
+        }
+
+        @GetMapping("/itens/negocio")
+        String negocio() {
+            throw new BusinessException("estoque insuficiente");
+        }
+
+        /** Falha não prevista: deve virar 500 em Problem Details, sem vazar a mensagem da causa. */
+        @GetMapping("/itens/inesperado")
+        String inesperado() {
+            throw new IllegalStateException("segredo-interno-123");
+        }
+
+        /** Valor de retorno inválido é falha do servidor, não do cliente. */
+        @GetMapping("/itens/retorno")
+        @NotBlank
+        String retorno() {
+            return "";
+        }
+
+        /** Simula validação de método na camada de serviço (@Validated), que lança ConstraintViolationException. */
+        @GetMapping("/itens/servico")
+        String servico() {
+            try (var fabrica = Validation.buildDefaultValidatorFactory()) {
+                var violacoes = fabrica.getValidator().validate(new Item(""));
+                throw new ConstraintViolationException(violacoes);
+            }
+        }
+    }
+
+    @LocalServerPort
+    int porta;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    private HttpResponse<String> enviar(HttpRequest.Builder requisicao) throws Exception {
+        return http.send(requisicao.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest.Builder em(String caminho) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho));
+    }
+
+    private HttpResponse<String> postarJson(String corpo) throws Exception {
+        return enviar(em("/itens").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(corpo)));
+    }
+
+    private static void assertProblemDetails(HttpResponse<String> resposta) {
+        assertTrue(resposta.headers().firstValue("Content-Type").orElse("").startsWith("application/problem+json"),
+                () -> "Content-Type: " + resposta.headers().firstValue("Content-Type"));
+    }
+
+    @Test
+    @DisplayName("campo obrigatório ausente no JSON válido responde 422 com o campo listado")
+    void campoInvalidoNoCorpo() throws Exception {
+        var resposta = postarJson("{\"nome\":\"\"}");
+        assertEquals(422, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+        assertTrue(resposta.body().contains("\"campos\""), resposta::body);
+        assertTrue(resposta.body().contains("\"nome\""), resposta::body);
+    }
+
+    @Test
+    @DisplayName("restrição em parâmetro de método violada responde 422")
+    void parametroInvalido() throws Exception {
+        var resposta = enviar(em("/itens?pagina=0").GET());
+        assertEquals(422, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+        assertTrue(resposta.body().contains("\"campos\""), resposta::body);
+    }
+
+    @Test
+    @DisplayName("ConstraintViolationException da camada de serviço responde 422")
+    void violacaoNoServico() throws Exception {
+        var resposta = enviar(em("/itens/servico").GET());
+        assertEquals(422, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+        assertTrue(resposta.body().contains("\"campos\""), resposta::body);
+    }
+
+    @Test
+    @DisplayName("valor de retorno inválido responde 500 sem lista de campos (erro do servidor)")
+    void retornoInvalido() throws Exception {
+        var resposta = enviar(em("/itens/retorno").GET());
+        assertEquals(500, resposta.statusCode(), resposta::body);
+        assertFalse(resposta.body().contains("\"campos\""), resposta::body);
+    }
+
+    @Test
+    @DisplayName("exceção não prevista responde 500 em Problem Details sem vazar a causa")
+    void excecaoInesperada() throws Exception {
+        var resposta = enviar(em("/itens/inesperado").GET());
+        assertEquals(500, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+        assertFalse(resposta.body().contains("segredo-interno-123"), resposta::body);
+        assertFalse(resposta.body().contains("IllegalStateException"), resposta::body);
+        assertTrue(resposta.body().contains("Erro interno"), resposta::body);
+    }
+
+    @Test
+    @DisplayName("rota inexistente continua 404 (a rede de segurança 500 não engole erros do Spring MVC)")
+    void rotaInexistente() throws Exception {
+        var resposta = enviar(em("/nao-existe").GET());
+        assertEquals(404, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+    }
+
+    @Test
+    @DisplayName("JSON malformado responde 400")
+    void jsonMalformado() throws Exception {
+        var resposta = postarJson("{\"nome\": ");
+        assertEquals(400, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+    }
+
+    @Test
+    @DisplayName("header obrigatório ausente responde 400")
+    void headerAusente() throws Exception {
+        var resposta = enviar(em("/itens/protegido").GET());
+        assertEquals(400, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+    }
+
+    @Test
+    @DisplayName("tipo incompatível em parâmetro responde 400")
+    void tipoIncompativel() throws Exception {
+        var resposta = enviar(em("/itens?pagina=abc").GET());
+        assertEquals(400, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+    }
+
+    @Test
+    @DisplayName("BusinessException responde 422 sem lista de campos")
+    void regraDeNegocio() throws Exception {
+        var resposta = enviar(em("/itens/negocio").GET());
+        assertEquals(422, resposta.statusCode(), resposta::body);
+        assertProblemDetails(resposta);
+        assertTrue(resposta.body().contains("estoque insuficiente"), resposta::body);
+        assertFalse(resposta.body().contains("\"campos\""), resposta::body);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/EsqueletoApplicationTest.java" bytes=1726 sha256=cc48592ec47cbc71686a73cee526b7e91724128785e199ebfd819c048528bb63 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+
+/** Prova que o esqueleto sobe sem infra externa e responde smoke test e probes. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class EsqueletoApplicationTest {
+
+    @LocalServerPort
+    int porta;
+
+    private HttpResponse<String> get(String caminho) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho)).GET().build();
+        return HttpClient.newHttpClient().send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    @DisplayName("GET /disponibilidade responde 200 com o nome da aplicação e status DISPONIVEL")
+    void disponibilidade() throws Exception {
+        var resposta = get("/disponibilidade");
+        assertEquals(200, resposta.statusCode());
+        assertTrue(resposta.body().contains("\"aplicacao\":\"esqueleto-aplicacao\""), resposta.body());
+        assertTrue(resposta.body().contains("\"status\":\"DISPONIVEL\""), resposta.body());
+    }
+
+    @Test
+    @DisplayName("Probes liveness e readiness do Actuator respondem 200")
+    void probes() throws Exception {
+        assertEquals(200, get("/actuator/health/liveness").statusCode());
+        assertEquals(200, get("/actuator/health/readiness").statusCode());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/LimiteCorpoRequisicaoTest.java" bytes=5169 sha256=5b47d60d478bbf239c2f41388a2abd164416a31c26d2eebec8826fb2f77c2135 codificacao=texto quebra_final=sim
+package br.com.exemplo.esqueleto;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublisher;
+import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+/** Prova que o limite do corpo vale para JSON: com Content-Length e sem ele (chunked), acima do limite → 413. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "app.http.limite-corpo=16KB")
+@Import(LimiteCorpoRequisicaoTest.EcoController.class)
+class LimiteCorpoRequisicaoTest {
+
+    /** Endpoint de teste que lê o corpo JSON (o esqueleto não tem POST de negócio). */
+    @RestController
+    static class EcoController {
+        @PostMapping("/eco")
+        Map<String, Object> eco(@RequestBody Map<String, Object> corpo) {
+            return corpo;
+        }
+
+        @PostMapping("/upload")
+        long upload(@RequestParam("arquivo") MultipartFile arquivo) {
+            return arquivo.getSize();
+        }
+    }
+
+    @LocalServerPort
+    int porta;
+
+    private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+
+    private static String json(int tamanhoTexto) {
+        return "{\"texto\":\"" + "a".repeat(tamanhoTexto) + "\"}";
+    }
+
+    private HttpResponse<String> postar(BodyPublisher corpo) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://localhost:" + porta + "/eco"))
+                .header("Content-Type", "application/json")
+                .POST(corpo)
+                .build();
+        return http.send(req, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Sem tamanho conhecido de antemão, o HttpClient envia o corpo chunked, sem Content-Length. */
+    private static BodyPublisher chunked(String corpo) {
+        byte[] bytes = corpo.getBytes(StandardCharsets.UTF_8);
+        return BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(bytes));
+    }
+
+    @Test
+    @DisplayName("Corpo JSON dentro do limite chega ao controller, com e sem Content-Length")
+    void dentroDoLimite() throws Exception {
+        assertEquals(200, postar(BodyPublishers.ofString(json(100))).statusCode());
+        assertEquals(200, postar(chunked(json(100))).statusCode());
+    }
+
+    @Test
+    @DisplayName("Content-Length acima do limite devolve 413 em Problem Details antes do controller")
+    void contentLengthAcimaDoLimite() throws Exception {
+        var resposta = postar(BodyPublishers.ofString(json(64_000)));
+        assertEquals(413, resposta.statusCode());
+        assertTrue(resposta.headers().firstValue("Content-Type").orElse("").startsWith("application/problem+json"));
+        assertTrue(resposta.body().contains("\"status\":413"), resposta.body());
+    }
+
+    @Test
+    // 64 KB num único campo string: o limite estoura no meio do valor, dentro do deserializer do Jackson, que
+    // embrulha a exceção (WRAP_EXCEPTIONS) em HttpMessageNotReadableException; mesmo assim a resposta é 413.
+    @DisplayName("Corpo chunked acima do limite é interrompido na leitura e devolve 413")
+    void chunkedAcimaDoLimite() throws Exception {
+        var resposta = postar(chunked(json(64_000)));
+        assertEquals(413, resposta.statusCode());
+        assertTrue(resposta.body().contains("\"status\":413"), resposta.body());
+    }
+
+    @Test
+    @DisplayName("Upload multipart acima do limite de JSON segue para o limite próprio do multipart")
+    void multipartUsaLimiteProprio() throws Exception {
+        String fronteira = "fronteira-teste";
+        String corpo = "--" + fronteira + "\r\n"
+                + "Content-Disposition: form-data; name=\"arquivo\"; filename=\"a.txt\"\r\n"
+                + "Content-Type: text/plain\r\n\r\n"
+                + "a".repeat(64_000) + "\r\n--" + fronteira + "--\r\n";
+        var req = HttpRequest.newBuilder(URI.create("http://localhost:" + porta + "/upload"))
+                .header("Content-Type", "multipart/form-data; boundary=" + fronteira)
+                .POST(BodyPublishers.ofString(corpo))
+                .build();
+        var resposta = http.send(req, HttpResponse.BodyHandlers.ofString());
+        // 64 KB > limite de JSON (16 KB), mas < spring.servlet.multipart.max-file-size (padrão 1MB): aceito.
+        assertEquals(200, resposta.statusCode(), resposta.body());
+        assertEquals("64000", resposta.body());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/CheckoutApplication.java" bytes=8689 sha256=bb4a234a32461c6079f3cb26d5f5044d940ae7368e3c12a0c6943e23425dc9c9 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RestController;
+
+import javax.sql.DataSource;
+import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLTransientConnectionException;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Caso executável integrado (estudo de checkout): admissão limitada com 503 + Retry-After, deadline, idempotência
+ * transacional com outbox, métricas de proteção e probes. Uma única aplicação; o desenho completo e as alternativas
+ * estão em design-system-architecture → estudos de caso.
+ *
+ * <p><b>ESTUDO ILUSTRATIVO — não copie como padrão de produção.</b> O padrão está em {@code assets/esqueleto}. Onde este
+ * arquivo diverge das regras de time (registro {@code checklist-*.md}):
+ * <ul>
+ *   <li>o controller concentra orquestração e declara {@code @ExceptionHandler} locais, sem
+ *       {@code @RestControllerAdvice} central (EST-CAM-01, ERR-HTTP-02);</li>
+ *   <li>{@code pagamento.autorizar()} roda <b>antes</b> de gravar a idempotência: um reenvio com a mesma
+ *       {@code Idempotency-Key} reautoriza o pagamento (RES-IDP-01; o correto é registrar PENDENTE, chamar o provedor
+ *       e só então gravar o resultado);</li>
+ *   <li>o timeout do provedor não deriva do {@code DEADLINE} restante; o deadline só limita a admissão
+ *       (RES-ESP-01, RES-TMO-01);</li>
+ *   <li>{@code @RequestBody} sem {@code @Valid} nem Bean Validation (ERR-VAL-01);</li>
+ *   <li>{@code @Value} com default em {@code checkout.capacidade} e {@code checkout.pagamento.latencia}: aceitável só
+ *       neste laboratório (CFG-DEF-01, CFG-PRP-01);</li>
+ *   <li>{@code /disponibilidade} devolve {@code Map} com status literal (EST-DTO-01, QCJ-ENM-01) e não há handler 500
+ *       genérico; {@code IllegalArgumentException} vira 422 para qualquer origem (ERR-EXC-01, ERR-HTTP-01).</li>
+ * </ul>
+ */
+@SpringBootApplication(proxyBeanMethods = false)
+public class CheckoutApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(CheckoutApplication.class, args);
+    }
+
+    /** Porta de saída para o provedor de pagamento (simulado neste exemplo). */
+    @FunctionalInterface
+    public interface ProvedorPagamento {
+        void autorizar() throws Exception;
+    }
+
+    public record PedidoRequest(long centavos) {}
+
+    public record PedidoResponse(String id) {}
+
+    @Bean
+    ProcessadorIdempotente processadorIdempotente(DataSource banco) throws SQLException {
+        var processador = new ProcessadorIdempotente(banco);
+        processador.preparar();
+        return processador;
+    }
+
+    /** Capacidade de requisições simultâneas por instância (somar réplicas no orçamento do banco). */
+    @Bean
+    AdmissaoPorPrioridade admissao(@Value("${checkout.capacidade:16}") int capacidade) {
+        return new AdmissaoPorPrioridade(capacidade, 0, Duration.ofMillis(5));
+    }
+
+    @Bean
+    MetricasProtecao metricasProtecao(MeterRegistry registro) {
+        return new MetricasProtecao(registro, Set.of("criar-pedido"), Set.of("pagamentos"));
+    }
+
+    /** Latência simulada do provedor: só para laboratório (ensaio de carga), nunca default de produção. */
+    @Bean
+    ProvedorPagamento provedorPagamento(@Value("${checkout.pagamento.latencia:0ms}") Duration latencia) {
+        return () -> {
+            if (!latencia.isZero()) Thread.sleep(latencia);
+        };
+    }
+
+    @RestController
+    static class PedidosController {
+        private static final Duration DEADLINE = Duration.ofSeconds(2);
+
+        private final AdmissaoPorPrioridade admissao;
+        private final MetricasProtecao metricas;
+        private final ProvedorPagamento pagamento;
+        private final ProcessadorIdempotente processador;
+
+        PedidosController(AdmissaoPorPrioridade admissao, MetricasProtecao metricas, ProvedorPagamento pagamento,
+                          ProcessadorIdempotente processador) {
+            this.admissao = admissao;
+            this.metricas = metricas;
+            this.pagamento = pagamento;
+            this.processador = processador;
+        }
+
+        @PostMapping("/pedidos")
+        ResponseEntity<PedidoResponse> criar(@RequestHeader("Idempotency-Key") String chave,
+                                             @RequestHeader("X-Tenant") String tenant,
+                                             @RequestBody PedidoRequest pedido) throws Exception {
+            // X-Tenant simplifica o exemplo; em produção o tenant vem do token autenticado.
+            String id = metricas.medir("criar-pedido", () -> {
+                // Admissão dentro da medição: rejeição entra no denominador do SLI.
+                try (var permissao = admissao.admitir(AdmissaoPorPrioridade.Prioridade.CRITICA, DEADLINE)) {
+                    pagamento.autorizar();
+                    metricas.tentativa("pagamentos", true);
+                    return processador.processar(tenant, chave, pedido.centavos());
+                }
+            });
+            return ResponseEntity.status(HttpStatus.CREATED).body(new PedidoResponse(id));
+        }
+
+        @GetMapping("/disponibilidade")
+        Map<String, String> disponibilidade() {
+            return Map.of("aplicacao", "checkout", "status", "DISPONIVEL");
+        }
+
+        @ExceptionHandler(AdmissaoPorPrioridade.Rejeitada.class)
+        ResponseEntity<ProblemDetail> saturado(AdmissaoPorPrioridade.Rejeitada rejeicao) {
+            var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Checkout temporariamente sem capacidade; tente novamente.");
+            problema.setProperty("motivo", rejeicao.motivo().name());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "1").body(problema);
+        }
+
+        /**
+         * Banco fora (o mesmo para todas as réplicas, por isso fora da readiness): degradação explícita com 503 +
+         * Retry-After em Problem Details. Timeout do pool (Hikari) e conexão recusada chegam como estas exceções.
+         */
+        @ExceptionHandler({SQLTransientConnectionException.class, SQLNonTransientConnectionException.class})
+        ResponseEntity<ProblemDetail> bancoIndisponivel(SQLException erro) {
+            var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Checkout temporariamente indisponível; tente novamente.");
+            problema.setProperty("motivo", "DEPENDENCIA_INDISPONIVEL");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5").body(problema);
+        }
+
+        @ExceptionHandler(ProcessadorIdempotente.ConflitoDeChave.class)
+        ResponseEntity<ProblemDetail> conflito(ProcessadorIdempotente.ConflitoDeChave conflito) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Idempotency-Key reutilizada com outro payload."));
+        }
+
+        @ExceptionHandler(IllegalArgumentException.class)
+        ResponseEntity<ProblemDetail> invalido(IllegalArgumentException erro) {
+            // 422 (RFC 9110: "Unprocessable Content").
+            return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
+                    .body(ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, "Pedido inválido."));
+        }
+
+        @ExceptionHandler(MissingRequestHeaderException.class)
+        ResponseEntity<ProblemDetail> cabecalhoAusente(MissingRequestHeaderException erro) {
+            return ResponseEntity.badRequest()
+                    .body(ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Cabeçalho obrigatório ausente: " + erro.getHeaderName()));
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/criar-aplicacao-java/assets/exemplos/CheckoutApplicationTest.java" bytes=8567 sha256=23ca41099c59f5e6d688a40fa6e7bdca4b64febfcc5394d2c7714ba3e0cf900e codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
