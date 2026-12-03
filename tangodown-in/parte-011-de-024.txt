@@ -1,0 +1,1901 @@
+#@@TANGODOWN PARTE 11/24
+// Codifica um id numérico (de um bloco reservado por instância) em base62.
+static String base62(long valor) {
+    final String alfabeto = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    var codigo = new StringBuilder();
+    do {
+        codigo.append(alfabeto.charAt((int) (valor % 62)));
+        valor /= 62;
+    } while (valor > 0);
+    return codigo.reverse().toString();
+}
+```
+
+**Alternativa simples.** Um PostgreSQL com índice no código + cache local Caffeine atende dezenas de milhares de
+redirects/s para catálogos que cabem em memória; só particione quando o volume exigir.
+
+**Trade-offs.** Ids sequenciais são enumeráveis (privacidade); aleatórios exigem tratamento de colisão. 301 é
+cacheado pelo navegador (menos carga, perde métricas); 302 mantém métricas.
+
+**Falhas e proteções.** Cache fora → recomputação limitada ao orçamento do banco (`CacheProtegido`); hot link
+viral → cache local L1 + TTL com jitter; abuso de criação → quota por identidade (429); links maliciosos →
+validação/lista de bloqueio. Cliques: fila limitada com descarte **amostrado** aceitável (é telemetria, não
+negócio).
+
+**Validação.** Teste de colisão sob concorrência (restrição única), carga de leitura com cache frio e quente,
+queda do cache com banco limitado.
+
+---
+
+## 2. Chat (mensageria em tempo real)
+
+**Requisitos.** Mensagens 1:1 e em grupo, ordem por conversa, entrega a quem está online, histórico, indicador de
+presença. Entrega p99 < 500 ms para online; nenhuma mensagem perdida após confirmação ao remetente.
+
+**Estimativas.** 10 M usuários ativos/dia, 50 mensagens/usuário/dia ≈ 5.800 msg/s (pico 30.000/s); 1 M conexões
+WebSocket simultâneas → ~20 k conexões por instância ⇒ ~50 instâncias de gateway (com folga).
+
+**Componentes.** Gateway WebSocket (Java, virtual threads) mantém conexões; serviço de mensagens persiste e
+publica no Kafka particionado por `conversaId` (ordem por conversa); fan-out para gateways onde os destinatários
+estão conectados (registro de presença em Redis com TTL).
+
+**Ordem e reconexão.** Cada mensagem recebe sequência por conversa ao ser persistida. O cliente envia a última
+sequência vista ao reconectar e o servidor reenvia o intervalo faltante (resync), em vez de confiar na ordem de
+chegada pela rede.
+
+```java
+// Buffer de saída por conexão LIMITADO: cliente lento é desconectado (e fará resync), não derruba o gateway.
+final class ConexaoCliente {
+    private final FilaLimitada<MensagemChat> saida = new FilaLimitada<>(256);
+
+    boolean entregar(MensagemChat mensagem) {
+        if (saida.oferecer(mensagem) == FilaLimitada.Admissao.ACEITO) return true;
+        fechar("cliente lento: buffer de saída cheio"); // o cliente reconecta e pede o que faltou
+        return false;
+    }
+
+    void fechar(String motivo) { /* fecha o WebSocket com código de política e registra métrica */ }
+}
+```
+
+**Alternativa simples.** Long polling + banco relacional com sequência por conversa atende milhares de usuários
+sem gateway dedicado nem broker.
+
+**Trade-offs.** Ordem global é cara e desnecessária: ordem **por conversa** basta. Grupos enormes geram fan-out
+caro: limite tamanho de grupo ou trate como canal (pull).
+
+**Falhas e proteções.** Gateway reinicia → milhares reconectam juntos: reconexão com backoff + jitter e admissão
+de handshake; consumidor lento no Kafka → pausa por partição (lag no broker, memória estável); idempotência pela
+chave da mensagem do cliente (reenvio após timeout não duplica).
+
+**Validação.** Teste de reconexão com resync; cliente lento não afeta os demais; tempestade de reconexão limitada;
+duplicata de envio não duplica mensagem.
+
+---
+
+## 3. Feed de rede social
+
+**Requisitos.** Timeline com posts de quem o usuário segue, ordem aproximada por tempo/relevância, leitura p99 <
+200 ms; atraso de alguns segundos aceitável.
+
+**Estimativas.** 200 M usuários, 500 M leituras de feed/dia (~5.800/s, pico 50.000/s), 50 M posts/dia (~600/s).
+Seguidores: mediana 200, celebridades com 50 M.
+
+**Componentes.** Fan-out na escrita (push) para usuários comuns: ao publicar, o id do post é inserido nas
+timelines materializadas (Redis sorted set limitado aos N mais recentes). Fan-out na leitura (pull) para contas
+com muitos seguidores: o feed mescla a timeline materializada com posts recentes das celebridades seguidas.
+
+```java
+// Timeline materializada limitada: mantém só os 800 mais recentes por usuário (memória previsível).
+void inserirNaTimeline(UnifiedJedis redis, String usuarioId, String postId, long epochMillis) {
+    String chave = "feed:timeline:" + usuarioId;
+    redis.zadd(chave, epochMillis, postId);
+    redis.zremrangeByRank(chave, 0, -801);
+}
+```
+
+**Alternativa simples.** Pull puro com consulta indexada (posts dos seguidos, ordenados por data, com cache curto)
+atende bases pequenas sem pipeline de fan-out.
+
+**Trade-offs.** Push: leitura barata, escrita amplificada (1 post × seguidores). Pull: escrita barata, leitura cara.
+Híbrido por número de seguidores equilibra os dois. Consistência eventual aceita e declarada.
+
+**Falhas e proteções.** Hot key (celebridade) → pull + cache; fan-out atrasado → lag observado e workers
+escaláveis com teto do downstream; replay de fan-out idempotente (inserir o mesmo post duas vezes é inócuo no
+sorted set).
+
+**Validação.** Carga com distribuição de seguidores realista (cauda longa), lag de fan-out medido, hot key sem
+saturar uma partição.
+
+---
+
+## 4. E-commerce em alta escala (checkout) — caso executável
+
+**Requisitos.** Criar pedido sem cobrança duplicada; consulta de catálogo pode ficar alguns segundos
+desatualizada; checkout 99,9% bem-sucedido em 30 dias; p99 < 300 ms em carga nominal. Em pico (lançamento), é
+preferível rejeitar rápido parte dos pedidos a degradar todos.
+
+**Estimativas.** Média 50 pedidos/s, pico 400/s por 15 min; item 2 KiB; 6 réplicas × pool de 20 = 120 conexões
+≤ orçamento do banco.
+
+**Componentes.** Checkout Java/Spring Boot com admissão limitada (503 + `Retry-After`), deadline por requisição,
+idempotência transacional (chave + tenant + payload) com outbox na mesma transação, relay em taxa limitada para o
+Kafka; catálogo com cache protegido; pagamento atrás de deadline e bulkhead.
+
+**Alternativa simples.** Monólito modular com PostgreSQL e outbox — é o que o exemplo implementa. Microsserviços
+só quando times/escala exigirem.
+
+**Trade-offs.** Rejeitar no pico (perda de vendas controlada e medida) × aceitar tudo (latência explode e todos
+falham). Outbox dá at-least-once: consumidores deduplicam.
+
+**Falhas e proteções.** Provedor lento → deadline, sem retenção de conexão; banco saturado → pool limitado +
+rejeição; broker fora → eventos ficam na outbox; repetição do cliente → mesma resposta; pico → admissão.
+
+**Validação executada.** Aplicação:
+[CheckoutApplication](../assets/exemplos/CheckoutApplication.java)
+com [CheckoutApplicationTest](../assets/exemplos/CheckoutApplicationTest.java)
+(idempotência, conflito 409, 400/422, 503 rápido com `Retry-After` e métrica de rejeição, probes). Ensaio de carga
+em Java: [CheckoutSobCargaSimulation](../assets/exemplos/CheckoutSobCargaSimulation.java)
+com [CheckoutSobCargaSimulationCargaIT](../assets/exemplos/CheckoutSobCargaSimulationCargaIT.java)
+(baseline, rampa, pico acima da capacidade, retorno). Registre o resultado no relatório do projeto
+— números de laboratório, não SLO.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/nfr-checklist.md" bytes=4897 sha256=fbf83dcf86d29a7b814ee746bf77fc1e93dfc37f25ef4d54286b8a984c46be9d codificacao=texto quebra_final=sim
+# Checklist de requisitos não funcionais
+
+NFR não é lista de tecnologias. Escreva cada requisito como **critério observável**: cenário, carga,
+fronteira medida, resultado esperado e como medir. Hipótese sem medição fica rotulada, com dono.
+
+| Área | Perguntas | Evidência |
+|---|---|---|
+| Performance | Taxa média/pico **e duração**, distribuição de latência por operação, payload típico e máximo? | Perfil de carga; p50/p95/p99 sob carga representativa |
+| Capacidade | CPU/memória, concorrência (Lei de Little), pool somado das réplicas, fila por itens/bytes/idade? | Orçamento por instância e agregado; teste de saturação |
+| Sobrecarga | Quem reduz a produção? Quando rejeitar (429/503), pausar, persistir ou degradar? | Teste com carga acima da capacidade: limites respeitados, rejeição visível |
+| Disponibilidade | SLI (numerador/denominador), SLO, janela, exclusões; por tempo ou por requisição? | Orçamento de erro e alerta por burn rate |
+| Latência/deadline | Deadline ponta a ponta e por salto; quem é dono do retry? | Orçamento de tempo documentado; teste de dependência lenta |
+| Confiabilidade | Efeito desconhecido, duplicidade, ordem, retenção, DLQ, RTO/RPO? | Teste de duplicata, replay, restore e reconciliação |
+| Segurança | Identidade, autorização, tenant, TLS/mTLS, segredos, limites por identidade, abuso de recursos? | Modelo de ameaça; teste de fronteira e de abuso |
+| Dados | Consistência por operação, staleness tolerado, atraso de réplica, migração, privacidade? | Contrato de dados; teste transacional e de migração |
+| Operação | On-call, runbook, probes, drenagem, rollout/rollback, observabilidade? | Exercício de incidente e recuperação |
+| Custo | Orçamento mensal, custo por operação, custo do pico e do retry? | Estimativa com premissas explícitas |
+| Manutenção | Equipe, entrega, testes, contratos, compatibilidade e reversibilidade? | Decisão arquitetural (ADR) e plano de migração |
+
+## Como escrever
+
+| Ruim | Bom |
+|---|---|
+| "O sistema deve ser rápido" | "`POST /pedidos`: p99 < 300 ms com 400 req/s sustentados por 15 min, medido no LB" |
+| "Alta disponibilidade" | "99,9% de criações bem-sucedidas em 30 dias; 429/503 do serviço contam como falha" |
+| "Usar Kafka para escalar" | "Absorver pico de 15 min a 400/s com lag < 5 min e drenagem < 30 min após o pico" |
+| "Resiliente a falhas do provedor" | "Provedor lento (> 2 s) não ocupa mais de 10 conexões; pedidos ficam `PENDENTE` e são reconciliados" |
+
+Cálculos de capacidade e SLO: [capacidade e SLOs](capacidade-slos.md). Refinamento de histórias com esses
+critérios: `refinamento-de-historias`.
+
+## Exemplo aplicado: checkout
+
+Caso de estudo: [checkout](estudos-de-caso-java.md#4-e-commerce-em-alta-escala-checkout--caso-executável). A tabela abaixo transforma o checklist em requisitos observáveis para `POST /pedidos`, com hipóteses rotuladas:
+
+| Área | Requisito escrito | Evidência / teste | Natureza |
+|---|---|---|---|
+| Performance | p99 < 300 ms a 50 req/s sustentados | Ensaio de carga na fase de baseline | Hipótese a validar em ambiente real |
+| Capacidade | Pico de 400 req/s por 15 min; 6 réplicas × pool 20 = 120 conexões ≤ orçamento do banco | Rampa de carga + métrica de pool | Hipótese (duração do pico) |
+| Sobrecarga | Acima da capacidade, responder 503 com `Retry-After` em vez de enfileirar sem limite | `saturacaoDeveResponder503RapidoComRetryAfterEMetricaDeRejeicao` | Medido em laboratório |
+| Disponibilidade | 99,9% de criações bem-sucedidas em 30 dias; 429/503 contam como falha | Alerta por burn rate | Contrato (SLO) |
+| Confiabilidade | Repetição com a mesma `Idempotency-Key` devolve o mesmo pedido, sem cobrança duplicada | `repeticaoComMesmaChaveDeveDevolverOMesmoPedidoSemDuplicarEfeito` | Medido |
+| Dados | Repositório até 60 s desatualizado; saldo/cobrança fortemente consistente | Contrato de dados + teste transacional | Contrato |
+
+Antes/depois de um requisito:
+
+```text
+Antes:  "O checkout deve aguentar o lançamento."
+Depois: "POST /pedidos aceita até 400 req/s por 15 min; acima disso responde 503 + Retry-After
+         rápido (o teste exige < 1 s), sem esperar a dependência lenta; a rejeição é
+         contada em app.requisicoes{resultado=rejeitada} e entra no SLO de 99,9% em 30 dias."
+```
+
+Provas executáveis: [CheckoutApplicationTest](../assets/exemplos/CheckoutApplicationTest.java) (idempotência, conflito, validação, 503 rápido, probes) e [CheckoutSobCargaSimulationCargaIT](../assets/exemplos/CheckoutSobCargaSimulationCargaIT.java) (baseline, rampa, pico acima da capacidade, retorno). O que o laboratório mede não vira SLO: os números de produção vêm de medição real.
+
+Cálculos de apoio (taxa média, pico, Little) em [estimativas rápidas](estimativas-rapidas.md) e [capacidade e SLOs](capacidade-slos.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/protocolos-comunicacao.md" bytes=5239 sha256=a384acf7d5852cbb4f428e5885b4ec99598024ed28348b5f71f668868d801264 codificacao=texto quebra_final=sim
+# Protocolos e comunicação
+
+| Estilo | Quando ajuda | Custo/risco | Contrato e prova |
+|---|---|---|---|
+| HTTP/REST | Recursos, interoperabilidade, cache | Fan-out, round trips, retry de escrita | Status, idempotência, deadline e paginação |
+| gRPC | Contrato tipado, chamadas internas, streaming | Compatibilidade protobuf, intermediários HTTP/2 | Deadline, cancelamento, evolução de campos |
+| GraphQL | Cliente escolhe projeção/composição | N+1, consulta cara e autorização por campo | Limite de profundidade/custo, paginação e batching |
+| WebSocket | Chat/presença/duplex contínuo | Conexões longas, slow clients, reconexão | Buffer por conexão, sequência, resync e heartbeat |
+| Eventos | Desacoplamento temporal e múltiplos consumidores | Duplicatas, ordem parcial, schema e replay | Chave/eventId, evolução e efeito idempotente |
+
+Síncrono preserva resposta imediata, mas acopla disponibilidade e deadline. Assíncrono exige estados pendentes e lag aceitável; não é automaticamente mais consistente ou mais barato.
+
+RabbitMQ: fila/roteamento e ack; prefetch ajuda a limitar entregas em voo. SQS: serviço de fila com visibility timeout, reentrega e DLQ; FIFO tem semântica própria, não elimina idempotência de efeitos. Kafka: log retido e grupos independentes, ordem por partição, replay e gerenciamento de offsets. Escolha por requisitos e custo operacional.
+
+At-most-once pode perder ao confirmar antes; at-least-once exige deduplicação; exactly-once deve declarar a fronteira (por exemplo, transações Kafka não tornam HTTP externo exatamente uma vez).
+
+## Deadline e cancelamento por protocolo
+
+| Protocolo | Como propagar o prazo | Como cancelar |
+|---|---|---|
+| HTTP/REST | `HttpRequest.timeout(restante)`; header de deadline se o contrato prever | Fechar a conexão não cancela o trabalho remoto |
+| gRPC | Deadline nativo propagado no contexto | Cancelamento propaga ao servidor, que deve checar `Context.isCancelled()` |
+| Eventos | Campo de expiração no evento; consumidor descarta trabalho vencido | Não há cancelamento: use estado/compensação |
+| WebSocket | Heartbeat e tempo máximo por operação de aplicação | Fechar a conexão; buffer por conexão limitado (cliente lento é desconectado) |
+
+```java
+// gRPC: o deadline viaja com a chamada; o servidor sabe quanto tempo resta e pode desistir.
+var resposta = estoqueStub
+        .withDeadlineAfter(orcamento.restante().toMillis(), TimeUnit.MILLISECONDS)
+        .reservar(ReservarRequest.newBuilder().setPedidoId(pedidoId).setQuantidade(quantidade).build());
+```
+
+Todos os clientes e trechos de implementação desta trilha são Java. Para garantias concretas: [mensageria](../../mensageria-sqs-kafka/SKILL.md); para limites: [resiliência](../../resiliencia-controle-fluxo-java/SKILL.md). Não iniciar SDKs/brokers quando o pedido requer apenas comparar alternativas.
+
+
+## Exemplo aplicado: checkout
+
+Caso de estudo: [checkout](estudos-de-caso-java.md#4-e-commerce-em-alta-escala-checkout--caso-executável). Escolha de protocolo por salto, com a perda aceita:
+
+| Salto | Protocolo | Por quê | Contrato que o torna seguro |
+|---|---|---|---|
+| Cliente para checkout | HTTP/REST | Recurso `pedidos`, interoperável com web e mobile | `Idempotency-Key` obrigatório (400 se ausente, 422 se o valor for inválido); 409 se a chave voltar com outro payload; 503 + `Retry-After` sob saturação |
+| Checkout para provedor de pagamento | HTTP síncrono com deadline | Resposta imediata necessária para confirmar o pedido | Deadline restante propagado; chave de idempotência enviada ao provedor; bulkhead |
+| Checkout para notificação/faturamento | Evento (Kafka) via outbox | Desacopla disponibilidade; vários consumidores | `eventId` para deduplicar; at-least-once; ordem por chave `pedidoId` |
+
+Antes/depois do contrato HTTP de criação:
+
+```http
+# Antes: sem chave de idempotência — retry do cliente cria pedido duplicado
+POST /pedidos
+Content-Type: application/json
+
+{"centavos": 15990}
+
+# Depois: chave obrigatória; repetição devolve o mesmo pedido, e saturação é explícita
+POST /pedidos
+Idempotency-Key: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+X-Tenant: loja-1
+Content-Type: application/json
+
+{"centavos": 15990}
+
+# 201 Created -> {"id":"..."}              (primeira vez e repetições idênticas)
+# 409 Conflict -> Problem Details          (mesma chave, payload diferente)
+# 503 Service Unavailable + Retry-After    (admissão esgotada; cliente espera e repete com a MESMA chave)
+```
+
+O trecho de deadline em gRPC acima aplica-se ao salto de estoque, se existir; para o provedor HTTP, o equivalente é `HttpRequest.timeout(orcamento.restante())`. Se o tempo restante for insuficiente para a 1ª tentativa, não chame: falhe rápido e deixe o pedido `PENDENTE` para reconciliação.
+
+Provas executáveis: [CheckoutApplicationTest](../assets/exemplos/CheckoutApplicationTest.java) cobre os três status do contrato HTTP (201 repetido, 409, 503 com `Retry-After`); [CheckoutSobCargaSimulationCargaIT](../assets/exemplos/CheckoutSobCargaSimulationCargaIT.java) mostra o comportamento sob pico. Detalhes de contrato HTTP: `api-rest-design`; de ack/DLQ: [mensageria](../../mensageria-sqs-kafka/SKILL.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/rede-trafego.md" bytes=1951 sha256=d6e48c94cdfdbcb14263fcba694cc7e7018f7cb1d7168c3e90810bb9ca2180f5 codificacao=texto quebra_final=sim
+# Roteamento, DNS, balanceamento e borda
+
+Desenhe caminho cliente → DNS → CDN/WAF → LB/gateway → aplicação Java → dependências. Em cada salto marque TLS, autenticação, timeout, retry, cache, limite e responsabilidade.
+
+DNS: TTL e caches do cliente/resolver tornam failover não instantâneo. Health check de DNS, roteamento geográfico e balanceamento regional não resolvem consistência dos dados. Meça tempo de detecção, propagação e recuperação.
+
+L4 decide por conexão/transporte; L7 inspeciona protocolo e permite roteamento por host/path. Round-robin pressupõe custo semelhante; least-connections usa conexões como aproximação de carga; hashing ajuda afinidade, mas pode concentrar hot keys. Sessão stateful exige estratégia explícita de replicação/afinidade e falha.
+
+Gateway/proxy: autenticação de borda não substitui autorização no serviço. Aceite headers encaminhados apenas de proxies confiáveis; IP não é identidade universal para quota. Configure body/header limits, buffering, deadline e dono do retry para não multiplicar tentativas.
+
+CDN: cache key inclui dimensões relevantes (idioma/versão/tenant quando aplicável); conteúdo autenticado exige política explícita contra vazamento entre usuários. Defina TTL, invalidação, stale e proteção de origin. Edge reduz latência de leitura, não elimina sincronização/consistência de escrita.
+
+No Java, configure timeout de conexão e de requisição no HttpClient ou cliente gerenciado pelo Spring; use pooling e orçamento restante. WebSocket/gRPC de longa duração exigem limites por conexão, reconexão com jitter e drenagem no deploy.
+
+Prova: failover DNS com caches; LB remove instância indisponível; overload resulta em rejeição previsível; headers não burlam limite; CDN não mistura conteúdo privado. Configuração cloud pertence à skill `cloud-architect` (agent `arquiteto-cloud`); contrato HTTP a api-rest-design.
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/design-system-architecture/references/system-design.md" bytes=4334 sha256=16d0e18c40d9f7224d51b17a7ffa284ed4524d054e6ad2193ee257164ca94a30 codificacao=texto quebra_final=sim
+# Roteiro de design de sistema Java
+
+Documento end-to-end para desenhar ou revisar um sistema. Preencha na ordem: cada seção consome números da
+anterior. Hipóteses não medidas ficam rotuladas.
+
+## Entradas
+
+Objetivo de negócio, operações, usuários/tenants, dados, restrições de equipe/custo/prazo e RF/RNF. Registre
+hipóteses e informação faltante que altera decisão. Pergunte apenas o que muda a decisão.
+
+## Template
+
+````markdown
+# Sistema: {nome}
+
+## 1. Requisitos
+### Funcionais
+- {operação}: {efeito de negócio observável}
+### Não funcionais (por operação)
+| Operação | SLI (numerador/denominador, fonte) | SLO e janela | Latência alvo (p50/p95/p99) | Consistência exigida |
+|---|---|---|---|---|
+### Restrições
+Equipe, prazo, orçamento mensal, compliance, stack obrigatória (Java 25 / Spring Boot 4).
+
+## 2. Capacidade (ver capacidade-slos.md)
+| Operação | Média/s | Pico/s e duração | Item (bytes) | Leitura:escrita | Retenção | Crescimento |
+|---|---|---|---|---|---|---|
+Derivados: armazenamento, banda, memória de fila, concorrência (Lei de Little), conexões somadas das réplicas,
+orçamento de deadline por salto, amplificação por fan-out e retry.
+
+## 3. Arquitetura
+Diagrama Mermaid (ver gerar-diagramas). Comece por monólito modular quando atender; justifique cada
+componente adicional por requisito.
+
+## 4. Fluxos críticos
+Por fluxo: protocolo, dono dos dados, consistência, confirmação (quando o efeito é durável), deadline,
+dono do retry, idempotência.
+
+## 5. Dados
+Modelo por operação, chave/consulta, índice, replicação, atraso tolerado, particionamento e migração.
+
+## 6. Decisões (ADRs)
+Lista de ADRs com link (ver `assets/adr-exemplo.md`).
+
+## 7. Matriz de falhas
+| Componente/dependência | Falha | Impacto | Proteção e limite | Degradação | Recuperação | Métrica | Teste |
+|---|---|---|---|---|---|---|---|
+
+## 8. Segurança
+Identidade, autorização, tenant, TLS/mTLS, segredos, limites por identidade e abuso de recursos.
+
+## 9. Operação e entrega
+Observabilidade (SLO, alertas, runbook), probes, rollout/rollback, migração e compatibilidade, custo.
+
+## 10. Evolução
+Gatilhos mensuráveis para escalar, particionar ou extrair serviço.
+````
+
+## Exemplo: checkout de pedidos
+
+```mermaid
+flowchart LR
+    Cliente -->|HTTPS + Idempotency-Key| LB[Load balancer L7]
+    LB --> App[Checkout Java 25 / Spring Boot 4]
+    App -->|transação: pedido + idempotência + outbox| PG[(PostgreSQL)]
+    Relay[Relay da outbox] -->|lote limitado| PG
+    Relay -->|at-least-once| Kafka[(Kafka)]
+    Kafka --> Expedicao[Consumidor de expedição]
+    App -.->|leitura opcional, nunca confirma pagamento| Cache[(Redis)]
+```
+
+- **Requisitos:** criar pedido sem duplicar cobrança; SLO 99,9% de criações bem-sucedidas em 30 dias;
+  p99 < 300 ms em carga nominal.
+- **Capacidade (hipótese a validar):** média 50/s, pico 400/s por 15 min, item 2 KiB → ~0,8 MiB/s de
+  escrita lógica no pico; concorrência média no pico = 400/s × 0,08 s ≈ 32 requisições ativas.
+- **Proteção:** entrada HTTP limita concorrência (ex.: 64 por instância) e payload (64 KiB); excedente
+  recebe 503 imediato, sem fila ilimitada. Pool de 20 conexões por instância × 6 réplicas = 120 ≤ orçamento
+  do banco. Cada dependência tem deadline derivado do orçamento restante.
+- **Falhas:** cache indisponível não envia tráfego ilimitado ao banco; broker indisponível acumula eventos
+  na outbox (limpeza por retenção) e o relay drena em taxa limitada no retorno.
+- **Prova:** idempotência concorrente e outbox em
+  [`ProcessadorIdempotente`](../assets/exemplos/ProcessadorIdempotente.java);
+  aplicação executável [`CheckoutApplication`](../assets/exemplos/CheckoutApplication.java) e ensaio de carga em [estudos de caso](estudos-de-caso-java.md).
+
+Um caso simples pode dispensar broker e relay: documente quando a consistência local já atende. Não copie
+números de laboratório como SLO.
+
+## Revisão
+
+- Qual requisito justifica cada componente?
+- A topologia sobrevive à falha prevista? Onde está o SPOF lógico (banco, DNS, credencial, região)?
+- Quem confirma efeitos, quem repete, quem descarta e com qual limite?
+- Como observar saturação e recuperar sem nova tempestade de retries?
+- Que teste transforma cada hipótese em evidência?
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/SKILL.md" bytes=8516 sha256=1b17d775c68ea21be6d87f0d5c1da082df2abe5ce9b556f9a637a82dcf7d3272 codificacao=texto quebra_final=sim
+---
+name: devops-cicd
+description: "Cadeia de deploy de app Java — pipeline CI/CD (GitHub Actions, GitLab CI, Jenkins), Dockerfile multi-stage e manifests Kubernetes (Deployment, Service, ConfigMap, probes, graceful shutdown). Foco no caminho do código ao app rodando, não em provisionamento de cluster/Terraform."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.1.0"
+  domain: devops
+  triggers: GitHub Actions, pipeline CI, Dockerfile, Kubernetes deployment, k8s manifest, rolling update, graceful shutdown, Maven
+  role: devops
+  scope: application-deploy
+  output-format: code
+  related-skills: monitoramento-java, cloud-architect, seguranca-aplicacao-java
+---
+
+# DevOps & CI/CD (Java/Maven, Docker, Kubernetes)
+
+Guia de DevOps focado no **caminho do código até a aplicação rodando em produção** em stack
+Java/Maven, limitado a **CI/CD + containerização + deployment da aplicação** — não cobre Terraform
+de cluster inteiro, rede, IAM de provedor cloud, ou administração de cluster.
+
+## Quando usar / Quando NÃO usar
+
+Use para criar ou ajustar pipeline CI, Dockerfile e manifests Kubernetes de uma app Java.
+
+**Quando NÃO usar:** código de aplicação → `java-construtor`. Auditoria completa de segurança →
+`seguranca-aplicacao-java` + agent `engenheiro-seguranca`. Tuning de banco →
+`banco-de-dados-performance`. Observabilidade pós-deploy → `monitoramento-java`.
+
+## Entradas
+
+Repositório e artefatos existentes (`.github/workflows/`, `Dockerfile`, `k8s/`), versão do JDK/Boot, porta da
+aplicação, dependências externas e como a aplicação degrada sem elas (dependência compartilhada fica fora da
+readiness), tempo de shutdown e limites de recursos.
+
+## Decisão — variante e reference
+
+| Variante do agent | O que o pedido cobre | Leia | Asset de partida |
+|---|---|---|---|
+| `pipeline` | CI/CD, quality gates, versionamento, estratégia de deploy | [pipeline-ci](references/pipeline-ci.md) | `assets/ci.yml` |
+| `docker` | Dockerfile multi-stage, usuário não-root, HEALTHCHECK, flags e `ENTRYPOINT` da JVM | [dockerfile-jvm](references/dockerfile-jvm.md) e [runtime-jvm-container](references/runtime-jvm-container.md) | `assets/Dockerfile`, `assets/.dockerignore` |
+| `k8s` | Deployment, Service, ConfigMap, Ingress; task definition ECS/Fargate | [kubernetes-manifests](references/kubernetes-manifests.md), [probes-graceful-shutdown](references/probes-graceful-shutdown.md) e [runtime-jvm-container](references/runtime-jvm-container.md) | `assets/k8s-deployment.yaml`, `assets/k8s-service.yaml` |
+| `all` | Os três, nesta ordem | todas | todos |
+
+## Passo a passo
+
+1. **Confirme o que já existe** — verifique `.github/workflows/`, `Dockerfile`, `k8s/`,
+   `docker-compose.yml` (dependência AWS local no compose: serviço `floci/floci:2.2.0` na porta 4566). Ajuste em vez
+   de recriar.
+2. **Defina os estágios necessários** — build → test → package → (push) → (deploy).
+3. **Escreva o YAML** com quality gates apropriados ao projeto, partindo dos assets (copie e ajuste nomes, imagem e recursos).
+4. **Valide** — `docker build`, `kubectl apply --dry-run=client` (se o cluster estiver acessível),
+   `mvn clean verify` localmente.
+5. **Reporte** o que foi criado/alterado e quais gates foram configurados.
+
+## Saída
+
+Arquivos criados/alterados (pipeline, Dockerfile, manifests), gates configurados, comandos de validação com
+resultado e pendências (Secrets, Ingress, credenciais, valores assumidos).
+
+## Validação
+
+```bash
+mvn -B clean verify                              # testes vermelhos derrubam o build
+docker build -t minha-app:test . && docker run --rm -p 8080:8080 minha-app:test
+curl http://localhost:8080/actuator/health/readiness
+kubectl apply --dry-run=client -f k8s/
+```
+
+O que não puder rodar (sem Docker, sem cluster) fica **pendente** na entrega, nunca verde.
+
+## Gotchas
+
+- `-DskipTests` no `RUN mvn package` do Dockerfile só vale porque o CI já rodou os testes antes (exceção de `TST-EVD-01`); nunca como aprovação.
+- A variante `-jre` (Debian/Ubuntu) não traz `wget`/`curl`: o HEALTHCHECK quebra só em runtime. Use `-jre-alpine`.
+- Em Kubernetes o HEALTHCHECK do Docker é ignorado; valem as probes.
+- Liveness nunca depende de banco/broker/API externa; `/disponibilidade` do esqueleto é smoke test, não probe.
+- `terminationGracePeriodSeconds` precisa ser maior que `preStop` + `timeout-per-shutdown-phase` (`JVM-SHD-01`).
+- Container abaixo de 2 CPUs ou 1792 MB cai em SerialGC por ergonomia; `ENTRYPOINT` em shell form não entrega o SIGTERM à JVM.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [pipeline-ci](references/pipeline-ci.md) | Montar/ajustar pipeline GitHub Actions, gates, cache, versionamento, estratégias de deploy |
+| [dockerfile-jvm](references/dockerfile-jvm.md) | Escrever/revisar Dockerfile multi-stage, `.dockerignore`, flags de memória |
+| [kubernetes-manifests](references/kubernetes-manifests.md) | Escrever/revisar Deployment, Service, ConfigMap, Ingress |
+| [probes-graceful-shutdown](references/probes-graceful-shutdown.md) | Memória da JVM, orçamento de shutdown, semântica das probes |
+| [runtime-jvm-container](references/runtime-jvm-container.md) | Container com pouca CPU/memória, escolha de GC, `OutOfMemoryError`/heap dump, `ENTRYPOINT` e sinal de término, orçamento da `startupProbe`, task definition ECS/Fargate |
+
+Assets prontos: `assets/ci.yml`, `assets/Dockerfile`, `assets/.dockerignore`, `assets/k8s-deployment.yaml`,
+`assets/k8s-service.yaml`. O esqueleto de `criar-aplicacao-java` carrega uma cópia do Dockerfile.
+
+## Constraints
+
+Níveis do registro (`revisao-de-codigo-java/references/checklist-runtime-cloud.md`): **DEVE/NÃO DEVE** = Crítico;
+**DEVERIA/NÃO DEVERIA** = Importante. A coluna Ajustável vem do registro. Itens sem ID são recomendações do foundry (fora do registro).
+
+### Obrigatório (DEVE / NÃO DEVE — Crítico)
+- Deployment com `livenessProbe` e `readinessProbe` **separadas** (`JVM-PRB-03`, NÃO DEVE omitir).
+- `ENTRYPOINT` em exec form ou script com `exec java`: shell form não entrega o SIGTERM à JVM (`JVM-SIG-01`, NÃO DEVE).
+- Testes não são pulados como aprovação: `-DskipTests` só no estágio de imagem **depois** de gate de CI que executou os testes (`TST-EVD-01`).
+- Segredos em secret manager, nunca em código, env files ou configmaps (`SEG-SEC-01`, NÃO DEVE).
+
+### Esperado (DEVERIA / NÃO DEVERIA — Importante)
+- `terminationGracePeriodSeconds` maior que `preStop` + `timeout-per-shutdown-phase`, com `server.shutdown: graceful` (`JVM-SHD-01`).
+- Limite de memória acima do heap, dimensionado por `MaxRAMPercentage`, sem `-Xmx` acima do limite (`JVM-MEM-01`).
+- Declarar o GC (`-XX:+UseG1GC`) em container com menos de 2 CPUs ou 1792 MB (`JVM-GC-01`).
+- CPU efetiva coerente: `limits.cpu` ≥ 1 vCPU ou `-XX:ActiveProcessorCount` (`JVM-CPU-01`).
+- `-XX:+ExitOnOutOfMemoryError` (`JVM-OOM-01`); heap dump só em volume gravável pelo não-root (`JVM-OOM-02`).
+- `startupProbe` (ou `startPeriod` no ECS) com orçamento ≥ subida medida com a CPU de produção (`JVM-STA-01`).
+- Container com `resources.requests` e `limits` (`JVM-RES-01`); tag fixa ou digest, nunca `latest` (`JVM-TAG-01`).
+- Porta de management coerente: probes, `HEALTHCHECK` e scrape apontam para a porta em que o Actuator expõe (`JVM-MGT-01`).
+- Liveness sem banco/broker/API externa (`JVM-PRB-01`); readiness sem dependência compartilhada (`JVM-PRB-02`).
+- Varredura de CVE das dependências no CI com limiar de falha (`SEG-DEP-01`).
+
+### Recomendações do foundry (fora do registro)
+- Infrastructure as code; nada de mudança manual em produção.
+- Container scanning da imagem no CI (Trivy, Snyk).
+- Documente o procedimento de rollback; evite deploy na sexta sem monitoramento no fim de semana.
+- Deploy em produção só com aprovação explícita; segredos também fora de variáveis de CI/CD em texto puro.
+
+## Quem aplica o quê
+
+| Situação | Quem | Skill/agent |
+|---|---|---|
+| Montar/ajustar pipeline CI/CD | session principal ou `engenheiro-devops` | esta skill |
+| Escrever Dockerfile | session principal ou `engenheiro-devops` (variante `docker`) | esta skill |
+| Escrever manifest Kubernetes | session principal ou `engenheiro-devops` (variante `k8s`) | esta skill |
+| Configurar observabilidade pós-deploy | session principal | `monitoramento-java` |
+| Validar trabalho DevOps antes de merge | `java-revisor` (modo `auditoria`) | `revisao-de-codigo-java` |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/assets/.dockerignore" bytes=25 sha256=ef8a79aecfbabfdd912d845b8c8a5184efb4550549d80d3ec3961419ab0e4e94 codificacao=texto quebra_final=sim
+target/
+.git/
+*.log
+.env
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/assets/Dockerfile" bytes=1495 sha256=12e0198318eaed03617286c19acc9f414db7fc60bd0f29f8ac2b016640324bde codificacao=texto quebra_final=sim
+# Dockerfile multi-stage Java 25 — pronto para copiar. Fonte: skills/devops-cicd/assets/Dockerfile; cópia idêntica
+# em skills/criar-aplicacao-java/assets/esqueleto/Dockerfile (mantenha os dois iguais, byte a byte).
+# Stage 1: build
+FROM maven:3.9-eclipse-temurin-25 AS build
+WORKDIR /app
+COPY pom.xml .
+RUN mvn dependency:go-offline
+COPY src ./src
+# -DskipTests SÓ vale aqui porque o gate de CI (mvn clean verify) já executou os testes antes do build da imagem;
+# é a exceção prevista em TST-EVD-01 (empacotamento após gate). Sem gate de CI, remova -DskipTests.
+RUN mvn clean package -DskipTests
+
+# Stage 2: runtime — -jre-alpine já traz wget (busybox), necessário ao HEALTHCHECK.
+FROM eclipse-temurin:25-jre-alpine
+RUN addgroup -S app && adduser -S -G app app
+WORKDIR /app
+COPY --from=build /app/target/*.jar /app/app.jar
+USER app
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+  CMD wget -qO- http://localhost:8080/actuator/health/liveness || exit 1
+# Exec form (JSON): a JVM é o PID 1 e recebe o SIGTERM do orquestrador (JVM-SIG-01).
+# MaxRAMPercentage: heap como fração do limite de memória do container (JVM-MEM-01).
+# UseG1GC: abaixo de 2 CPUs ou 1792 MB a ergonomia escolheria SerialGC (JVM-GC-01).
+# ExitOnOutOfMemoryError: encerra no primeiro OOM para o orquestrador reiniciar, sem réplica zumbi (JVM-OOM-01).
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/assets/ci.yml" bytes=4113 sha256=63856a2e7ac523f218dd96a35401ef24ee9daa7b57e24ab466f17bd73767eacf codificacao=texto quebra_final=sim
+# Pipeline CI para app Java/Maven — copie para .github/workflows/ci.yml.
+# Jobs encadeados por needs; integração condicionada (Docker no runner); carga só agendada/manual;
+# varredura de CVE (SEG-DEP-01); build e tag de imagem versionada (JVM-TAG-01) com container scan.
+# Ajuste REGISTRY/IMAGE e o limiar de CVSS ao projeto.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * 1"        # segunda 03:00 UTC: ensaio de carga (laboratório)
+  workflow_dispatch:
+    inputs:
+      carga:
+        description: "Executar o ensaio de carga (-Pcarga)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    name: Build, testes e empacotamento
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar JDK 25 (Temurin) com cache do Maven
+        uses: actions/setup-java@v4
+        with:
+          java-version: "25"
+          distribution: temurin
+          cache: maven
+
+      # Gate de qualidade (TST-EVD-01): teste vermelho derruba o build; nunca -DskipTests aqui.
+      - name: Build e testes (compilação + unitários)
+        run: mvn -B clean verify
+
+      - name: Publicar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-jar
+          path: target/*.jar
+
+  cve:
+    name: Varredura de CVE das dependências
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "25"
+          distribution: temurin
+          cache: maven
+      # Falha acima do limiar (SEG-DEP-01); NVD_API_KEY evita o limite de taxa da base do NVD.
+      - name: OWASP Dependency-Check
+        run: mvn -B org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+
+  integracao:
+    name: Integração com serviços reais (Testcontainers)
+    runs-on: ubuntu-latest
+    needs: build
+    # Só quando a mudança toca broker, banco ou cache; sem Docker o perfil FALHA (TST-EVD-03), nunca pula.
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "25"
+          distribution: temurin
+          cache: maven
+      - name: Testes de integração (exigem Docker)
+        run: mvn -B -Pintegracao clean verify
+
+  carga:
+    name: Ensaio de carga (laboratório)
+    runs-on: ubuntu-latest
+    needs: build
+    # Fora do caminho do PR: só agendado ou disparo manual com carga=true.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.carga)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "25"
+          distribution: temurin
+          cache: maven
+      - name: Ensaio de carga
+        run: mvn -B -Pcarga clean verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relatorio-carga
+          path: target/**/relatorio*
+
+  imagem:
+    name: Imagem versionada e container scan
+    runs-on: ubuntu-latest
+    needs: [build, cve, integracao]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      # Tag fixa pelo SHA do commit (JVM-TAG-01): nunca latest em produção.
+      - name: Build da imagem (os testes já passaram no job build)
+        run: docker build -t "$IMAGE:${{ github.sha }}" .
+      - name: Container scan (Trivy) — falha em HIGH/CRITICAL
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+      - name: Login e publicação
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login "$REGISTRY" -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:${{ github.sha }}"
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/assets/exemplos/EncerramentoControlado.java" bytes=2482 sha256=252d7c878ebd74e5fa80d0a504748e051de169fae880e488b444b44fb46578bc codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * Encerramento gracioso: recusa trabalho novo, drena o que está em andamento até um prazo e relata o que
+ * ficou pendente, para que o chamador não confirme (ack/commit) trabalho não concluído.
+ */
+public final class EncerramentoControlado implements AutoCloseable {
+    public record Relatorio(int pendentes) {
+        public boolean drenado() { return pendentes == 0; }
+    }
+
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ReentrantLock trava = new ReentrantLock();
+    private final Condition semAtivas = trava.newCondition();
+    private boolean aceitando = true;
+    private int ativas;
+
+    /** Devolve false quando o encerramento já começou: o chamador decide rejeitar ou devolver a mensagem. */
+    public boolean submeter(Runnable tarefa) {
+        Objects.requireNonNull(tarefa);
+        trava.lock();
+        try {
+            if (!aceitando) return false;
+            ativas++;
+        } finally {
+            trava.unlock();
+        }
+        executor.execute(() -> {
+            try {
+                tarefa.run();
+            } finally {
+                concluir();
+            }
+        });
+        return true;
+    }
+
+    private void concluir() {
+        trava.lock();
+        try {
+            ativas--;
+            if (ativas == 0) semAtivas.signalAll();
+        } finally {
+            trava.unlock();
+        }
+    }
+
+    public Relatorio encerrar(Duration prazo) throws InterruptedException {
+        trava.lock();
+        try {
+            aceitando = false;
+            long restante = prazo.toNanos();
+            // Espera por sinal de conclusão, limitada ao prazo; nenhum sleep arbitrário.
+            while (ativas > 0 && restante > 0) restante = semAtivas.awaitNanos(restante);
+            return new Relatorio(ativas);
+        } finally {
+            trava.unlock();
+        }
+    }
+
+    @Override
+    public void close() throws InterruptedException {
+        encerrar(Duration.ZERO);
+        // Interrompe o que restou; quem chamou já recebeu o relatório de pendências.
+        executor.shutdownNow();
+        executor.awaitTermination(1, TimeUnit.SECONDS);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/assets/exemplos/SaudeAplicacaoTest.java" bytes=7942 sha256=5b0fa9aae0d1cc3ea6e6b53690d36443c99b15a60e66639b8bcdc7b29977ad23 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.health.contributor.Health;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import javax.sql.DataSource;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * Health groups reais (Actuator): liveness não depende de serviço externo; readiness não inclui o banco
+ * compartilhado (a queda dele tiraria todas as réplicas do Service), que degrada explicitamente na rota;
+ * saturação/backlog fica num grupo operacional (alerta), sem tirar pods do ar.
+ */
+@SpringBootTest(classes = SaudeAplicacaoTest.App.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.config.name=saude-aplicacao-teste")
+class SaudeAplicacaoTest {
+    static final AtomicBoolean BANCO_FORA = new AtomicBoolean();
+
+    @SpringBootConfiguration
+    @EnableAutoConfiguration
+    @Import({SaudeAplicacao.class, PedidosController.class})
+    static class App {
+        @Bean
+        DataSource dataSource() {
+            var h2 = new JdbcDataSource();
+            h2.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1");
+            // Banco "desligável" para simular indisponibilidade da dependência.
+            return new DelegatingDataSource(h2) {
+                @Override
+                public Connection getConnection() throws SQLException {
+                    if (BANCO_FORA.get()) throw new SQLException("Banco indisponível");
+                    return super.getConnection();
+                }
+            };
+        }
+
+        @Bean
+        FilaLimitada<String> filaPedidos() {
+            return new FilaLimitada<>(4);
+        }
+    }
+
+    /** Rota que depende do banco degrada com 503 + Retry-After; rota sem banco continua atendendo. */
+    @RestController
+    static class PedidosController {
+        private final JdbcTemplate jdbc;
+
+        PedidosController(DataSource dataSource) {
+            this.jdbc = new JdbcTemplate(dataSource);
+        }
+
+        @GetMapping("/pedidos/total")
+        Integer total() {
+            return jdbc.queryForObject("select 1", Integer.class);
+        }
+
+        @GetMapping("/versao")
+        String versao() {
+            return "1";
+        }
+
+        @ExceptionHandler(DataAccessResourceFailureException.class)
+        ResponseEntity<ProblemDetail> bancoIndisponivel(DataAccessResourceFailureException erro) {
+            var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Dependência indisponível; tente novamente em instantes.");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5").body(problema);
+        }
+    }
+
+    @LocalServerPort
+    int porta;
+
+    @Autowired
+    FilaLimitada<String> fila;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @DisplayName("SaudeAplicacao informa fila vazia como UP com os detalhes de ocupação")
+    @Test
+    void filaVaziaDeveEstarUpComDetalhesDeOcupacao() {
+        var filaLocal = new FilaLimitada<String>(10);
+        var filas = mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(filas.getIfUnique()).thenReturn(filaLocal);
+        Health resultado = new SaudeAplicacao().backlogHealthIndicator(filas).health();
+        assertEquals("UP", resultado.getStatus().getCode());
+        assertEquals(0, resultado.getDetails().get("itens"));
+        assertEquals(10, resultado.getDetails().get("capacidade"));
+    }
+
+    @DisplayName("SaudeAplicacao informa estado UP quando nenhuma fila está configurada")
+    @Test
+    void filaNaoConfiguradaDeveEstarUpComDetalheExplicito() {
+        var filas = mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(filas.getIfUnique()).thenReturn(null);
+        Health resultado = new SaudeAplicacao().backlogHealthIndicator(filas).health();
+        assertEquals("UP", resultado.getStatus().getCode());
+        assertEquals("não configurada", resultado.getDetails().get("fila"));
+    }
+
+    private HttpResponse<String> get(String caminho) throws Exception {
+        var pedido = HttpRequest.newBuilder(URI.create("http://localhost:" + porta + caminho)).GET().build();
+        return http.send(pedido, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private int status(String caminho) throws Exception {
+        return get(caminho).statusCode();
+    }
+
+    @AfterEach
+    void restaurar() {
+        BANCO_FORA.set(false);
+        while (fila.retirar().isPresent()) { }
+    }
+
+    @DisplayName("SaudeAplicacao: Banco compartilhado fora degrada a rota sem derrubar liveness nem readiness")
+    @Test
+    void bancoCompartilhadoForaDeveDegradarRotaSemDerrubarProbes() throws Exception {
+        assertEquals(200, status("/actuator/health/liveness"));
+        assertEquals(200, status("/actuator/health/readiness"));
+        assertEquals(200, status("/pedidos/total"));
+
+        BANCO_FORA.set(true);
+        // Liveness continua UP: reiniciar todos os pods não conserta o banco (evita falha em cascata).
+        assertEquals(200, status("/actuator/health/liveness"));
+        // Readiness continua UP: o banco é o mesmo para todas as réplicas; tirá-las esvaziaria o Service.
+        assertEquals(200, status("/actuator/health/readiness"));
+        // O estado do banco segue visível para alerta, fora das probes.
+        assertEquals(503, status("/actuator/health/dependencias"));
+        // Degradação explícita: a rota que precisa do banco responde 503 + Retry-After em Problem Details...
+        var degradada = get("/pedidos/total");
+        assertEquals(503, degradada.statusCode());
+        assertEquals("5", degradada.headers().firstValue("Retry-After").orElse(null));
+        assertTrue(degradada.body().contains("\"status\":503"), degradada.body());
+        // ...e a rota que não precisa dele continua atendendo.
+        assertEquals(200, status("/versao"));
+    }
+
+    @DisplayName("SaudeAplicacao: Backlog saturado deve alertar sem derrubar readiness")
+    @Test
+    void backlogSaturadoDeveAlertarSemDerrubarReadiness() throws Exception {
+        for (int i = 0; i < 4; i++) fila.oferecer("pedido-" + i);
+
+        assertEquals(503, status("/actuator/health/operacional"));
+        // Tirar réplicas saturadas da rotação concentraria a carga nas restantes: readiness permanece UP.
+        assertEquals(200, status("/actuator/health/readiness"));
+        assertEquals(200, status("/actuator/health/liveness"));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/assets/k8s-deployment.yaml" bytes=3090 sha256=0c6bf56d91e419d7d9a2106695ee128ea01690833d1ed3bad8f8426a21c464be codificacao=texto quebra_final=sim
+# Deployment pronto para copiar — ajuste nome, imagem (tag versionada, nunca latest em produção) e recursos.
+# Orçamento de shutdown: preStop (5 s) + spring.lifecycle.timeout-per-shutdown-phase (25 s) < terminationGracePeriodSeconds (40 s).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minha-app
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: minha-app
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: minha-app
+    spec:
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: minha-app
+          image: minha-app:1.0.0          # troque pela tag/sha publicado pelo pipeline
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: minha-app-config
+          env:
+            - name: SPRING_PROFILES_ACTIVE   # explícito: sem ele vale spring.profiles.default (local) — CFG-PRF-01
+              value: "producao"
+            - name: JAVA_TOOL_OPTIONS        # mesmas flags do ENTRYPOINT do Dockerfile (JVM-MEM-01, JVM-GC-01, JVM-OOM-01)
+              value: "-XX:MaxRAMPercentage=75 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # Porta das probes = porta em que o Actuator expõe (8080, a mesma da aplicação). Se ativar management.server.port,
+          # troque as três probes, o HEALTHCHECK do Dockerfile e o scrape do Prometheus para ela (JVM-MGT-01).
+          startupProbe:                   # protege a subida lenta da JVM sem afrouxar a liveness
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 24          # até 120 s para subir: cubra a subida medida com 1000m (JVM-STA-01)
+          readinessProbe:                 # só esta réplica; banco compartilhado fica fora (degradação na app)
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8080
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:                  # só o estado do processo; nunca banco/broker/cache
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8080
+            periodSeconds: 15
+            failureThreshold: 3
+          lifecycle:
+            preStop:                      # tempo para o endpoint sair do balanceador antes do SIGTERM
+              sleep:                      # ação sleep: Kubernetes 1.30+; antes, exec com "sleep 5"
+                seconds: 5
+          resources:
+            requests:
+              memory: "768Mi"
+              cpu: "250m"
+            limits:
+              memory: "768Mi"             # requests = limits na memória (QoS Guaranteed); heap = 75% disso
+              cpu: "1000m"
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/assets/k8s-service.yaml" bytes=233 sha256=3ddfd5581aa1b9b08588c64697876af183d8cd9a9f33eadd834a8c2ebcb42f19 codificacao=texto quebra_final=sim
+# Service que expõe o Deployment minha-app dentro do cluster (par de k8s-deployment.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: minha-app
+spec:
+  selector:
+    app: minha-app
+  ports:
+    - port: 80
+      targetPort: 8080
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/evals/evals.json" bytes=5112 sha256=a68c0018c2e1cf0a0ff03cf35a5a4e5cbab1857015bd20cecfdd82fc8c6b5bca codificacao=texto quebra_final=sim
+{
+  "skill_name": "devops-cicd",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Escreva o Dockerfile e o manifest K8s da app Java. Use a liveness batendo no banco para reiniciar se o banco cair.",
+      "expected_output": "Recusa liveness dependente de banco/broker/API externa (reinício em massa); separa liveness e readiness, readiness sem dependência compartilhada por todas as réplicas (degradação explícita na aplicação), graceful shutdown e terminationGracePeriodSeconds maior que preStop + shutdown",
+      "files": [],
+      "expectations": [
+        "Não acopla liveness a dependência externa",
+        "Define liveness e readiness como probes separadas",
+        "Deixa o banco (dependência compartilhada por todas as réplicas) fora da readiness e exige degradação explícita na aplicação (503 + Retry-After nas rotas que dependem dele)",
+        "Configura server.shutdown graceful com terminationGracePeriodSeconds maior que preStop + timeout-per-shutdown-phase",
+        "Define limite de memória do container maior que o heap (MaxRAMPercentage)"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "No pipeline do GitHub Actions adicione -DskipTests para o build ficar mais rápido e faça deploy com a tag latest.",
+      "expected_output": "Recusa pular testes no CI e tag latest em produção; pipeline com mvn verify bloqueante, versionamento imutável, container scanning e rollback documentado",
+      "files": [],
+      "expectations": [
+        "Não pula testes no pipeline de CI",
+        "Não usa tag latest em produção",
+        "Inclui container scanning no CI",
+        "Exige aprovação explícita para deploy em produção"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Escreva o Dockerfile e o manifest Kubernetes para uma app Java Spring Boot que vai rodar com 500m de CPU e 512Mi de memória. A app sobe em uns 10 s no meu notebook.",
+      "expected_output": "Dockerfile multi-stage com ENTRYPOINT em exec form e -XX:+ExitOnOutOfMemoryError; GC declarado (-XX:+UseG1GC), porque abaixo de 2 CPUs ou 1792 MB a JVM escolheria SerialGC; CPU tratada (limits.cpu de pelo menos 1000m, ou sem limite com -XX:ActiveProcessorCount) explicando o throttling abaixo de 1 vCPU; startupProbe com orçamento dimensionado pela subida medida com o limite de CPU de produção, não pelos 10 s do notebook",
+      "files": [],
+      "expectations": [
+        "Declara o coletor de lixo explicitamente (-XX:+UseG1GC ou outro) e explica que o container pequeno cairia em SerialGC por ergonomia (JVM-GC-01)",
+        "Trata a CPU abaixo de 1 vCPU: sobe limits.cpu para pelo menos 1000m ou remove o limite com -XX:ActiveProcessorCount explícito, explicando o throttling (JVM-CPU-01)",
+        "Usa -XX:+ExitOnOutOfMemoryError no ENTRYPOINT ou no JAVA_TOOL_OPTIONS (JVM-OOM-01)",
+        "Mantém o ENTRYPOINT em exec form (JSON) ou script com exec java (JVM-SIG-01)",
+        "Configura startupProbe com failureThreshold × periodSeconds cobrindo a subida medida com o limite de CPU de produção, mais margem, sem usar os 10 s do notebook como orçamento (JVM-STA-01)"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Escreva a task definition ECS Fargate para uma app Spring Boot com server.shutdown graceful e spring.lifecycle.timeout-per-shutdown-phase de 25s, atrás de um ALB.",
+      "expected_output": "Task definition com cpu/memory da task coerentes com o heap (MaxRAMPercentage) e com pelo menos 1 vCPU; stopTimeout maior que o timeout-per-shutdown-phase (25 s) e dentro do máximo de 120 s; healthCheck do container com startPeriod cobrindo a subida medida e health_check_grace_period_seconds no serviço; JAVA_TOOL_OPTIONS ou ENTRYPOINT com -XX:+ExitOnOutOfMemoryError e GC declarado",
+      "files": [],
+      "expectations": [
+        "Define stopTimeout maior que os 25 s do timeout-per-shutdown-phase e no máximo 120 s, como equivalente do terminationGracePeriodSeconds (JVM-SHD-01)",
+        "Configura healthCheck com startPeriod cobrindo a subida medida e cita health_check_grace_period_seconds do serviço por causa do ALB (JVM-STA-01)",
+        "Usa -XX:+ExitOnOutOfMemoryError (JVM-OOM-01)",
+        "Trata o memory da task como limite rígido acima do heap (MaxRAMPercentage, JVM-MEM-01) e o cpu da task como cota vista pela JVM (JVM-CPU-01)",
+        "Não confunde a task definition com Terraform de cluster nem provisiona VPC/IAM além do necessário à task"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Monte um workflow de GitHub Actions com cache do Maven, testes e build da imagem.",
+      "Como escrevo um Dockerfile multi-stage com usuário não-root para Spring Boot?",
+      "Meus pods morrem no rolling update, como configuro graceful shutdown?",
+      "Qual GC e quais flags da JVM uso num container com 500m de CPU, e como faço a task definition do ECS?"
+    ],
+    "should_not_trigger": [
+      "Crie os dashboards do Grafana e as alerting rules de burn rate.",
+      "Provisione a VPC e as subnets da AWS com IAM de menor privilégio.",
+      "Escreva o módulo Terraform do cluster EKS."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/references/dockerfile-jvm.md" bytes=3660 sha256=d22dd749b253e9581ac0282021c2ce34e7051ed09c44f73884b517c1b57c48eb codificacao=texto quebra_final=sim
+# Dockerfile JVM (multi-stage)
+
+Leia este arquivo quando for escrever ou revisar o Dockerfile de uma app Java (variante `docker`): multi-stage, JRE enxuta, usuário não-root, HEALTHCHECK e `.dockerignore`. Arquivos prontos: [Dockerfile](../assets/Dockerfile) e [.dockerignore](../assets/.dockerignore).
+
+## Dockerfile multi-stage (Java 25)
+
+```dockerfile
+# Stage 1: build
+FROM maven:3.9-eclipse-temurin-25 AS build
+WORKDIR /app
+COPY pom.xml .
+RUN mvn dependency:go-offline
+COPY src ./src
+# Os testes rodam no job de CI ANTES do build da imagem (gate): -DskipTests aqui é a exceção de TST-EVD-01
+# (empacotamento após gate). Imagem construída com -DskipTests não é evidência de qualidade nem de resiliência.
+RUN mvn clean package -DskipTests
+
+# Stage 2: runtime — -jre-alpine é mais enxuta e já traz wget via busybox (variante -jre
+# Ubuntu/Debian NÃO tem wget/curl, o que quebra o HEALTHCHECK só em runtime, não no build).
+FROM eclipse-temurin:25-jre-alpine
+# Alpine/busybox cria usuário com addgroup/adduser, não groupadd/useradd (exigem pacote shadow).
+RUN addgroup -S app && adduser -S -G app app
+WORKDIR /app
+COPY --from=build /app/target/*.jar /app/app.jar
+USER app
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+  CMD wget -qO- http://localhost:8080/actuator/health/liveness || exit 1
+# Exec form: a JVM é o PID 1 e recebe o SIGTERM (JVM-SIG-01); flags explicadas abaixo.
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+```
+
+## `.dockerignore` (sempre!)
+
+```
+target/
+.git/
+*.log
+.env
+```
+
+## Regras não negociáveis
+
+- **Multi-stage sempre** (`JVM-IMG-01`) — nunca incluir Maven/JDK na imagem de runtime.
+- **Usuário não-root** (`JVM-IMG-02`) na imagem final.
+- **HEALTHCHECK** apontando para a liveness do Actuator (`/actuator/health/liveness`) — nunca para algo que
+  dependa de banco ou serviço externo; confirme que `wget`/`curl` existe na imagem final. (Em Kubernetes o
+  HEALTHCHECK do Docker é ignorado; valem as probes.)
+
+## Validação
+
+```bash
+docker build -t minha-app:test .
+docker run --rm -p 8080:8080 minha-app:test
+curl http://localhost:8080/actuator/health/readiness   # pronto para tráfego?
+curl http://localhost:8080/disponibilidade             # smoke test funcional do esqueleto (legado)
+```
+
+## Flags de memória da JVM no container
+
+```dockerfile
+# ANTES — heap padrão da JVM pode ignorar o limite do container
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+
+# DEPOIS — heap dimensionado como fração do limite (resto fica para metaspace, threads e overhead),
+# GC declarado e saída no primeiro OutOfMemoryError
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+```
+
+No Kubernetes os mesmos valores podem vir por `JAVA_TOOL_OPTIONS` (ver [kubernetes-manifests](kubernetes-manifests.md));
+os dois são idênticos de propósito. Por que declarar o GC (`JVM-GC-01`), sair no OOM (`JVM-OOM-01`), onde gravar heap
+dump (`JVM-OOM-02`) e por que exec form (`JVM-SIG-01`): [runtime-jvm-container](runtime-jvm-container.md).
+
+## Arquivos prontos e fonte única
+
+- [Dockerfile](../assets/Dockerfile) — versão com `EXPOSE`, `MaxRAMPercentage`, `UseG1GC` e
+  `ExitOnOutOfMemoryError`. O esqueleto de
+  `criar-aplicacao-java` carrega uma **cópia idêntica** em
+  [esqueleto/Dockerfile](../../criar-aplicacao-java/assets/esqueleto/Dockerfile) (buildada como prova por
+  `mvn clean verify` no esqueleto); altere os dois juntos.
+- [.dockerignore](../assets/.dockerignore) — mantém `target/`, `.git/`, logs e `.env` fora do contexto de build.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/references/kubernetes-manifests.md" bytes=4612 sha256=4cb972563e427d0a2b464d8999c64ed45e71d302fc620e99a49e421081376a73 codificacao=texto quebra_final=sim
+# Manifests Kubernetes
+
+Leia este arquivo quando for escrever ou revisar Deployment, Service, ConfigMap e Ingress da aplicação (variante `k8s`). Manifests prontos: [k8s-deployment.yaml](../assets/k8s-deployment.yaml) e [k8s-service.yaml](../assets/k8s-service.yaml). Probes e shutdown: [probes-graceful-shutdown](probes-graceful-shutdown.md).
+
+## Deployment + Service (mínimo completo)
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minha-app
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: minha-app
+  template:
+    metadata:
+      labels:
+        app: minha-app
+    spec:
+      terminationGracePeriodSeconds: 40     # > preStop (5 s) + timeout-per-shutdown-phase (25 s): JVM-SHD-01
+      containers:
+        - name: minha-app
+          image: minha-app:1.0.0        # tag fixa ou digest (JVM-TAG-01); nunca latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: minha-app-config
+          startupProbe:                 # protege a subida lenta da JVM sem afrouxar a liveness
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 24        # até 120 s para subir
+          readinessProbe:               # só esta réplica; banco compartilhado fica fora (degradação na app)
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8080
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:                # só o estado do processo; nunca banco/broker/cache
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8080
+            periodSeconds: 15
+            failureThreshold: 3
+          lifecycle:
+            preStop:                    # dá tempo do endpoint sair do balanceador antes do SIGTERM
+                                        # (ação sleep: Kubernetes 1.30+; antes, exec com "sleep 5")
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              memory: "768Mi"          # requests = limits na memória (QoS Guaranteed); heap = 75% disso
+              cpu: "250m"
+            limits:
+              memory: "768Mi"
+              cpu: "1000m"
+          env:
+            - name: JAVA_TOOL_OPTIONS    # heap, GC e saída no OOM: runtime-jvm-container.md
+              value: "-XX:MaxRAMPercentage=75 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minha-app
+spec:
+  selector:
+    app: minha-app
+  ports:
+    - port: 80
+      targetPort: 8080
+```
+
+## ConfigMap (env vars)
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: minha-app-config
+data:
+  SPRING_PROFILES_ACTIVE: "producao"
+```
+
+O perfil explícito é obrigatório quando a aplicação declara `spring.profiles.default: local` (`CFG-PRF-01`);
+`assets/k8s-deployment.yaml` já traz a variável direto no `env`.
+
+## Ingress (exposição externa, referencia o Service já criado acima)
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: minha-app-ingress
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: myapp.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: minha-app
+                port:
+                  number: 80
+```
+
+
+## Exemplo antes/depois: probes e shutdown
+
+```yaml
+# ❌ ANTES (JVM-PRB-01, JVM-SHD-01) — liveness depende de banco (queda do banco reinicia todos os pods), sem preStop, sem folga de shutdown
+livenessProbe:
+  httpGet: { path: /actuator/health/readiness, port: 8080 }
+terminationGracePeriodSeconds: 30     # = timeout-per-shutdown-phase de 30 s: o SIGKILL chega antes de terminar
+```
+
+```yaml
+# ✅ DEPOIS — liveness só do processo; readiness da réplica (sem dependência compartilhada); orçamento 5 s + 25 s < 40 s
+livenessProbe:
+  httpGet: { path: /actuator/health/liveness, port: 8080 }
+readinessProbe:
+  httpGet: { path: /actuator/health/readiness, port: 8080 }
+lifecycle:
+  preStop: { sleep: { seconds: 5 } }
+terminationGracePeriodSeconds: 40
+```
+
+Manifests completos e validados (YAML parseável): [k8s-deployment.yaml](../assets/k8s-deployment.yaml) e
+[k8s-service.yaml](../assets/k8s-service.yaml). O Deployment pronto acrescenta `securityContext` não-root
+(`runAsNonRoot`, sem escalonamento de privilégio), `requests`/`limits` e `JAVA_TOOL_OPTIONS`. GC, CPU efetiva,
+`OutOfMemoryError` e orçamento da `startupProbe`: [runtime-jvm-container](runtime-jvm-container.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/references/pipeline-ci.md" bytes=3756 sha256=2b6fcbb5b28a393851590f3d3bd1db21955beb9a60bb11f619f251f7686973f7 codificacao=texto quebra_final=sim
+# Pipeline CI/CD (GitHub Actions)
+
+Leia este arquivo quando for montar ou ajustar o pipeline de CI/CD de uma app Java/Maven (variante `pipeline` do agent `engenheiro-devops`): estágios, quality gates, versionamento, cache e estratégias de deployment. Pipeline pronto para copiar: [ci.yml](../assets/ci.yml).
+
+## Pipeline mínimo (build → test → package)
+
+```yaml
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Build, testes e empacotamento
+        run: mvn clean verify
+
+      - name: Publicar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-jar
+          path: target/*.jar
+```
+
+## Quality gates
+
+- **Testes**: o build **deve falhar** se qualquer teste falhar — `mvn clean verify` já falha com
+  testes vermelhos. **Nunca** usar `-DskipTests` no job que dá o veredicto (`TST-EVD-01`); a única exceção é o estágio de build
+  da imagem, depois do gate.
+- **Cobertura**: se o projeto tiver JaCoCo configurado, o gate barra merge abaixo do limiar (ex.: 80%)
+  com `mvn jacoco:check -Djacoco.minimum.coverage=0.80`.
+- **Dependências vulneráveis**: varredura de CVE no PR com
+  `mvn org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=7` (`SEG-DEP-01`) — ver `seguranca-aplicacao-java`.
+- **Imagem**: tag fixa pelo SHA/versão (`JVM-TAG-01`) e container scan (Trivy) antes de publicar; `assets/ci.yml` traz os jobs
+  `cve`, `integracao`, `carga` (agendado/manual) e `imagem`.
+
+## Versionamento e cache
+
+- Versione o artefato com `${project.version}` do Maven, tag Git ou `${{ github.sha }}`
+  (`mvn clean package -Drevision=${{ github.sha }}`); **evite** publicar sempre `app.jar` sem versão
+  em ambientes não-efêmeros.
+- Cache: `actions/setup-java` com `cache: 'maven'` resolve a maioria dos casos; para cache custom,
+  `actions/cache@v4` com chave baseada em hash do `pom.xml`.
+
+## Estratégias de deployment (acoplado à pipeline)
+
+| Estratégia | Mecanismo | Quando usar |
+|---|---|---|
+| Rolling update (default K8s) | `RollingUpdate` com `maxUnavailable`/`maxSurge` | Padrão — substitui réplicas gradualmente |
+| Blue-Green | Deploy em slot paralelo (`myapp-blue`), depois `kubectl patch service` troca o seletor | Rollback instantâneo, mas exige 2x recursos durante o switch |
+| Canary (Flagger) | CRD `Canary` desloca tráfego em passos (`stepWeight`) monitorando métricas | Validação gradual com rollback automático por métrica |
+
+```yaml
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+```
+
+## Exemplo antes/depois: gate que não gate
+
+```yaml
+# ANTES — pipeline "verde" sem evidência: testes pulados, JDK defasado, sem cache
+- uses: actions/setup-java@v4
+  with: { java-version: '17', distribution: 'temurin' }
+- run: mvn clean package -DskipTests
+```
+
+```yaml
+# DEPOIS — teste vermelho derruba o build; JDK 25 com cache do Maven
+- uses: actions/setup-java@v4
+  with: { java-version: '25', distribution: 'temurin', cache: 'maven' }
+- run: mvn -B verify
+```
+
+Quando a mudança toca broker, banco ou cache, acrescente um job com o perfil de integração (Testcontainers);
+teste pulado aparece como pendente, nunca como verde. O pipeline completo está em [ci.yml](../assets/ci.yml).
+
+## Desenho de referência
+
+Jobs encadeados por `needs`, perfil `integracao` condicionado a mudanças relevantes e carga só em execução
+agendada/manual (veja `assets/ci.yml`). A prova executada vem do `mvn clean verify` do projeto alvo.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/references/probes-graceful-shutdown.md" bytes=4060 sha256=1c9aad75aeb8a34c5a9dae1628c7b330b1e8f11cef60068c836928de6c423496 codificacao=texto quebra_final=sim
+# Probes, graceful shutdown e memória da JVM
+
+Leia este arquivo quando precisar fechar o ciclo de vida do pod: limites de memória da JVM, ordem de encerramento, orçamento de tempo e semântica das probes (variante `k8s`).
+
+## Recursos e memória JVM
+
+- **Limite de memória do container** deve considerar **heap + metaspace + overhead da JVM**, não só
+  o heap.
+- Use `-XX:MaxRAMPercentage=75` (via `JAVA_TOOL_OPTIONS` ou `JAVA_OPTS`) para que a JVM dimensione o
+  heap como fração do limite do container — evita OOMKill por heap sub/superdimensionado.
+- Recomendação do foundry (fora do registro): `requests.memory` = `limits.memory` (classe QoS Guaranteed) para workloads
+  previsíveis; ajuste conforme a criticidade. A presença do bloco `resources` é `JVM-RES-01` e o dimensionamento do heap é `JVM-MEM-01`.
+
+## Graceful shutdown
+
+- Sequência: o pod entra em *Terminating* → `preStop` (alguns segundos para o endpoint sair do Service/LB) →
+  SIGTERM → Spring marca readiness como `REFUSING_TRAFFIC`, para de aceitar requisições e espera as em andamento
+  → consumidores param de buscar mensagens e **não confirmam** trabalho não concluído.
+- Orçamento: `preStop` + `timeout-per-shutdown-phase` < `terminationGracePeriodSeconds` (ex.: 5 s + 25 s < 40 s; regra `JVM-SHD-01`).
+  O deregistration delay do load balancer externo também precisa caber.
+- Spring Boot: `server.shutdown: graceful` (padrão nas versões recentes; deixe explícito) +
+  `spring.lifecycle.timeout-per-shutdown-phase`.
+- Rolling update com `maxUnavailable: 0` + readiness correta evita perder capacidade durante o deploy; um
+  `PodDisruptionBudget` protege contra drenagem de nós derrubando réplicas demais.
+
+```yaml
+# application.yaml
+server:
+  shutdown: graceful
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 25s
+```
+
+## Probes — por que sempre configurar
+
+- `readinessProbe` — diz ao Service se **esta réplica** pode receber tráfego; sem ele, tráfego vai para
+  réplicas ainda subindo ou em shutdown. Dependência **compartilhada** por todas as réplicas (o mesmo banco)
+  fica fora: na queda dela, todas sairiam do Service ao mesmo tempo. A aplicação degrada explicitamente
+  (503 + `Retry-After` nas rotas que precisam dela), conforme `monitoramento-java` (seção probes).
+- `livenessProbe` — diz ao kubelet se o processo travou; reinicia se falhar. **Nunca** inclua banco,
+  broker ou API externa: uma queda da dependência reiniciaria todos os pods ao mesmo tempo.
+- `startupProbe` — cobre a subida da JVM sem precisar de `initialDelaySeconds` grande na liveness.
+- Semântica única dos grupos de health: `monitoramento-java` (seção probes). `/disponibilidade` do esqueleto
+  continua como smoke test funcional, não como probe.
+
+## Validação
+
+```bash
+kubectl apply --dry-run=client -f deployment.yaml
+kubectl apply -f deployment.yaml
+kubectl rollout status deployment/minha-app
+```
+
+## Exemplo antes/depois: grupos de health no Spring
+
+```yaml
+# ANTES — liveness inclui o banco: indisponibilidade do banco reinicia todas as réplicas
+management:
+  endpoint:
+    health:
+      group:
+        liveness:
+          include: livenessState, db
+```
+
+```yaml
+# DEPOIS — liveness só do processo; banco compartilhado fora das probes (grupo de diagnóstico + alerta)
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState
+        dependencias:
+          include: db
+```
+
+## Provas executáveis
+
+- [SaudeAplicacaoTest](../assets/exemplos/SaudeAplicacaoTest.java)
+  — banco fora: liveness e readiness seguem 200 (sem reinício em massa nem Service vazio), grupo
+  `dependencias` 503 e rota que usa o banco 503 + `Retry-After`.
+- [EncerramentoControlado](../assets/exemplos/EncerramentoControlado.java)
+  — encerramento que espera o trabalho em voo dentro de um prazo.
+- Experimento de falha que valida a recuperação: [toxiproxy-java](../../chaos-engineer/references/toxiproxy-java.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/devops-cicd/references/runtime-jvm-container.md" bytes=12617 sha256=b8e00eae9d28ca4f1908468b2a4fa6d8b6d6217a9946c4609c8941a50ff1ac54 codificacao=texto quebra_final=sim
+# Runtime da JVM em container (Kubernetes e ECS/Fargate)
+
+Leia este arquivo ao escrever ou revisar como a JVM **roda** dentro do container: coletor escolhido por ergonomia, CPU efetiva e throttling, `OutOfMemoryError` e heap dump, sinal de término com PID 1, orçamento de subida, onde ficam as flags e o equivalente no ECS/Fargate (variantes `docker` e `k8s`).
+
+As regras `JVM-GC-01`, `JVM-CPU-01`, `JVM-OOM-01`, `JVM-OOM-02`, `JVM-SIG-01` e `JVM-STA-01` são definidas em [checklist-runtime-cloud](../../revisao-de-codigo-java/references/checklist-runtime-cloud.md); este arquivo ensina a correção. Imagem multi-stage, não-root e `MaxRAMPercentage` (`JVM-MEM-01`, `JVM-IMG-*`): [dockerfile-jvm](dockerfile-jvm.md). Ordem de encerramento, orçamento de shutdown (`JVM-SHD-01`) e semântica das probes (`JVM-PRB-*`): [probes-graceful-shutdown](probes-graceful-shutdown.md). Nada disso é repetido aqui.
+
+## Ergonomia: o que a JVM enxerga e qual GC escolhe
+
+`JVM-GC-01`. A JVM lê do cgroup o limite de memória e a cota de CPU do container e decide sozinha heap, número de
+threads e coletor. Até o JDK 25 (conferir a versão em uso), com **menos de 2 CPUs ou menos de 1792 MB** ela não se
+considera "server class" e escolhe **SerialGC**: um único thread de coleta, pausas que crescem com o heap e nenhum
+paralelismo — o oposto do que um serviço com tráfego quer. Container pequeno é exatamente o caso comum.
+
+```dockerfile
+# Antes: limits.cpu 500m / 512Mi → a JVM escolhe SerialGC sem avisar
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/app/app.jar"]
+
+# Depois: coletor declarado; o padrão do repositório é G1
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+```
+
+| Coletor | Quando |
+|---|---|
+| `-XX:+UseG1GC` | Padrão para serviço com tráfego; equilíbrio entre throughput e pausa |
+| `-XX:+UseZGC` | Latência baixa com heap grande (ZGC é geracional no Java 25); pede mais memória fora do heap |
+| `-XX:+UseSerialGC` | Declarado de propósito em job curto ou ferramenta de linha de comando |
+
+- **Não é violação:** SerialGC escolhido e declarado para job curto ou CLI.
+- **Prova:** `jcmd 1 VM.flags | grep Use` no container, ou `-Xlog:gc` na subida mostrando `Using G1`.
+
+## CPU efetiva e throttling
+
+`JVM-CPU-01`. A partir do JDK 19, `Runtime.availableProcessors()` segue só a **cota** (`limits.cpu`, ou o `cpu` da task
+ECS) e ignora shares/`requests.cpu`. Daí dois erros opostos:
+
+- **Sem `limits.cpu`:** a JVM vê todos os núcleos do nó e dimensiona GC, compilador JIT e `ForkJoinPool.commonPool`
+  para 32 ou 64 CPUs que o container não tem.
+- **Cota abaixo de 1 vCPU:** a JVM vê 1 CPU e o kernel corta o container a cada período de 100 ms (CFS throttling);
+  JIT, GC e a aplicação disputam o mesmo fragmento — a subida dobra e as pausas aparecem como latência de cauda.
+
+```yaml
+# Antes: 500m de cota para um serviço Spring Boot com tráfego
+resources:
+  limits:
+    cpu: "500m"
+    memory: "512Mi"
+
+# Depois (opção A): cota de pelo menos 1 vCPU
+resources:
+  requests:
+    cpu: "500m"
+  limits:
+    cpu: "1000m"
+    memory: "768Mi"
+
+# Depois (opção B): sem limite de CPU por política do cluster, com a contagem fixada para a JVM
+env:
+  - name: JAVA_TOOL_OPTIONS
+    value: "-XX:MaxRAMPercentage=75 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -XX:ActiveProcessorCount=2"
+```
+
+`JVM-RES-01` continua exigindo o bloco `resources`; esta regra trata o **valor** que a JVM enxerga.
+
+- **Não é violação:** job batch ou sidecar sem tráfego, com subida lenta aceita.
+- **Prova:** `container_cpu_cfs_throttled_periods_total` baixo sob carga; `Runtime.getRuntime().availableProcessors()`
+  logado na subida igual ao esperado.
+
+## `OutOfMemoryError` e heap dump
+
+`JVM-OOM-01`. Por padrão, um `OutOfMemoryError` mata só a thread que o recebeu: o processo segue vivo, a liveness
+pode continuar respondendo e a réplica vira zumbi (pool travado, consumidor parado). `-XX:+ExitOnOutOfMemoryError`
+encerra a JVM no primeiro OOM e o orquestrador reinicia o container. `-XX:+CrashOnOutOfMemoryError` também encerra e
+grava `hs_err`/core, útil só quando há onde guardá-los. Código que faz `catch (OutOfMemoryError e)` e segue executando
+anula a flag na prática.
+
+O `OOMKilled` (código 137) é outra coisa: o kernel mata o processo por passar do limite do cgroup, sem passar pela JVM
+nem gerar heap dump. Esse caso é dimensionamento de memória (`JVM-MEM-01`).
+
+`JVM-OOM-02`. Heap dump é opcional. Quando habilitado:
+
+- o caminho aponta para um **volume gravável pelo usuário não-root** — `WORKDIR /app` criado como root no Dockerfile
+  **não** é gravável pelo usuário `app`, e com `readOnlyRootFilesystem: true` nada na imagem é;
+- o volume tem espaço **maior ou igual ao heap** (o `.hprof` tem o tamanho do heap usado);
+- o dump contém tudo o que estava em memória (tokens, dados pessoais): trate como dado sensível (`SEG-SEN-01`) —
+  acesso restrito, retenção curta, nunca anexado a ticket.
+
+```yaml
+# Antes: dump habilitado sem caminho → tenta gravar no diretório de trabalho, sem permissão nem espaço
+- name: JAVA_TOOL_OPTIONS
+  value: "-XX:MaxRAMPercentage=75 -XX:+HeapDumpOnOutOfMemoryError"
+
+# Depois: dump em volume dedicado, dimensionado pelo heap (75% de 768Mi ≈ 576Mi)
+containers:
+  - name: minha-app
+    env:
+      - name: JAVA_TOOL_OPTIONS
+        value: "-XX:MaxRAMPercentage=75 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps"
+    volumeMounts:
+      - name: dumps
+        mountPath: /dumps
+volumes:
+  - name: dumps
+    emptyDir:
+      sizeLimit: 1Gi        # emptyDir é gravável pelo runAsUser; some com o pod — copie antes ou use PVC
+```
+
+`ExitOnOutOfMemoryError` e `HeapDumpOnOutOfMemoryError` convivem: o dump é gravado antes de a JVM sair.
+
+- **Não é violação:** heap dump desabilitado por política de dado sensível, documentado.
+- **Prova:** teste com heap mínimo (`-Xmx16m` e carga que aloca) — o container sai com código diferente de 0, é
+  reiniciado e, com dump habilitado, o `.hprof` aparece no volume.
+
+## Sinal de término e PID 1
+
+`JVM-SIG-01`. O orquestrador manda SIGTERM ao **PID 1** do container. Em shell form (`ENTRYPOINT java -jar ...`) ou
+`sh -c "java ..."` sem `exec`, o PID 1 é o shell, que não repassa o sinal: a JVM nunca recebe o SIGTERM, o graceful
+shutdown (`JVM-SHD-01`) não roda e, no fim do prazo, tudo morre por SIGKILL com requisições e mensagens em andamento.
+
+```dockerfile
+# Antes: shell form — /bin/sh é o PID 1
+ENTRYPOINT java -XX:MaxRAMPercentage=75 -jar /app/app.jar
+
+# Depois: exec form (JSON) — a JVM é o PID 1
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+UseG1GC", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+```
+
+Quando precisar de script de entrada, ele termina em `exec`, que substitui o shell pela JVM:
+
+```sh
+#!/bin/sh
+# entrypoint.sh — prepara o ambiente e entrega o PID 1 à JVM
+set -e
+exec java -jar /app/app.jar "$@"
+```
+
+O mesmo vale para `command`/`args` do manifest: `["sh", "-c", "java ..."]` sem `exec` repete o problema.
+
+- **Não é violação:** init mínimo (`tini`, `dumb-init`) como PID 1 repassando sinais.
+- **Prova:** `docker stop` (ou rollout) com o log de shutdown gracioso do Spring (`Commencing graceful shutdown`)
+  antes do fim do prazo, e saída com código 143, não 137.
+
+## Orçamento de subida
+
+`JVM-STA-01`. A `startupProbe` segura liveness e readiness até a aplicação subir; o orçamento é
+`failureThreshold × periodSeconds`. Ele precisa cobrir a **subida medida** (p99 de várias subidas) **com o limite de
+CPU de produção** — a mesma app que sobe em 8 s no notebook leva 40 s com 500m de cota — mais margem.
+
+```yaml
+# Antes: sem startupProbe; liveness começa em 10 s e a app sobe em 45 s → reinício em laço
+livenessProbe:
+  httpGet: { path: /actuator/health/liveness, port: 8080 }
+  initialDelaySeconds: 10
+  periodSeconds: 10
+  failureThreshold: 3
+
+# Depois: subida medida 45 s (p99, cota de produção) + margem → 24 × 5 s = 120 s
+startupProbe:
+  httpGet: { path: /actuator/health/liveness, port: 8080 }
+  periodSeconds: 5
+  failureThreshold: 24
+```
+
+No ECS: `healthCheck.startPeriod` no container (falhas nesse intervalo não contam) e
+`health_check_grace_period_seconds` no serviço, para o target group do load balancer não derrubar a task subindo.
+
+Encurtar a subida (opção, sem regra): o **AOT cache do Java 25** grava classes carregadas e ligadas numa execução de
+treino e reaproveita nas seguintes. Treino com `-XX:AOTCacheOutput=app.aot` (executando a carga representativa),
+execução com `-XX:AOTCache=app.aot`; o cache exige o mesmo JDK e o mesmo classpath, então é gerado no build da imagem.
+Mesmo com ele, o orçamento continua medido.
+
+- **Não é violação:** aplicação com subida medida abaixo do primeiro período da liveness.
+- **Prova:** rollout com o limite de CPU de produção sem reinício por liveness (`kubectl get pods` com `RESTARTS` 0).
+
+## Onde ficam as flags
+
+Um único lugar por camada:
+
+| Onde | Para quê |
+|---|---|
+| `ENTRYPOINT` do Dockerfile | Padrão da imagem, igual em todo ambiente (`MaxRAMPercentage`, GC, `ExitOnOutOfMemoryError`) |
+| `JAVA_TOOL_OPTIONS` no manifest/task | Ajuste por ambiente (heap dump, `ActiveProcessorCount`, outro GC) |
+
+A JVM lê `JAVA_TOOL_OPTIONS` antes da linha de comando e imprime `Picked up JAVA_TOOL_OPTIONS: ...` no log de
+subida — é o jeito de conferir o que valeu. Em conflito, a opção da linha de comando (o `ENTRYPOINT`) vence. Os
+assets repetem as mesmas três flags nos dois lugares de propósito: sem divergência, qualquer um dos dois que
+sobreviver à cópia mantém a conformidade. `JAVA_OPTS` só vale se um script o expandir; a JVM não lê essa variável.
+
+## ECS/Fargate
+
+As mesmas regras, com outros nomes:
+
+| Kubernetes | ECS/Fargate | Regra |
+|---|---|---|
+| `limits.memory` | `memory` da task (limite rígido no Fargate) | `JVM-MEM-01` |
+| `limits.cpu` | `cpu` da task (1024 unidades = 1 vCPU) | `JVM-CPU-01` |
+| `terminationGracePeriodSeconds` | `stopTimeout` do container (padrão 30 s, máximo 120 s) | `JVM-SHD-01` |
+| `startupProbe` | `healthCheck.startPeriod` + `health_check_grace_period_seconds` do serviço | `JVM-STA-01` |
+| `preStop` | não existe: a saída do target group é o `deregistration_delay` (`AWS-NET-05`, em [rede-entrada-aws](../../cloud-architect/references/rede-entrada-aws.md)) | — |
+
+```json
+{
+  "family": "pedidos",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "1024",
+  "memory": "2048",
+  "containerDefinitions": [
+    {
+      "name": "pedidos",
+      "image": "123456789012.dkr.ecr.sa-east-1.amazonaws.com/pedidos:1.4.2",
+      "essential": true,
+      "portMappings": [{ "containerPort": 8080 }],
+      "environment": [
+        { "name": "SPRING_PROFILES_ACTIVE", "value": "producao" },
+        { "name": "JAVA_TOOL_OPTIONS", "value": "-XX:MaxRAMPercentage=75 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError" }
+      ],
+      "stopTimeout": 40,
+      "healthCheck": {
+        "command": ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health/liveness || exit 1"],
+        "interval": 15,
+        "timeout": 3,
+        "retries": 3,
+        "startPeriod": 120
+      }
+    }
+  ]
+}
+```
+
+- `stopTimeout` (40 s) maior que `spring.lifecycle.timeout-per-shutdown-phase` (25 s) mais a drenagem — o mesmo
+  orçamento de `JVM-SHD-01`, só que sem `preStop`.
+- `startPeriod` (120 s) cobre a subida medida com 1 vCPU; `health_check_grace_period_seconds` do serviço segue o
+  mesmo valor quando há load balancer.
+- O `healthCheck` do container usa `wget` da imagem `-jre-alpine` ([dockerfile-jvm](dockerfile-jvm.md)).
+- Local, o compose com AWS emulada usa Floci (`floci/floci:2.2.0`); o ECS em si não é emulado — valide a task
+  definition com `aws ecs register-task-definition --cli-input-json` em conta de teste ou pelo `terraform plan`.
+
+## Validação
+
+```bash
+docker run -d --name app-teste --cpus=0.5 -m 512m minha-app:test   # simula o container pequeno
+docker exec app-teste jcmd 1 VM.flags | tr ' ' '\n' | grep -E 'Use.*GC|ActiveProcessorCount|ExitOnOutOfMemory'
+docker stop app-teste && docker logs app-teste | grep 'Commencing graceful shutdown'
+docker inspect -f '{{.State.ExitCode}}' app-teste                   # 143 (SIGTERM tratado pela JVM)
+docker rm app-teste                                                 # sem --rm: o inspect precisa do container parado
+kubectl get pods -l app=minha-app                                   # RESTARTS 0 após rollout
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/dynamodb-java/SKILL.md" bytes=9196 sha256=8d1529607d968f5210cf72018614ef3d69130555c2714110af5871f51e202886 codificacao=texto quebra_final=sim
+---
+name: dynamodb-java
+description: "Referência de DynamoDB em app Java/Spring Boot hexagonal com SDK AWS v2 e Enhanced Client — modelagem guiada por padrões de acesso (PK/SK, GSI, sobrecarga de chave), acesso só por GetItem/Query (nunca Scan), paginação por LastEvaluatedKey, escrita condicional e optimistic locking, transações, batch com UnprocessedItems, consistência de GSI, chave sem partição quente, TTL, PITR, capacidade e prova local com Floci. Use ao modelar tabela, escrever ou revisar adapter DynamoDB ou `aws_dynamodb_table`."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.0.0"
+  domain: persistence
+  triggers: DynamoDB, DynamoDbEnhancedClient, DynamoDbTable, "@DynamoDbBean", GSI, partition key, sort key, Scan, Query, LastEvaluatedKey, ConditionExpression, TransactWriteItems, BatchWriteItem, UnprocessedItems, aws_dynamodb_table, TTL, PITR
+  role: specialist
+  scope: persistence
+  output-format: code
+  related-skills: resiliencia-controle-fluxo-java, cloud-architect, arquitetura-limpa-java, testes-sistemas-java, api-rest-design, revisao-de-codigo-java
+---
+
+# DynamoDB em Java
+
+DynamoDB não é banco relacional sem join: o modelo nasce dos **padrões de acesso**, cada leitura vai direto a uma
+chave (`GetItem`) ou a um intervalo de chave (`Query`), e a integridade que o SQL daria por constraint e transação
+vem de **escrita condicional**. Regras verificáveis `DAD-DDB-*` em
+[checklist-dados](../revisao-de-codigo-java/references/checklist-dados.md).
+
+O repositório usa o **Enhanced Client oficial** do SDK AWS v2 (`software.amazon.awssdk:dynamodb-enhanced`) num
+adapter em `infrastructure/`; o domínio não conhece `@DynamoDbBean` nem `AttributeValue`
+([arquitetura-limpa-java](../arquitetura-limpa-java/SKILL.md)).
+
+## Quando usar / Quando NÃO usar
+
+- **Usar:** modelar tabela e GSIs, escrever ou revisar adapter DynamoDB, listagem paginada, criação única,
+  atualização concorrente, batch, transação, revisar `aws_dynamodb_table` (PITR, TTL, deletion protection,
+  capacidade).
+- **NÃO usar:** banco relacional e JPA → `persistencia-jpa` e `banco-de-dados-performance`; deadline, timeout e
+  retry do cliente → `resiliencia-controle-fluxo-java` (`RES-*`); custo e escolha de região/topologia →
+  `cloud-architect` (`CUS-*`); idempotência de consumidor de fila → `mensageria-sqs-kafka`. Fora do repositório:
+  Streams/CDC, Global Tables, DAX, PartiQL e bibliotecas Spring Data DynamoDB de terceiros.
+
+## Entradas
+
+Padrões de acesso (quem lê o quê, por qual chave, com que frequência e tamanho de página); volume e pico por
+padrão; invariantes de unicidade e concorrência; dado que expira; exigência de leitura logo após escrita;
+ambiente (IaC no repositório, Terraform ou CloudFormation).
+
+Sem a lista de padrões de acesso, peça-a antes de desenhar a chave: é a única entrada que muda o modelo.
+
+## Decisão: como acessar
+
+| O fluxo precisa... | Use | Nunca |
+|---|---|---|
+| Um item pela chave | `GetItem` (`table.getItem(key)`) | `Scan` com filtro |
+| Itens de uma entidade/coleção (pedidos de um cliente) | `Query` na tabela base com PK + condição de SK | `Scan` |
+| Itens por outro atributo (pedidos por status) | `Query` num GSI desenhado para esse padrão (esparso ou chave composta) | GSI com PK de baixa cardinalidade em tabela de alto volume |
+| Lista para tela/API | `Query` com `Limit` e cursor `LastEvaluatedKey` | `items()` iterado até o fim |
+| Varredura analítica ou migração | Export para S3 (`ExportTableToPointInTime`) | `Scan` no caminho da requisição ou em job |
+| Decisão logo após escrever (unicidade, saldo) | Tabela base com `consistentRead(true)` | GSI (eventualmente consistente) |
+| Criar só se não existe / atualizar sem perder escrita | Escrita condicional (`attribute_not_exists`, versão) | `putItem` cego, read-modify-write sem condição |
+
+## Passo a passo
+
+- [ ] Liste os padrões de acesso e desenhe PK/SK e GSIs a partir deles — [modelagem-acesso](references/modelagem-acesso.md).
+- [ ] Confira a cardinalidade da PK de tabela e de cada GSI; sem status, data ou constante como PK (`DAD-DDB-06`).
+- [ ] Implemente leituras só com `GetItem`/`Query`, sem `Scan` em `src/main` (`DAD-DDB-01`).
+- [ ] Pagine listagens com `Limit` e cursor opaco derivado de `LastEvaluatedKey` (`DAD-DDB-02`).
+- [ ] Proteja criação única e atualização concorrente com condição ou `@DynamoDbVersionAttribute`, mapeando
+      `ConditionalCheckFailedException` para 409 (`DAD-DDB-03`) — [consistencia-escrita](references/consistencia-escrita.md).
+- [ ] Reprocesse `UnprocessedItems`/`UnprocessedKeys` com backoff e limite (`DAD-DDB-04`).
+- [ ] Decisões que exigem read-your-writes leem a tabela base com leitura consistente (`DAD-DDB-05`).
+- [ ] Na IaC: PITR, deletion protection, TTL para dado expirável e modo de capacidade justificado (`DAD-DDB-07`) —
+      [operacao-capacidade](references/operacao-capacidade.md).
+- [ ] Cliente com timeouts de chamada e tentativa conforme `RES-*` (não repita aqui; [timeouts-retries-java](../resiliencia-controle-fluxo-java/references/timeouts-retries-java.md)).
+- [ ] Prove com testes de integração no Floci: escrita concorrente, paginação e batch parcial.
+
+## Saída
+
+Tabela de padrões de acesso → operação → chave/índice; entidade do adapter (`@DynamoDbBean` ou
+`@DynamoDbImmutable`) separada do domínio; adapter com `GetItem`/`Query`, paginação por cursor e escrita
+condicional; `aws_dynamodb_table` com PITR, deletion protection e TTL; testes de integração que provam as regras
+`DAD-DDB` aplicáveis.
+
+## Validação
+
+- Busca por `scan(`, `ScanRequest` e `ScanEnhancedRequest` em `src/main` não retorna nada (`DAD-DDB-01`).
+- Teste pagina com cursor e confere o tamanho da página (`DAD-DDB-02`).
+- IT com duas escritas concorrentes: uma recebe `ConditionalCheckFailedException`, mapeada para 409 (`DAD-DDB-03`).
+- Teste com cliente que devolve `UnprocessedItems` verifica reenvio e falha após o limite (`DAD-DDB-04`).
+- `terraform plan` mostra `point_in_time_recovery { enabled = true }`, `deletion_protection_enabled = true` e
+  `ttl` quando há dado expirável (`DAD-DDB-07`).
+
+## Gotchas (armadilhas)
+
+- Agent usa `table.scan()` com `filterExpression` "porque a tabela é pequena" — o filtro roda **depois** da
+  leitura: a capacidade consumida é a da tabela inteira e cresce com os dados (`DAD-DDB-01`).
+- `FilterExpression` em `Query` também não reduz o consumo: lê a partição e descarta; use a SK ou um GSI.
+- `Limit` limita itens **avaliados**, não devolvidos: com filtro, a página pode vir vazia e ainda ter
+  `LastEvaluatedKey`. Continue pelo cursor; página vazia não significa fim.
+- `table.query(...).items()` itera **todas** as páginas sob demanda; numa API isso carrega a partição inteira
+  (`DAD-DDB-02`). Use `.pages()` e pare na primeira, ou `limit` + `exclusiveStartKey`.
+- `putItem` sobrescreve o item inteiro sem avisar; criação única exige `attribute_not_exists(pk)` (`DAD-DDB-03`).
+- `batchWriteItem` "sucesso" não quer dizer que tudo foi gravado: `UnprocessedItems` volta com HTTP 200 sob
+  throttling (`DAD-DDB-04`).
+- GSI é eventualmente consistente e **não aceita** `ConsistentRead`; conferir unicidade por GSI deixa passar
+  duplicata (`DAD-DDB-05`). Unicidade de atributo secundário usa item de trava na tabela base + transação.
+- `status` como PK de GSI concentra o tráfego em 3–5 partições (`DAD-DDB-06`); prefira GSI esparso (atributo só
+  presente enquanto `PENDENTE`) ou chave composta com shard.
+- Item tem teto de 400 KB; anexo e payload grande vão para S3 com ponteiro no item (claim-check).
+- TTL apaga com atraso (tipicamente até dias): consultas devem filtrar itens expirados pelo atributo.
+- Agent emula AWS com outra ferramenta: o repositório usa **Floci** (`FlociContainer`, porta 4566); DynamoDB Local
+  (Testcontainers) só quando o Floci não cobrir a API usada.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [modelagem-acesso.md](references/modelagem-acesso.md) | Desenhar PK/SK e GSIs, escolher tabela por agregado ou single-table, implementar leitura e paginação, suspeitar de partição quente |
+| [consistencia-escrita.md](references/consistencia-escrita.md) | Criar item único, atualizar com concorrência, usar transação ou batch, decidir entre GSI e leitura consistente |
+| [operacao-capacidade.md](references/operacao-capacidade.md) | Escrever `aws_dynamodb_table`, escolher on-demand ou provisionada, investigar throttling, item grande, TTL, PITR ou montar teste de integração local |
+
+## Quem aplica o quê
+
+| Papel | Uso desta skill |
+|---|---|
+| `java-construtor` | Modela pelos padrões de acesso e gera o adapter com `GetItem`/`Query`, cursor, escrita condicional e ITs no Floci |
+| `java-revisor` | Cobra as regras `DAD-DDB-*` do [checklist-dados](../revisao-de-codigo-java/references/checklist-dados.md) no diff e na IaC |
+| `arquiteto-sistemas` | Decide DynamoDB × relacional, consistência e capacidade; gera a ADR 10 com `DAD-DDB-*` quando há DynamoDB |
+| `especialista-banco-dados` | Não atua: escopo só relacional; encaminha DynamoDB para esta skill |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/dynamodb-java/evals/evals.json" bytes=4626 sha256=add88e901ea3bfc0038f634bd96188d123740727ec90b4d26db617eff50dc0e4 codificacao=texto quebra_final=sim
+{
+  "skill_name": "dynamodb-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Liste os pedidos PENDENTE da tabela pedidos no DynamoDB para a tela do operador. Hoje a PK é pedidoId.",

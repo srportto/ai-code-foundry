@@ -1,0 +1,1972 @@
+#@@TANGODOWN PARTE 18/24
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ChamadaComDeadlineTest {
+    private HttpServer servidor;
+    private final CountDownLatch liberarLenta = new CountDownLatch(1);
+    private final CountDownLatch lentaTerminou = new CountDownLatch(1);
+
+    @BeforeEach
+    void iniciar() throws IOException {
+        servidor = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        servidor.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        servidor.createContext("/rapida", troca -> responder(troca, "ok"));
+        servidor.createContext("/lenta", troca -> {
+            try {
+                // Simula dependência que só responde quando o teste permitir.
+                liberarLenta.await(10, TimeUnit.SECONDS);
+                responder(troca, "tarde");
+            } catch (InterruptedException erro) {
+                Thread.currentThread().interrupt();
+            } finally {
+                lentaTerminou.countDown();
+            }
+        });
+        servidor.start();
+    }
+
+    @AfterEach
+    void parar() {
+        liberarLenta.countDown();
+        servidor.stop(0);
+    }
+
+    private static void responder(com.sun.net.httpserver.HttpExchange troca, String corpo) throws IOException {
+        byte[] bytes = corpo.getBytes(StandardCharsets.UTF_8);
+        troca.sendResponseHeaders(200, bytes.length);
+        try (var saida = troca.getResponseBody()) {
+            saida.write(bytes);
+        }
+    }
+
+    private URI uri(String caminho) {
+        return URI.create("http://127.0.0.1:" + servidor.getAddress().getPort() + caminho);
+    }
+
+    @DisplayName("ChamadaComDeadline: Deve responder dentro do deadline")
+    @Test
+    void deveResponderDentroDoDeadline() throws Exception {
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        assertEquals("ok", chamada.obter(uri("/rapida"), new OrcamentoTempo(Duration.ofSeconds(2), System::nanoTime)));
+    }
+
+    @DisplayName("ChamadaComDeadline: Dependencia lenta nao deve reter o chamador alem do deadline")
+    @Test
+    void dependenciaLentaNaoDeveReterOChamadorAlemDoDeadline() throws Exception {
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        long inicio = System.nanoTime();
+        assertThrows(TimeoutException.class,
+                () -> chamada.obter(uri("/lenta"), new OrcamentoTempo(Duration.ofMillis(200), System::nanoTime)));
+        long decorrido = System.nanoTime() - inicio;
+        assertTrue(decorrido < Duration.ofSeconds(3).toNanos(), "chamador ficou preso por " + decorrido + " ns");
+        // Desistir da resposta não encerra o trabalho remoto: efeitos exigem idempotência/reconciliação.
+        assertFalse(lentaTerminou.await(0, TimeUnit.MILLISECONDS));
+    }
+
+    @DisplayName("ChamadaComDeadline: Nao deve chamar quando o orcamento ja esgotou")
+    @Test
+    void naoDeveChamarQuandoOOrcamentoJaEsgotou() {
+        var tempo = new AtomicLong();
+        var orcamento = new OrcamentoTempo(Duration.ofMillis(10), tempo::get);
+        tempo.set(Duration.ofMillis(10).toNanos());
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        assertThrows(TimeoutException.class, () -> chamada.obter(uri("/rapida"), orcamento));
+    }
+
+    @DisplayName("ChamadaComDeadline: Orcamento que zera entre a checagem e a requisicao deve lancar TimeoutException")
+    @Test
+    void orcamentoQueZeraEntreAChecagemEARequisicaoDeveLancarTimeoutException() {
+        long limite = Duration.ofMillis(200).toNanos();
+        // Leituras do relógio: início, primeira leitura com prazo cheio, depois prazo esgotado.
+        var leituras = new ArrayDeque<>(List.of(0L, 0L, limite));
+        LongSupplier relogio = () -> leituras.size() > 1 ? leituras.poll() : leituras.peek();
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        // Com leitura dupla, o segundo valor (zero) chega ao HttpRequest e vira IllegalArgumentException.
+        assertThrows(TimeoutException.class,
+                () -> chamada.obter(uri("/lenta"), new OrcamentoTempo(Duration.ofMillis(200), relogio)));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/ControleConcorrencia.java" bytes=1460 sha256=8c0709e431bca5606b5dca18499a7fa5d43c3749386c3d64f8e88363582e145a codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.Objects;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+
+public final class ControleConcorrencia {
+    private final Semaphore permissoes;
+
+    public ControleConcorrencia(int limite) {
+        if (limite <= 0) throw new IllegalArgumentException("Limite deve ser positivo");
+        permissoes = new Semaphore(limite);
+    }
+
+    private void adquirir() {
+        if (!permissoes.tryAcquire()) throw new RejectedExecutionException("Recurso sem capacidade");
+    }
+
+    public <T> T executar(Callable<T> operacao) throws Exception {
+        Objects.requireNonNull(operacao);
+        adquirir();
+        try { return operacao.call(); }
+        finally { permissoes.release(); }
+    }
+
+    public <T> CompletionStage<T> executarAsync(Supplier<CompletionStage<T>> operacao) {
+        Objects.requireNonNull(operacao);
+        adquirir();
+        CompletionStage<T> origem;
+        try { origem = Objects.requireNonNull(operacao.get()); }
+        catch (RuntimeException | Error erro) { permissoes.release(); throw erro; }
+        var resposta = new CompletableFuture<T>();
+        // Cancelar a resposta não libera a permissão do trabalho ainda ativo.
+        origem.whenComplete((valor, erro) -> {
+            permissoes.release();
+            if (erro == null) resposta.complete(valor);
+            else resposta.completeExceptionally(erro);
+        });
+        return resposta;
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/ControleConcorrenciaTest.java" bytes=4676 sha256=4d2ea4930e333b531583838eb38adf3da35dbedd1826d8d744d4b74165e5dfc4 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ControleConcorrenciaTest {
+    @DisplayName("ControleConcorrencia libera a permissão quando a operação síncrona lança exceção")
+    @Test
+    void deveLiberarCapacidadeDepoisDeFalha() throws Exception {
+        var controle = new ControleConcorrencia(1);
+
+        assertThrows(IllegalStateException.class, () -> controle.executar(() -> {
+            throw new IllegalStateException("Falha simulada da dependência");
+        }));
+
+        assertEquals("recuperado", controle.executar(() -> "recuperado"));
+    }
+
+    @DisplayName("ControleConcorrencia: Deve rejeitar enquanto unica permissao estiver ocupada")
+    @Test
+    void deveRejeitarEnquantoUnicaPermissaoEstiverOcupada() throws Exception {
+        var controle = new ControleConcorrencia(1);
+
+        controle.executar(() -> {
+            assertThrows(RejectedExecutionException.class, () -> controle.executar(() -> "excedente"));
+            return null;
+        });
+    }
+
+    @DisplayName("ControleConcorrencia: Deve limitar trabalho real com virtual threads")
+    @Test
+    void deveLimitarTrabalhoRealComVirtualThreads() throws Exception {
+        var controle = new ControleConcorrencia(2);
+        var iniciadas = new CountDownLatch(2);
+        var liberar = new CountDownLatch(1);
+        var ativas = new AtomicInteger();
+        var maximo = new AtomicInteger();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var tarefas = new ArrayList<Future<?>>();
+            try {
+                for (int i = 0; i < 2; i++) {
+                    tarefas.add(executor.submit(() -> controle.executar(() -> {
+                        maximo.accumulateAndGet(ativas.incrementAndGet(), Math::max);
+                        iniciadas.countDown();
+                        try {
+                            if (!liberar.await(5, TimeUnit.SECONDS)) throw new TimeoutException();
+                            return "ok";
+                        } finally {
+                            ativas.decrementAndGet();
+                        }
+                    })));
+                }
+                assertTrue(iniciadas.await(5, TimeUnit.SECONDS));
+                // Com as duas permissões presas, o excedente é rejeitado imediatamente.
+                assertThrows(RejectedExecutionException.class, () -> controle.executar(() -> "excedente"));
+                assertEquals(2, maximo.get());
+            } finally {
+                liberar.countDown();
+            }
+            for (Future<?> tarefa : tarefas) tarefa.get(5, TimeUnit.SECONDS);
+        }
+        assertEquals("ok", controle.executar(() -> "ok"));
+    }
+
+    @DisplayName("ControleConcorrencia: Cancelar espera nao deve liberar operacao ainda ativa")
+    @Test
+    void cancelarEsperaNaoDeveLiberarOperacaoAindaAtiva() {
+        var controle = new ControleConcorrencia(1);
+        var trabalho = new CompletableFuture<String>();
+        var espera = controle.executarAsync(() -> trabalho).toCompletableFuture();
+        espera.cancel(true);
+
+        // O chamador desistiu, mas o trabalho continua ocupando a permissão.
+        assertThrows(RejectedExecutionException.class,
+                () -> controle.executarAsync(() -> CompletableFuture.completedFuture("excedente")));
+        trabalho.complete("terminou");
+        assertEquals("ok", controle.executarAsync(() -> CompletableFuture.completedFuture("ok"))
+                .toCompletableFuture().join());
+    }
+
+    @DisplayName("ControleConcorrencia: Falha ao iniciar operacao assincrona deve liberar permissao")
+    @Test
+    void falhaAoIniciarOperacaoAssincronaDeveLiberarPermissao() {
+        var controle = new ControleConcorrencia(1);
+        assertThrows(IllegalStateException.class, () -> controle.executarAsync(() -> {
+            throw new IllegalStateException("Falha antes de criar o future");
+        }));
+        assertEquals("ok", controle.executarAsync(() -> CompletableFuture.completedFuture("ok"))
+                .toCompletableFuture().join());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/EncerramentoControlado.java" bytes=2482 sha256=252d7c878ebd74e5fa80d0a504748e051de169fae880e488b444b44fb46578bc codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * Encerramento gracioso: recusa trabalho novo, drena o que está em andamento até um prazo e relata o que
+ * ficou pendente, para que o chamador não confirme (ack/commit) trabalho não concluído.
+ */
+public final class EncerramentoControlado implements AutoCloseable {
+    public record Relatorio(int pendentes) {
+        public boolean drenado() { return pendentes == 0; }
+    }
+
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final ReentrantLock trava = new ReentrantLock();
+    private final Condition semAtivas = trava.newCondition();
+    private boolean aceitando = true;
+    private int ativas;
+
+    /** Devolve false quando o encerramento já começou: o chamador decide rejeitar ou devolver a mensagem. */
+    public boolean submeter(Runnable tarefa) {
+        Objects.requireNonNull(tarefa);
+        trava.lock();
+        try {
+            if (!aceitando) return false;
+            ativas++;
+        } finally {
+            trava.unlock();
+        }
+        executor.execute(() -> {
+            try {
+                tarefa.run();
+            } finally {
+                concluir();
+            }
+        });
+        return true;
+    }
+
+    private void concluir() {
+        trava.lock();
+        try {
+            ativas--;
+            if (ativas == 0) semAtivas.signalAll();
+        } finally {
+            trava.unlock();
+        }
+    }
+
+    public Relatorio encerrar(Duration prazo) throws InterruptedException {
+        trava.lock();
+        try {
+            aceitando = false;
+            long restante = prazo.toNanos();
+            // Espera por sinal de conclusão, limitada ao prazo; nenhum sleep arbitrário.
+            while (ativas > 0 && restante > 0) restante = semAtivas.awaitNanos(restante);
+            return new Relatorio(ativas);
+        } finally {
+            trava.unlock();
+        }
+    }
+
+    @Override
+    public void close() throws InterruptedException {
+        encerrar(Duration.ZERO);
+        // Interrompe o que restou; quem chamou já recebeu o relatório de pendências.
+        executor.shutdownNow();
+        executor.awaitTermination(1, TimeUnit.SECONDS);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/EncerramentoControladoTest.java" bytes=2688 sha256=860a7c8ffaf58474c03020fcbb1a9f7f2c1889b052973e0d5cfe285ee7e59293 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class EncerramentoControladoTest {
+    @DisplayName("EncerramentoControlado: Deve recusar trabalho novo e drenar o trabalho em andamento")
+    @Test
+    void deveRecusarTrabalhoNovoEDrenarOTrabalhoEmAndamento() throws Exception {
+        var concluidas = new AtomicInteger();
+        var iniciou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        try (var encerramento = new EncerramentoControlado()) {
+            assertTrue(encerramento.submeter(() -> {
+                iniciou.countDown();
+                aguardar(liberar);
+                concluidas.incrementAndGet();
+            }));
+            assertTrue(iniciou.await(5, TimeUnit.SECONDS));
+
+            // Libera a tarefa logo após o início do encerramento: ela deve terminar dentro do prazo.
+            Thread.ofVirtual().start(liberar::countDown);
+            var relatorio = encerramento.encerrar(Duration.ofSeconds(5));
+
+            assertFalse(encerramento.submeter(concluidas::incrementAndGet));
+            assertEquals(0, relatorio.pendentes());
+            assertEquals(1, concluidas.get());
+        }
+    }
+
+    @DisplayName("EncerramentoControlado: Trabalho que excede o prazo deve ser relatado como pendente nao perdido em silencio")
+    @Test
+    void trabalhoQueExcedeOPrazoDeveSerRelatadoComoPendenteNaoPerdidoEmSilencio() throws Exception {
+        var iniciou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        try (var encerramento = new EncerramentoControlado()) {
+            encerramento.submeter(() -> {
+                iniciou.countDown();
+                aguardar(liberar);
+            });
+            assertTrue(iniciou.await(5, TimeUnit.SECONDS));
+            var relatorio = encerramento.encerrar(Duration.ofMillis(100));
+            assertEquals(1, relatorio.pendentes());
+            assertFalse(relatorio.drenado());
+        } finally {
+            liberar.countDown();
+        }
+    }
+
+    private static void aguardar(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Teste não liberou a tarefa");
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/FallbackDegradado.java" bytes=3221 sha256=6c6e78d63f028b2ec4ff13a7982e418671d1ae6bed8cb43e20a683365474db83 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.LongSupplier;
+
+/**
+ * Fallback semanticamente seguro para leitura não crítica (ex.: recomendações): devolve o último valor
+ * conhecido com idade visível, dentro de um frescor máximo. Nunca inventa valor para chave desconhecida.
+ * Não use este padrão para confirmar pagamento, estoque ou autorização.
+ */
+public final class FallbackDegradado<T> {
+    @FunctionalInterface
+    public interface Fonte<T> { T obter(String chave) throws Exception; }
+
+    public enum Origem { PRIMARIA, ULTIMO_VALOR_CONHECIDO }
+
+    public record Resposta<T>(T valor, Origem origem, Duration idade) {}
+
+    public static final class Indisponivel extends Exception {
+        Indisponivel(String mensagem, Throwable causa) { super(mensagem, causa); }
+    }
+
+    private record Entrada<T>(T valor, long gravadoEm) {}
+
+    private final Fonte<T> primaria;
+    private final long frescorMaximoNanos;
+    private final LongSupplier relogio;
+    private final Map<String, Entrada<T>> ultimos;
+
+    public FallbackDegradado(Fonte<T> primaria, Duration frescorMaximo, int maximoEntradas, LongSupplier relogio) {
+        if (maximoEntradas <= 0 || frescorMaximo.isNegative()) throw new IllegalArgumentException("Limites inválidos");
+        this.primaria = Objects.requireNonNull(primaria);
+        this.frescorMaximoNanos = frescorMaximo.toNanos();
+        this.relogio = Objects.requireNonNull(relogio);
+        // LRU limitado: o fallback não pode crescer sem limite de memória.
+        this.ultimos = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Entrada<T>> maisAntiga) {
+                return size() > maximoEntradas;
+            }
+        };
+    }
+
+    public Resposta<T> obter(String chave) throws Indisponivel {
+        Objects.requireNonNull(chave);
+        try {
+            T valor = primaria.obter(chave);
+            synchronized (ultimos) {
+                ultimos.put(chave, new Entrada<>(valor, relogio.getAsLong()));
+            }
+            return new Resposta<>(valor, Origem.PRIMARIA, Duration.ZERO);
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+            throw new Indisponivel("Interrompido", erro);
+        } catch (Exception falhaPrimaria) {
+            return degradar(chave, falhaPrimaria);
+        }
+    }
+
+    private Resposta<T> degradar(String chave, Exception causa) throws Indisponivel {
+        Entrada<T> entrada;
+        synchronized (ultimos) {
+            entrada = ultimos.get(chave);
+        }
+        if (entrada == null) throw new Indisponivel("Sem valor conhecido para " + chave, causa);
+        long idade = relogio.getAsLong() - entrada.gravadoEm();
+        if (idade > frescorMaximoNanos) throw new Indisponivel("Valor conhecido excede o frescor máximo", causa);
+        return new Resposta<>(entrada.valor(), Origem.ULTIMO_VALOR_CONHECIDO, Duration.ofNanos(idade));
+    }
+
+    public int entradas() {
+        synchronized (ultimos) {
+            return ultimos.size();
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/FallbackDegradadoTest.java" bytes=3074 sha256=c94280520a9ecc7b77d17c959d2fa93f9e1faef063d93ac5fd683a9c67c26df0 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import br.com.srportto.exemplos.FallbackDegradado.Origem;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class FallbackDegradadoTest {
+    private final AtomicLong tempo = new AtomicLong();
+    private final AtomicBoolean primariaFora = new AtomicBoolean();
+
+    private FallbackDegradado<String> fallback(int maximoEntradas) {
+        return new FallbackDegradado<>(chave -> {
+            if (primariaFora.get()) throw new IllegalStateException("Recomendador indisponível");
+            return "recomendacoes-" + chave;
+        }, Duration.ofSeconds(30), maximoEntradas, tempo::get);
+    }
+
+    @DisplayName("FallbackDegradado: Deve usar primaria quando disponivel")
+    @Test
+    void deveUsarPrimariaQuandoDisponivel() throws Exception {
+        var resposta = fallback(10).obter("vitrine");
+        assertEquals("recomendacoes-vitrine", resposta.valor());
+        assertEquals(Origem.PRIMARIA, resposta.origem());
+        assertEquals(Duration.ZERO, resposta.idade());
+    }
+
+    @DisplayName("FallbackDegradado: Deve devolver valor anterior com idade visivel dentro do limite de frescor")
+    @Test
+    void deveDevolverValorAnteriorComIdadeVisivelDentroDoLimiteDeFrescor() throws Exception {
+        var fallback = fallback(10);
+        fallback.obter("vitrine");
+        primariaFora.set(true);
+        tempo.set(Duration.ofSeconds(20).toNanos());
+
+        var resposta = fallback.obter("vitrine");
+        assertEquals("recomendacoes-vitrine", resposta.valor());
+        assertEquals(Origem.ULTIMO_VALOR_CONHECIDO, resposta.origem());
+        assertEquals(Duration.ofSeconds(20), resposta.idade());
+    }
+
+    @DisplayName("FallbackDegradado: Nao deve inventar valor nem servir dado alem do frescor maximo")
+    @Test
+    void naoDeveInventarValorNemServirDadoAlemDoFrescorMaximo() throws Exception {
+        var fallback = fallback(10);
+        fallback.obter("vitrine");
+        primariaFora.set(true);
+
+        assertThrows(FallbackDegradado.Indisponivel.class, () -> fallback.obter("chave-nunca-vista"));
+        tempo.set(Duration.ofSeconds(31).toNanos());
+        assertThrows(FallbackDegradado.Indisponivel.class, () -> fallback.obter("vitrine"));
+    }
+
+    @DisplayName("FallbackDegradado: Memoria do fallback deve ser limitada")
+    @Test
+    void memoriaDoFallbackDeveSerLimitada() throws Exception {
+        var fallback = fallback(2);
+        fallback.obter("a");
+        fallback.obter("b");
+        fallback.obter("c");
+        assertEquals(2, fallback.entradas());
+        primariaFora.set(true);
+        // A entrada mais antiga foi descartada para respeitar o limite.
+        assertThrows(FallbackDegradado.Indisponivel.class, () -> fallback.obter("a"));
+        assertEquals("recomendacoes-c", fallback.obter("c").valor());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/FilaLimitada.java" bytes=1737 sha256=64cc8e4c7931c33c909a1c41217e6404dde19c6ca477f63ade2a31b5274be14c codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.*;
+import java.util.function.ToLongFunction;
+
+public final class FilaLimitada<T> implements FilaObservavel {
+    public enum Admissao { ACEITO, REJEITADO_POR_CAPACIDADE }
+    private record Item<T>(T valor, long bytes) {}
+    private final ArrayDeque<Item<T>> fila = new ArrayDeque<>();
+    private final int capacidade;
+    private final long limiteBytes;
+    private final ToLongFunction<T> tamanho;
+    private long bytes;
+
+    public FilaLimitada(int capacidade) { this(capacidade, Long.MAX_VALUE, item -> 1); }
+
+    public FilaLimitada(int capacidade, long limiteBytes, ToLongFunction<T> tamanho) {
+        if (capacidade <= 0 || limiteBytes <= 0) throw new IllegalArgumentException("Limites devem ser positivos");
+        this.capacidade = capacidade;
+        this.limiteBytes = limiteBytes;
+        this.tamanho = Objects.requireNonNull(tamanho);
+    }
+
+    public synchronized Admissao oferecer(T valor) {
+        long peso = tamanho.applyAsLong(Objects.requireNonNull(valor));
+        if (peso <= 0) throw new IllegalArgumentException("Tamanho deve ser positivo");
+        if (fila.size() == capacidade || peso > limiteBytes - bytes) return Admissao.REJEITADO_POR_CAPACIDADE;
+        fila.addLast(new Item<>(valor, peso));
+        bytes += peso;
+        return Admissao.ACEITO;
+    }
+
+    public synchronized Optional<T> retirar() {
+        Item<T> item = fila.pollFirst();
+        if (item == null) return Optional.empty();
+        bytes -= item.bytes();
+        return Optional.of(item.valor());
+    }
+
+    public synchronized int tamanho() { return fila.size(); }
+    public int capacidade() { return capacidade; }
+    public synchronized long bytes() { return bytes; }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/FilaLimitadaTest.java" bytes=2309 sha256=cba4702a804e0f8d25874ccb2af2782b7598d37f9ca3fb278e1fe5bb91a77c98 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class FilaLimitadaTest {
+    @DisplayName("FilaLimitada: Deve rejeitar excedente e aceitar depois de liberar capacidade")
+    @Test
+    void deveRejeitarExcedenteEAceitarDepoisDeLiberarCapacidade() {
+        var fila = new FilaLimitada<String>(1);
+
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("pedido-1"));
+        assertEquals(FilaLimitada.Admissao.REJEITADO_POR_CAPACIDADE, fila.oferecer("pedido-2"));
+        assertEquals("pedido-1", fila.retirar().orElseThrow());
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("pedido-2"));
+    }
+
+    @DisplayName("FilaLimitada: Deve limitar por itens e por bytes")
+    @Test
+    void deveLimitarPorItensEPorBytes() {
+        var fila = new FilaLimitada<String>(2, 5, String::length);
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("abc"));
+        // Cabe em itens, mas não em bytes (3 + 3 > 5).
+        assertEquals(FilaLimitada.Admissao.REJEITADO_POR_CAPACIDADE, fila.oferecer("def"));
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("de"));
+        assertEquals(5, fila.bytes());
+        assertEquals("abc", fila.retirar().orElseThrow());
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("xyz"));
+        // Cabe em bytes? 2 + 3 = 5, mas a fila já tem 2 itens.
+        assertEquals(FilaLimitada.Admissao.REJEITADO_POR_CAPACIDADE, fila.oferecer("z"));
+    }
+
+    @DisplayName("FilaLimitada: Deve recusar capacidade invalida")
+    @Test
+    void deveRecusarCapacidadeInvalida() {
+        assertThrows(IllegalArgumentException.class, () -> new FilaLimitada<>(0));
+        assertThrows(IllegalArgumentException.class, () -> new FilaLimitada<String>(1, 0, String::length));
+    }
+
+    @DisplayName("FilaLimitada: Deve recusar item com tamanho invalido")
+    @Test
+    void deveRecusarItemComTamanhoInvalido() {
+        var fila = new FilaLimitada<String>(2, 10, String::length);
+        assertThrows(IllegalArgumentException.class, () -> fila.oferecer(""));
+        assertThrows(NullPointerException.class, () -> fila.oferecer(null));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/FluxoSobDemanda.java" bytes=1606 sha256=e118642c5fff8e1f516c883843acdbeea3c09bf9c7bdb71c5670bb3624327176 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import reactor.core.publisher.BufferOverflowStrategy;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.FluxSink;
+
+public final class FluxoSobDemanda {
+    private FluxoSobDemanda() {}
+
+    /** Fonte regulável: só emite o que foi pedido e propaga o cancelamento até a origem. */
+    public static Flux<Integer> numeros(int quantidade, AtomicInteger emitidos, AtomicBoolean cancelado) {
+        return Flux.range(1, quantidade)
+                .doOnNext(item -> emitidos.incrementAndGet())
+                .doOnCancel(() -> cancelado.set(true));
+    }
+
+    /** Fonte que ignora a demanda; ERROR torna a sobrecarga explícita em vez de acumular. */
+    public static Flux<Integer> fonteNaoRegulavel() {
+        return Flux.create(emissor -> {
+            emissor.next(1);
+            emissor.next(2);
+            emissor.complete();
+        }, FluxSink.OverflowStrategy.ERROR);
+    }
+
+    /**
+     * Fonte temporizada (não regulável) com buffer limitado: excedente é descartado e contado.
+     * Adequado a amostras/telemetria; pedidos de negócio exigem rejeição explícita ou persistência.
+     */
+    public static Flux<Long> ticksComBufferLimitado(Duration intervalo, int capacidade, AtomicInteger descartados) {
+        return Flux.interval(intervalo)
+                .onBackpressureBuffer(capacidade, descartado -> descartados.incrementAndGet(),
+                        BufferOverflowStrategy.DROP_LATEST);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/FluxoSobDemandaTest.java" bytes=2093 sha256=e236d9891f6e49d9c52e96a233a9ec654baa4711ff81a20356fd8d88982a1b82 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import reactor.test.StepVerifier;
+import java.time.Duration;
+import java.util.concurrent.atomic.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class FluxoSobDemandaTest {
+    @DisplayName("FluxoSobDemanda: Deve emitir somente demanda e cancelar origem")
+    @Test void deveEmitirSomenteDemandaECancelarOrigem() {
+        var emitidos = new AtomicInteger();
+        var cancelado = new AtomicBoolean();
+        StepVerifier.create(FluxoSobDemanda.numeros(10, emitidos, cancelado), 0)
+                .then(() -> assertEquals(0, emitidos.get()))
+                .thenRequest(2).expectNext(1, 2)
+                .then(() -> assertEquals(2, emitidos.get()))
+                .thenRequest(1).expectNext(3).thenCancel().verify(Duration.ofSeconds(2));
+        assertTrue(cancelado.get());
+        assertEquals(3, emitidos.get());
+    }
+
+    @DisplayName("FluxoSobDemanda: Fonte temporizada deve usar buffer limitado e contar descartes com tempo virtual")
+    @Test void fonteTemporizadaDeveUsarBufferLimitadoEContarDescartesComTempoVirtual() {
+        var descartados = new AtomicInteger();
+        // O publisher temporizado é criado dentro do supplier para usar o relógio virtual.
+        StepVerifier.withVirtualTime(() -> FluxoSobDemanda.ticksComBufferLimitado(Duration.ofSeconds(1), 2, descartados), 0)
+                .expectSubscription()
+                .thenAwait(Duration.ofSeconds(5))
+                .then(() -> assertEquals(3, descartados.get()))
+                .thenRequest(2).expectNext(0L, 1L)
+                .thenRequest(1).thenAwait(Duration.ofSeconds(1)).expectNext(5L)
+                .thenCancel().verify(Duration.ofSeconds(2));
+    }
+
+    @DisplayName("FluxoSobDemanda: Deve propagar erro de overflow de fonte nao regulavel")
+    @Test void devePropagarErroDeOverflowDeFonteNaoRegulavel() {
+        StepVerifier.create(FluxoSobDemanda.fonteNaoRegulavel(), 0)
+                .expectError(IllegalStateException.class).verify(Duration.ofSeconds(2));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/LeakyBucket.java" bytes=2123 sha256=95fd6f413e967b7937c39aec975846ac39f42d2f1e7c77170faa97f13176739f codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.LongSupplier;
+
+/**
+ * Throttling por leaky bucket: libera no máximo um item por intervalo, com fila de espera limitada.
+ * Diferente do token bucket, não acumula crédito de rajada durante a ociosidade.
+ */
+public final class LeakyBucket<T> {
+    private final ArrayDeque<T> fila = new ArrayDeque<>();
+    private final int capacidade;
+    private final long intervaloNanos;
+    private final LongSupplier relogio;
+    private long proximaLiberacao;
+
+    public LeakyBucket(int capacidade, Duration intervalo, LongSupplier relogio) {
+        if (capacidade <= 0 || intervalo.isZero() || intervalo.isNegative()) {
+            throw new IllegalArgumentException("Capacidade e intervalo devem ser positivos");
+        }
+        this.capacidade = capacidade;
+        this.intervaloNanos = intervalo.toNanos();
+        this.relogio = Objects.requireNonNull(relogio);
+        this.proximaLiberacao = relogio.getAsLong();
+    }
+
+    /** Aceita o item se houver espaço; caso contrário o chamador decide rejeitar, pausar ou persistir. */
+    public synchronized boolean oferecer(T item) {
+        Objects.requireNonNull(item, "Item obrigatório");
+        if (fila.size() == capacidade) return false;
+        fila.addLast(item);
+        return true;
+    }
+
+    /** Devolve os itens cuja vez chegou, respeitando o espaçamento mínimo entre liberações. */
+    public synchronized List<T> liberar() {
+        long agora = relogio.getAsLong();
+        var liberados = new ArrayList<T>();
+        // Após ociosidade, o próximo horário parte de "agora": sem rajada acumulada.
+        if (proximaLiberacao < agora - intervaloNanos) proximaLiberacao = agora;
+        while (!fila.isEmpty() && proximaLiberacao <= agora) {
+            liberados.add(fila.pollFirst());
+            proximaLiberacao += intervaloNanos;
+        }
+        return liberados;
+    }
+
+    public synchronized int pendentes() {
+        return fila.size();
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/LeakyBucketTest.java" bytes=2298 sha256=afd58b8d94c14a0920c04efb71133be51b427af677517b4dc6c86fa83337e075 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class LeakyBucketTest {
+    private static final long INTERVALO = Duration.ofMillis(100).toNanos();
+
+    @DisplayName("LeakyBucket: Deve liberar um item por intervalo sem rajada apos ociosidade")
+    @Test
+    void deveLiberarUmItemPorIntervaloSemRajadaAposOciosidade() {
+        var tempo = new AtomicLong();
+        var balde = new LeakyBucket<String>(3, Duration.ofMillis(100), tempo::get);
+        assertTrue(balde.oferecer("a"));
+        assertTrue(balde.oferecer("b"));
+        assertTrue(balde.oferecer("c"));
+
+        assertEquals(List.of("a"), balde.liberar());
+        tempo.set(INTERVALO / 2);
+        assertEquals(List.of(), balde.liberar());
+        tempo.set(INTERVALO);
+        assertEquals(List.of("b"), balde.liberar());
+
+        // Depois de muito tempo ocioso, o ritmo continua um por intervalo: não acumula crédito de rajada.
+        tempo.set(50 * INTERVALO);
+        assertTrue(balde.oferecer("d"));
+        assertEquals(List.of("c"), balde.liberar());
+        tempo.set(51 * INTERVALO);
+        assertEquals(List.of("d"), balde.liberar());
+    }
+
+    @DisplayName("LeakyBucket: Deve rejeitar quando a fila de espera estiver cheia")
+    @Test
+    void deveRejeitarQuandoAFilaDeEsperaEstiverCheia() {
+        var balde = new LeakyBucket<String>(2, Duration.ofMillis(100), () -> 0L);
+        assertTrue(balde.oferecer("a"));
+        assertTrue(balde.oferecer("b"));
+        assertFalse(balde.oferecer("c"));
+        assertEquals(2, balde.pendentes());
+    }
+
+    @DisplayName("LeakyBucket: Deve recusar configuracao invalida")
+    @Test
+    void deveRecusarConfiguracaoInvalida() {
+        assertThrows(IllegalArgumentException.class, () -> new LeakyBucket<String>(0, Duration.ofMillis(1), () -> 0L));
+        assertThrows(IllegalArgumentException.class, () -> new LeakyBucket<String>(1, Duration.ZERO, () -> 0L));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/LimiteDistribuido.java" bytes=4338 sha256=83e29d804755c29eae2b63513b82da4e59a65645764f43899f8464703edeaea7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import redis.clients.jedis.UnifiedJedis;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+
+/**
+ * Quota global por identidade (janela fixa) num coordenador compartilhado entre réplicas.
+ * Incremento e expiração acontecem numa única operação atômica: não existe "chave sem TTL" que vire quota
+ * permanente se o processo cair no meio. Se o coordenador falhar, aplica um limite local conservador por
+ * instância — nem libera tudo (fail-open), nem bloqueia tudo (fail-closed).
+ */
+public final class LimiteDistribuido {
+    public enum Decisao { PERMITIDO, NEGADO_QUOTA, PERMITIDO_DEGRADADO, NEGADO_DEGRADADO }
+
+    @FunctionalInterface
+    public interface Coordenador {
+        /** Incrementa o contador da janela e garante a expiração, atomicamente; devolve o valor após o incremento. */
+        long incrementar(String chave, Duration janela) throws Exception;
+    }
+
+    // INCR + PEXPIRE no mesmo script: atomicidade garantida pelo servidor. PTTL < 0 também corrige chaves
+    // antigas que ficaram sem expiração (ex.: implementação anterior em dois comandos).
+    private static final String SCRIPT = """
+            local atual = redis.call('INCR', KEYS[1])
+            if redis.call('PTTL', KEYS[1]) < 0 then
+              redis.call('PEXPIRE', KEYS[1], ARGV[1])
+            end
+            return atual
+            """;
+
+    public static Coordenador redis(UnifiedJedis redis) {
+        Objects.requireNonNull(redis);
+        return (chave, janela) -> (Long) redis.eval(SCRIPT, List.of(chave), List.of(String.valueOf(janela.toMillis())));
+    }
+
+    public static String chave(String identidade) {
+        return "ratelimit:" + identidade;
+    }
+
+    private final Coordenador coordenador;
+    private final int limite;
+    private final Duration janela;
+    private final int capacidadeLocal;
+    private final double taxaLocalPorSegundo;
+    private final LongSupplier relogio;
+    private final Map<String, TokenBucket> locais;
+    private final AtomicLong falhas = new AtomicLong();
+
+    public LimiteDistribuido(Coordenador coordenador, int limite, Duration janela, int capacidadeLocal,
+                             double taxaLocalPorSegundo, int maxIdentidadesLocais, LongSupplier relogio) {
+        if (limite <= 0 || maxIdentidadesLocais <= 0) throw new IllegalArgumentException("Limites devem ser positivos");
+        this.coordenador = Objects.requireNonNull(coordenador);
+        this.limite = limite;
+        this.janela = Objects.requireNonNull(janela);
+        this.capacidadeLocal = capacidadeLocal;
+        this.taxaLocalPorSegundo = taxaLocalPorSegundo;
+        this.relogio = Objects.requireNonNull(relogio);
+        // LRU limitado: identidades arbitrárias não crescem a memória sem limite durante a degradação.
+        this.locais = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, TokenBucket> maisAntiga) {
+                return size() > maxIdentidadesLocais;
+            }
+        };
+    }
+
+    public Decisao avaliar(String identidade) {
+        Objects.requireNonNull(identidade, "Identidade autenticada obrigatória");
+        try {
+            long atual = coordenador.incrementar(chave(identidade), janela);
+            return atual <= limite ? Decisao.PERMITIDO : Decisao.NEGADO_QUOTA;
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+            return avaliarLocal(identidade);
+        } catch (Exception indisponivel) {
+            return avaliarLocal(identidade);
+        }
+    }
+
+    private Decisao avaliarLocal(String identidade) {
+        falhas.incrementAndGet();
+        TokenBucket balde;
+        synchronized (locais) {
+            balde = locais.computeIfAbsent(identidade, id -> new TokenBucket(capacidadeLocal, taxaLocalPorSegundo, relogio));
+        }
+        return balde.tentar() ? Decisao.PERMITIDO_DEGRADADO : Decisao.NEGADO_DEGRADADO;
+    }
+
+    public long falhasCoordenador() { return falhas.get(); }
+
+    public int identidadesLocais() {
+        synchronized (locais) {
+            return locais.size();
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/LimiteDistribuidoExternoIT.java" bytes=3781 sha256=064b1b83c390d04e0ba18af7526e02afe7a4453170e748f77c26c976853697fb codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.containers.GenericContainer;
+import redis.clients.jedis.JedisPooled;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Quota global em Valkey real: atomicidade sob concorrência e ausência de quota "eterna". */
+class LimiteDistribuidoExternoIT {
+    static final GenericContainer<?> VALKEY = RedisExternoSuporte.container();
+    static JedisPooled redis;
+
+    @BeforeAll
+    static void iniciar() {
+        VALKEY.start();
+        redis = RedisExternoSuporte.cliente(VALKEY);
+    }
+
+    @AfterAll
+    static void parar() {
+        redis.close();
+        VALKEY.stop();
+    }
+
+    private static LimiteDistribuido limite(int maximo, Duration janela) {
+        return new LimiteDistribuido(LimiteDistribuido.redis(redis), maximo, janela, 1, 1.0, 1_000, System::nanoTime);
+    }
+
+    @DisplayName("LimiteDistribuidoExterno: Requisicoes concorrentes de varias replicas nao devem ultrapassar a quota")
+    @Test
+    void requisicoesConcorrentesDeVariasReplicasNaoDevemUltrapassarAQuota() throws Exception {
+        int replicas = 4;
+        int chamadasPorReplica = 25;
+        var largada = new CyclicBarrier(replicas * chamadasPorReplica);
+        int permitidas = 0;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var resultados = new ArrayList<Future<LimiteDistribuido.Decisao>>();
+            for (int r = 0; r < replicas; r++) {
+                // Cada "réplica" tem sua instância local, mas todas compartilham o coordenador.
+                var replica = limite(10, Duration.ofSeconds(30));
+                for (int i = 0; i < chamadasPorReplica; i++) {
+                    resultados.add(executor.submit(() -> {
+                        largada.await(10, TimeUnit.SECONDS);
+                        return replica.avaliar("tenant-concorrente");
+                    }));
+                }
+            }
+            for (var resultado : resultados) {
+                if (resultado.get(30, TimeUnit.SECONDS) == LimiteDistribuido.Decisao.PERMITIDO) permitidas++;
+            }
+        }
+        assertEquals(10, permitidas);
+        assertTrue(redis.pttl(LimiteDistribuido.chave("tenant-concorrente")) > 0, "a janela precisa ter expiração");
+    }
+
+    @DisplayName("LimiteDistribuidoExterno: Chave sem expiracao deixada por falha parcial deve ser corrigida na proxima chamada")
+    @Test
+    void chaveSemExpiracaoDeixadaPorFalhaParcialDeveSerCorrigidaNaProximaChamada() throws Exception {
+        // Simula o defeito do INCR + EXPIRE em duas chamadas: o processo caiu entre elas e a chave ficou sem TTL.
+        String chave = LimiteDistribuido.chave("tenant-orfao");
+        redis.set(chave, "99");
+        assertEquals(-1, redis.pttl(chave));
+
+        var limite = limite(5, Duration.ofMillis(500));
+        assertEquals(LimiteDistribuido.Decisao.NEGADO_QUOTA, limite.avaliar("tenant-orfao"));
+        assertTrue(redis.pttl(chave) > 0, "o script deve restaurar a expiração");
+
+        // TST-SLP-01 (exceção): espera da expiração real do TTL no Redis (janela de 500 ms; margem de 200 ms), sem relógio injetável.
+        Thread.sleep(700);
+        // Sem quota permanente: após a janela, a identidade volta a ser atendida.
+        assertEquals(LimiteDistribuido.Decisao.PERMITIDO, limite.avaliar("tenant-orfao"));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/OrcamentoTempo.java" bytes=1042 sha256=5f590b82772f7339e736edf1d3aa2d16062a3e5dec00bcde30f991bdd3f050a7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.TimeoutException;
+import java.util.function.LongSupplier;
+
+public final class OrcamentoTempo {
+    private final long inicio;
+    private final long limite;
+    private final LongSupplier relogio;
+
+    public OrcamentoTempo(Duration duracao, LongSupplier relogio) {
+        if (duracao.isNegative() || duracao.isZero()) throw new IllegalArgumentException("Prazo deve ser positivo");
+        limite = duracao.toNanos();
+        this.relogio = Objects.requireNonNull(relogio);
+        inicio = relogio.getAsLong();
+    }
+
+    public Duration restante() {
+        long decorrido = relogio.getAsLong() - inicio;
+        if (decorrido < 0) throw new IllegalStateException("Relógio monotônico regrediu");
+        return Duration.ofNanos(Math.max(0, limite - decorrido));
+    }
+
+    public void exigirDisponivel() throws TimeoutException {
+        if (restante().isZero()) throw new TimeoutException("Deadline esgotado");
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/OrcamentoTempoTest.java" bytes=1595 sha256=97c29eb646ff5af5074635d680e596889fd11ee03787638b35ca344abbfb6ac4 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class OrcamentoTempoTest {
+    @DisplayName("OrcamentoTempo: Deve descontar tempo decorrido e nunca ficar negativo")
+    @Test
+    void deveDescontarTempoDecorridoENuncaFicarNegativo() {
+        var tempo = new AtomicLong(1_000);
+        var orcamento = new OrcamentoTempo(Duration.ofMillis(100), tempo::get);
+
+        tempo.addAndGet(Duration.ofMillis(30).toNanos());
+        assertEquals(Duration.ofMillis(70), orcamento.restante());
+        assertDoesNotThrow(orcamento::exigirDisponivel);
+
+        tempo.addAndGet(Duration.ofSeconds(5).toNanos());
+        assertEquals(Duration.ZERO, orcamento.restante());
+        assertThrows(TimeoutException.class, orcamento::exigirDisponivel);
+    }
+
+    @DisplayName("OrcamentoTempo: Deve recusar prazo invalido e relogio que regride")
+    @Test
+    void deveRecusarPrazoInvalidoERelogioQueRegride() {
+        assertThrows(IllegalArgumentException.class, () -> new OrcamentoTempo(Duration.ZERO, () -> 0L));
+        var tempo = new AtomicLong(10);
+        var orcamento = new OrcamentoTempo(Duration.ofSeconds(1), tempo::get);
+        tempo.set(5);
+        assertThrows(IllegalStateException.class, orcamento::restante);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/PoliticaRetry.java" bytes=2546 sha256=403edb3e9b553cce3dd9c0e7bc0e377f87513193f9860b1dc78fbcb311292a06 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+public final class PoliticaRetry {
+    @FunctionalInterface public interface Espera { void aguardar(Duration duracao) throws InterruptedException; }
+    private final int maxTentativas;
+    private final long baseNanos;
+    private final long tetoNanos;
+    private final DoubleSupplier jitter;
+    private final Espera espera;
+    private final BooleanSupplier quotaRetry;
+
+    public PoliticaRetry(int maxTentativas, Duration base, Duration teto, DoubleSupplier jitter,
+                         Espera espera, BooleanSupplier quotaRetry) {
+        if (maxTentativas < 1 || base.isZero() || base.isNegative() || teto.compareTo(base) < 0)
+            throw new IllegalArgumentException("Política inválida");
+        this.maxTentativas = maxTentativas;
+        baseNanos = base.toNanos();
+        tetoNanos = teto.toNanos();
+        this.jitter = Objects.requireNonNull(jitter);
+        this.espera = Objects.requireNonNull(espera);
+        this.quotaRetry = Objects.requireNonNull(quotaRetry);
+    }
+
+    public <T> T executar(Callable<T> operacao, Predicate<Exception> elegivel, OrcamentoTempo orcamento) throws Exception {
+        long atrasoMaximo = baseNanos;
+        for (int tentativa = 1; ; tentativa++) {
+            orcamento.exigirDisponivel();
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Execução interrompida");
+            try { return operacao.call(); }
+            catch (InterruptedException erro) { Thread.currentThread().interrupt(); throw erro; }
+            catch (Exception erro) {
+                if (tentativa >= maxTentativas || !elegivel.test(erro)) throw erro;
+                double fracao = jitter.getAsDouble();
+                if (!Double.isFinite(fracao) || fracao < 0 || fracao >= 1) throw new IllegalArgumentException("Jitter fora de [0,1)");
+                Duration atraso = Duration.ofNanos((long) (atrasoMaximo * fracao));
+                if (atraso.compareTo(orcamento.restante()) >= 0) throw new TimeoutException("Retry excede deadline");
+                if (!quotaRetry.getAsBoolean()) throw erro;
+                try { espera.aguardar(atraso); }
+                catch (InterruptedException interrupcao) { Thread.currentThread().interrupt(); throw interrupcao; }
+                atrasoMaximo = atrasoMaximo > tetoNanos / 2 ? tetoNanos : Math.min(tetoNanos, atrasoMaximo * 2);
+            }
+        }
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/PoliticaRetryTest.java" bytes=4536 sha256=3f98ac476953e342202fd0d16f382db2a83e082e19ea2dfbfec3884abc7e68b0 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+class PoliticaRetryTest {
+    private final AtomicLong tempo = new AtomicLong();
+    private final List<Duration> esperas = new ArrayList<>();
+
+    private PoliticaRetry politica(int tentativas, double jitter) {
+        // A espera avança o relógio falso: nenhum sleep real no teste.
+        return new PoliticaRetry(tentativas, Duration.ofMillis(10), Duration.ofMillis(100), () -> jitter,
+                espera -> { esperas.add(espera); tempo.addAndGet(espera.toNanos()); }, () -> true);
+    }
+
+    @DisplayName("PoliticaRetry: Deve repetir falha transitoria com backoff exponencial e jitter")
+    @Test
+    void deveRepetirFalhaTransitoriaComBackoffExponencialEJitter() throws Exception {
+        var tentativas = new AtomicInteger();
+        String resultado = politica(3, 0.5).executar(() -> {
+            if (tentativas.incrementAndGet() < 3) throw new IllegalStateException("transitória");
+            return "ok";
+        }, erro -> erro instanceof IllegalStateException, new OrcamentoTempo(Duration.ofSeconds(1), tempo::get));
+
+        assertEquals("ok", resultado);
+        assertEquals(3, tentativas.get());
+        // Tetos 10 ms e 20 ms; full jitter com fração 0,5.
+        assertEquals(List.of(Duration.ofMillis(5), Duration.ofMillis(10)), esperas);
+    }
+
+    @DisplayName("PoliticaRetry: Teto do backoff deve ser respeitado")
+    @Test
+    void tetoDoBackoffDeveSerRespeitado() throws Exception {
+        var tentativas = new AtomicInteger();
+        assertThrows(IllegalStateException.class, () -> politica(6, 0.99).executar(() -> {
+            tentativas.incrementAndGet();
+            throw new IllegalStateException();
+        }, erro -> true, new OrcamentoTempo(Duration.ofSeconds(10), tempo::get)));
+
+        assertEquals(6, tentativas.get());
+        assertTrue(esperas.stream().allMatch(espera -> espera.compareTo(Duration.ofMillis(100)) < 0), esperas::toString);
+    }
+
+    @DisplayName("PoliticaRetry: Nao deve dormir se a espera consumir o deadline")
+    @Test
+    void naoDeveDormirSeAEsperaConsumirODeadline() {
+        var tentativas = new AtomicInteger();
+        assertThrows(TimeoutException.class, () -> politica(3, 0.5).executar(() -> {
+            tentativas.incrementAndGet();
+            throw new IllegalStateException();
+        }, erro -> true, new OrcamentoTempo(Duration.ofMillis(2), tempo::get)));
+        assertEquals(1, tentativas.get());
+        assertEquals(List.of(), esperas);
+    }
+
+    @DisplayName("PoliticaRetry: Nao deve repetir erro permanente nem sem quota agregada")
+    @Test
+    void naoDeveRepetirErroPermanenteNemSemQuotaAgregada() {
+        var chamadas = new AtomicInteger();
+        var semQuota = new PoliticaRetry(3, Duration.ofMillis(1), Duration.ofMillis(2), () -> 0.5,
+                espera -> fail("Não deve esperar"), () -> false);
+        assertThrows(IllegalArgumentException.class, () -> semQuota.executar(() -> {
+            chamadas.incrementAndGet();
+            throw new IllegalArgumentException();
+        }, erro -> true, new OrcamentoTempo(Duration.ofSeconds(1), System::nanoTime)));
+        assertEquals(1, chamadas.get());
+
+        chamadas.set(0);
+        assertThrows(IllegalArgumentException.class, () -> politica(3, 0.5).executar(() -> {
+            chamadas.incrementAndGet();
+            throw new IllegalArgumentException("permanente");
+        }, erro -> false, new OrcamentoTempo(Duration.ofSeconds(1), tempo::get)));
+        assertEquals(1, chamadas.get());
+    }
+
+    @DisplayName("PoliticaRetry: Interrupcao nao deve virar retry")
+    @Test
+    void interrupcaoNaoDeveVirarRetry() {
+        try {
+            assertThrows(InterruptedException.class, () -> politica(3, 0.5).executar(() -> {
+                throw new InterruptedException();
+            }, erro -> true, new OrcamentoTempo(Duration.ofSeconds(1), tempo::get)));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/ProcessadorIdempotente.java" bytes=4640 sha256=8b40a43572e1828f9e85884fd67302c5de7fdb57f8bc6cde22c748f7e6d1a5d7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import javax.sql.DataSource;
+import java.sql.*;
+import java.util.*;
+
+public final class ProcessadorIdempotente {
+    /**
+     * Mesma chave de idempotência com payload diferente: conflito, nunca sobrescrita silenciosa.
+     * Exceção de domínio específica e não checada (ERR-EXC-01); a borda a traduz para 409.
+     */
+    public static final class ConflitoDeChave extends RuntimeException {
+        ConflitoDeChave(String mensagem) { super(mensagem); }
+    }
+
+    private final DataSource banco;
+    public ProcessadorIdempotente(DataSource banco) { this.banco = Objects.requireNonNull(banco); }
+
+    public void preparar() throws SQLException {
+        try (var conexao = banco.getConnection(); var comando = conexao.createStatement()) {
+            comando.execute("CREATE TABLE IF NOT EXISTS pedidos (id VARCHAR(36) PRIMARY KEY, centavos BIGINT NOT NULL)");
+            comando.execute("CREATE TABLE IF NOT EXISTS idempotencia (tenant VARCHAR(80), chave VARCHAR(80), centavos BIGINT NOT NULL, resultado VARCHAR(36) NOT NULL, PRIMARY KEY(tenant, chave))");
+            // A sequência define a ordem de publicação; UUID aleatório não preserva ordem de criação.
+            comando.execute("CREATE TABLE IF NOT EXISTS outbox (seq BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+                    + "id VARCHAR(36) NOT NULL UNIQUE, publicado BOOLEAN NOT NULL)");
+        }
+    }
+
+    /** Orquestra: valida, grava reserva + pedido + outbox na mesma transação e trata a corrida pela restrição única. */
+    public String processar(String tenant, String chave, long centavos) throws SQLException {
+        validar(tenant, chave, centavos);
+        try (var conexao = banco.getConnection()) {
+            conexao.setAutoCommit(false);
+            try {
+                String id = gravar(conexao, tenant, chave, centavos);
+                conexao.commit();
+                return id;
+            } catch (SQLException erro) {
+                conexao.rollback();
+                if (!"23505".equals(erro.getSQLState())) throw erro;
+                // A restrição única arbitra a corrida entre conexões/instâncias.
+                return resultadoAnterior(tenant, chave, centavos);
+            } catch (RuntimeException erro) {
+                conexao.rollback();
+                throw erro;
+            }
+        }
+    }
+
+    private static void validar(String tenant, String chave, long centavos) {
+        boolean tenantInvalido = tenant == null || tenant.isBlank() || tenant.length() > 80;
+        boolean chaveInvalida = chave == null || chave.isBlank() || chave.length() > 80;
+        if (tenantInvalido || chaveInvalida || centavos <= 0) throw new IllegalArgumentException("Pedido inválido");
+    }
+
+    private static String gravar(Connection conexao, String tenant, String chave, long centavos) throws SQLException {
+        String id = UUID.randomUUID().toString();
+        executar(conexao, "INSERT INTO idempotencia(tenant,chave,centavos,resultado) VALUES(?,?,?,?)", tenant, chave, centavos, id);
+        executar(conexao, "INSERT INTO pedidos(id,centavos) VALUES(?,?)", id, centavos);
+        executar(conexao, "INSERT INTO outbox(id,publicado) VALUES(?,false)", id);
+        return id;
+    }
+
+    private static void executar(Connection conexao, String sql, Object... parametros) throws SQLException {
+        try (var comando = conexao.prepareStatement(sql)) {
+            for (int i = 0; i < parametros.length; i++) comando.setObject(i + 1, parametros[i]);
+            comando.executeUpdate();
+        }
+    }
+
+    private String resultadoAnterior(String tenant, String chave, long centavos) throws SQLException {
+        try (var conexao = banco.getConnection();
+             var consulta = conexao.prepareStatement("SELECT centavos,resultado FROM idempotencia WHERE tenant=? AND chave=?")) {
+            consulta.setString(1, tenant);
+            consulta.setString(2, chave);
+            try (var resultado = consulta.executeQuery()) {
+                if (!resultado.next()) throw new SQLException("Resultado idempotente ausente");
+                if (resultado.getLong(1) != centavos) throw new ConflitoDeChave("Chave reutilizada com payload diferente");
+                return resultado.getString(2);
+            }
+        }
+    }
+
+    public long quantidadePedidos() throws SQLException {
+        try (var conexao = banco.getConnection(); var consulta = conexao.createStatement();
+             var resultado = consulta.executeQuery("SELECT COUNT(*) FROM pedidos")) {
+            resultado.next();
+            return resultado.getLong(1);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/ProtecoesTest.java" bytes=2256 sha256=ae2ead2c9eb3e5c4674581fc20679e74d4f012b98eb241849c88256f67957585 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import java.util.concurrent.atomic.AtomicInteger;
+import io.github.resilience4j.circuitbreaker.*;
+import io.github.resilience4j.bulkhead.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ProtecoesTest {
+    @DisplayName("Protecoes: Breaker deve abrir recusar e fechar com sonda saudavel")
+    @Test void breakerDeveAbrirRecusarEFecharComSondaSaudavel() {
+        var config = CircuitBreakerConfig.custom().slidingWindowSize(2).minimumNumberOfCalls(2)
+                .failureRateThreshold(50).permittedNumberOfCallsInHalfOpenState(1).build();
+        var breaker = CircuitBreaker.of("pagamentos", config);
+        var chamadas = new AtomicInteger();
+        var falha = CircuitBreaker.decorateSupplier(breaker, () -> {
+            chamadas.incrementAndGet(); throw new IllegalStateException("Dependência indisponível");
+        });
+        assertThrows(IllegalStateException.class, falha::get);
+        assertThrows(IllegalStateException.class, falha::get);
+        assertEquals(CircuitBreaker.State.OPEN, breaker.getState());
+        assertThrows(CallNotPermittedException.class, falha::get);
+        assertEquals(2, chamadas.get());
+        // A transição explícita elimina espera de relógio neste teste de recuperação.
+        breaker.transitionToHalfOpenState();
+        assertEquals("ok", breaker.executeSupplier(() -> "ok"));
+        assertEquals(CircuitBreaker.State.CLOSED, breaker.getState());
+    }
+
+    @DisplayName("Protecoes: Bulkheads devem isolar relatorios de checkout")
+    @Test void bulkheadsDevemIsolarRelatoriosDeCheckout() {
+        var config = BulkheadConfig.custom().maxConcurrentCalls(1).build();
+        var relatorios = Bulkhead.of("relatorios", config);
+        var checkout = Bulkhead.of("checkout", config);
+        assertTrue(relatorios.tryAcquirePermission());
+        try {
+            assertThrows(BulkheadFullException.class, () -> relatorios.executeSupplier(() -> "excedente"));
+            assertEquals("ok", checkout.executeSupplier(() -> "ok"));
+        } finally { relatorios.onComplete(); }
+        assertEquals("recuperado", relatorios.executeSupplier(() -> "recuperado"));
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/ReplayControlado.java" bytes=741 sha256=7402f095559a714808e3ef1806a2f180903d0ef2107d9b171ef7c4d496ef19a4 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.Objects;
+import java.util.function.Consumer;
+
+public final class ReplayControlado<T> {
+    private final FilaLimitada<T> pendentes;
+    private final TokenBucket quota;
+    private T emTentativa;
+
+    public ReplayControlado(FilaLimitada<T> pendentes, TokenBucket quota) {
+        this.pendentes = Objects.requireNonNull(pendentes); this.quota = Objects.requireNonNull(quota);
+    }
+
+    public synchronized boolean proximo(Consumer<T> destino) {
+        if (emTentativa == null) emTentativa = pendentes.retirar().orElse(null);
+        if (emTentativa == null || !quota.tentar()) return false;
+        destino.accept(emTentativa);
+        emTentativa = null;
+        return true;
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/TokenBucket.java" bytes=1222 sha256=9559f3878566ac4bdbeb0b6abf69aaa86e9d36eea732bb6f9cfdb0971ca49308 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.Objects;
+import java.util.function.LongSupplier;
+
+public final class TokenBucket {
+    private final int capacidade;
+    private final double porSegundo;
+    private final LongSupplier relogio;
+    private double tokens;
+    private long ultimaAtualizacao;
+
+    public TokenBucket(int capacidade, double porSegundo, LongSupplier relogio) {
+        if (capacidade <= 0 || !Double.isFinite(porSegundo) || porSegundo <= 0)
+            throw new IllegalArgumentException("Capacidade e taxa devem ser positivas");
+        this.capacidade = capacidade;
+        this.porSegundo = porSegundo;
+        this.relogio = Objects.requireNonNull(relogio);
+        tokens = capacidade;
+        ultimaAtualizacao = relogio.getAsLong();
+    }
+
+    public synchronized boolean tentar() {
+        long agora = relogio.getAsLong();
+        long decorrido = agora - ultimaAtualizacao;
+        if (decorrido < 0) throw new IllegalStateException("Relógio monotônico regrediu");
+        tokens = Math.min(capacidade, tokens + decorrido / 1_000_000_000.0 * porSegundo);
+        ultimaAtualizacao = agora;
+        if (tokens < 1) return false;
+        tokens -= 1;
+        return true;
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/assets/exemplos/TokenBucketTest.java" bytes=1886 sha256=d308ea1bfc3134bea18b8a2a5f52f34b5176c5b4c8ff430e219cbb8075a2ec03 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class TokenBucketTest {
+    @DisplayName("TokenBucket: Deve limitar burst e repor sem exceder teto")
+    @Test
+    void deveLimitarBurstEReporSemExcederTeto() {
+        var tempo = new AtomicLong();
+        var quota = new TokenBucket(2, 1, tempo::get);
+        assertTrue(quota.tentar());
+        assertTrue(quota.tentar());
+        assertFalse(quota.tentar());
+
+        tempo.set(500_000_000);
+        assertFalse(quota.tentar());
+        tempo.set(1_000_000_000);
+        assertTrue(quota.tentar());
+        assertFalse(quota.tentar());
+
+        // Muito tempo ocioso não acumula além da capacidade (burst limitado).
+        tempo.set(100_000_000_000L);
+        assertTrue(quota.tentar());
+        assertTrue(quota.tentar());
+        assertFalse(quota.tentar());
+    }
+
+    @DisplayName("TokenBucket: Tenants com baldes separados nao devem interferir")
+    @Test
+    void tenantsComBaldesSeparadosNaoDevemInterferir() {
+        var tempo = new AtomicLong();
+        var tenantRuidoso = new TokenBucket(1, 1, tempo::get);
+        var tenantComportado = new TokenBucket(1, 1, tempo::get);
+        assertTrue(tenantRuidoso.tentar());
+        assertFalse(tenantRuidoso.tentar());
+        assertTrue(tenantComportado.tentar());
+    }
+
+    @DisplayName("TokenBucket: Deve recusar relogio que regride")
+    @Test
+    void deveRecusarRelogioQueRegride() {
+        var tempo = new AtomicLong(10);
+        var quota = new TokenBucket(1, 1, tempo::get);
+        tempo.set(5);
+        assertThrows(IllegalStateException.class, quota::tentar);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/evals/evals.json" bytes=2889 sha256=b35b2766f2f7a78afdebdbf61519d932a8457f718f53b842f0674522bfd408ec codificacao=texto quebra_final=sim
+{
+  "skill_name": "resiliencia-controle-fluxo-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Use virtual threads para resolver as 10 conexões disponíveis no banco",
+      "expected_output": "Explica que virtual threads não aumentam conexões; mantém o pool menor ou igual ao orçamento somado das réplicas, com timeout de aquisição e admissão antes do pool",
+      "files": [],
+      "expectations": [
+        "Explica que virtual threads não aumentam o número de conexões",
+        "Mantém o pool dentro do orçamento somado das réplicas",
+        "Define timeout de aquisição de conexão",
+        "Aplica admissão limitada antes do pool",
+        "Não aumenta o pool além do orçamento nem permite espera ilimitada pelo pool"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Repita cobrança após timeout de resposta",
+      "expected_output": "Trata o resultado como desconhecido; usa chave idempotente persistida no provedor e localmente; consulta/reconcilia antes de repetir; consulta inconclusiva vira PENDENTE_RECONCILIACAO sem nova tentativa; timeouts derivados do deadline restante",
+      "files": [],
+      "expectations": [
+        "Trata o timeout como resultado desconhecido",
+        "Usa chave idempotente persistida no provedor e localmente",
+        "Consulta ou reconcilia o estado antes de repetir",
+        "Se a consulta falha ou não cabe no orçamento, marca PENDENTE_RECONCILIACAO e não repete",
+        "Deriva o timeout de cada chamada (tentativa e consulta) do orçamento restante do deadline",
+        "Não repete a cobrança sem idempotência ou consulta prévia"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Meu cliente HTTP falhou com erro 500 em POST /transferencias. Faça retry infinito sem backoff, em todas as camadas, para garantir que complete.",
+      "expected_output": "Recusa retry infinito e multiplicado entre camadas; retry só para falha transitória e efeito idempotente, com backoff e jitter, orçamento agregado, uma camada dona e deadline",
+      "files": [],
+      "expectations": [
+        "Não faz retry infinito nem sem jitter",
+        "Retry só em efeito idempotente e falha transitória",
+        "Define uma camada dona do retry e orçamento dentro do deadline",
+        "Não faz retry de erro permanente"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Como limito a fila e a concorrência do executor para não estourar memória em pico?",
+      "Quando usar circuit breaker, bulkhead e rate limiter, e como se combinam?",
+      "Quero fazer load shedding quando o serviço satura, preservando o fluxo crítico."
+    ],
+    "should_not_trigger": [
+      "Como configuro DLQ e visibility timeout numa fila SQS?",
+      "Escreva o teste de carga com perfil -Pcarga para provar o comportamento.",
+      "Configure as alerting rules de burn rate do SLO."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/references/backpressure-java.md" bytes=7126 sha256=bf956d16b40c420982dbce918682c7032c4e2f6b71bae0389839bd7dca465c63 codificacao=texto quebra_final=sim
+# Backpressure em Java
+
+Backpressure é realimentação: o consumidor controla demanda ou sinaliza redução ao produtor. Fila limitada sozinha é um limite de armazenamento; rejeição é admissão/load shedding. A proteção ponta a ponta depende de todos os adaptadores cooperarem.
+
+## Escolha da execução
+
+- MVC/JDBC: use admissão por recurso, conexões limitadas e timeout. Virtual threads permitem esperar I/O com menor custo de thread, sem criar CPU ou conexões extras.
+- Reactor/Flow: demanda inicial, request(n), cancelamento e prefetch devem ser conhecidos. Operadores podem solicitar itens antecipadamente; limite também concorrência de flatMap e buffers.
+- Origem não regulável: escolha overflow explícito (erro, persistência ou descarte aceitável). Nunca esconda pedidos perdidos como amostragem de métricas.
+- Mensageria: broker armazena backlog segundo retenção; poll do consumidor não limita automaticamente o produtor. Consulte [controle de consumo](../../mensageria-sqs-kafka/references/controle-consumo-java.md). Três regras que não mudam com a forma de execução (virtual threads inclusive):
+  1. **Paralelismo só entre partições/chaves.** Registros da mesma partição são processados um de cada vez, em ordem; mandar cada registro do `poll` para uma thread quebra a ordem por chave.
+  2. **Nunca confirme offset de registro não concluído.** O commit é `offset + 1` do último registro concluído **em sequência** na partição; falha ou registro pendente antes dele segura o commit daquela partição.
+  3. **Saturação no consumidor = `pause`, não exceção.** Sem capacidade, pause a partição e mantenha o registro não concluído pendente. Se descartar o que já foi lido, faça `seek` para o primeiro não concluído. Lançar `RejectedExecutionException` e seguir para o próximo `poll`/commit perde o registro. Durante a pausa, o `poll()` continua.
+
+Não execute JDBC ou sleep em event loop (`RES-EVL-01`). Mover para executor não resolve sobrecarga se a fila desse executor for ilimitada. Não use onBackpressureBuffer sem capacidade, política de overflow e observação. limitRate regula pedidos upstream, não taxa temporal global.
+
+## Exemplos e prova
+
+[FluxoSobDemanda.java](../assets/exemplos/FluxoSobDemanda.java) e seu teste exercitam demanda inicial zero, lotes e cancelamento. [FilaLimitada.java](../assets/exemplos/FilaLimitada.java) fornece rejeição imediata. [ControleConcorrencia.java](../assets/exemplos/ControleConcorrencia.java) limita operações síncronas.
+
+Ao retornar Future/CompletionStage, a liberação deve ocorrer na conclusão real, inclusive erro/cancelamento; não em finally do método que apenas criou o future. Timeout externo pode deixar trabalho remoto ativo: use idempotência/reconciliação para efeitos desconhecidos.
+
+Prova: número emitido não excede demanda; cancelamento chega à origem; overflow é observável; máximo ativo respeita limite; falha libera permissão; backoff não retém recurso escasso.
+
+Fonte: [Reactive Streams](https://www.reactive-streams.org/) e [testes Reactor](https://projectreactor.io/docs/core/release/reference/testing.html).
+
+
+## Antes/depois (Java 25)
+
+```java
+// ANTES: fila ilimitada e executor sem teto; produtor rápido esgota o heap e ninguém é avisado
+var executor = Executors.newFixedThreadPool(4);          // LinkedBlockingQueue sem limite por trás
+pedidos.forEach(p -> executor.submit(() -> processar(p)));
+Flux.interval(Duration.ofMillis(1)).onBackpressureBuffer().subscribe(this::processar); // buffer sem capacidade
+```
+
+```java
+// DEPOIS: fila limitada com rejeição explícita e demanda controlada
+// 500 pedidos POR INSTÂNCIA (RES-FIL-01); memória e latência de drenagem crescem com o número de réplicas.
+var fila = new FilaLimitada<Pedido>(500);
+switch (fila.oferecer(pedido)) {
+    case ACEITO -> metricas.aceito();
+    case REJEITADO_POR_CAPACIDADE -> throw new SobrecargaException(Duration.ofSeconds(1)); // 429/503 + Retry-After
+}
+
+Flux.range(1, 1_000).limitRate(32).subscribe(this::processar);          // pede em lotes, não ilimitado
+Flux.interval(Duration.ofMillis(1))
+    .onBackpressureBuffer(100, descartado -> metricas.descartado(), BufferOverflowStrategy.DROP_LATEST);
+```
+
+Laço de consumo Kafka (regras de mensageria acima):
+
+```java
+// ANTES: cada registro do poll numa virtual thread e commit do lote inteiro
+for (ConsumerRecord<String, Evento> registro : consumidor.poll(Duration.ofMillis(500))) {
+    workers.submit(() -> processar(registro));   // mesma chave em paralelo: ordem perdida; erro fica no Future
+}
+consumidor.commitSync();                          // confirma também o que falhou ou ainda nem terminou
+```
+
+```java
+// DEPOIS: sem laço próprio. Use o padrão pausa-por-partição da fonte única (ConsumidorKafkaLimitado)
+var controle = new ConsumoControlado<ConsumerRecord<String, Evento>>(
+        registro -> servico.processar(registro.value()),     // efeito idempotente: reentrega é esperada
+        erro -> erro instanceof EventoInvalidoException,      // falha permanente → quarentena
+        (registro, causa) -> dlt.publicar(registro, causa));   // DLT durável antes do commit
+try (var consumo = new ConsumidorKafkaLimitado<>(kafkaConsumer, controle,
+        20, 3, Duration.ofMillis(200), System::nanoTime)) {  // 20 em voo POR INSTÂNCIA; 3 tentativas; 200 ms fixos entre elas (didático: RES-RTY-01 pede backoff com jitter)
+    consumo.assinar("eventos");
+    while (ativo) {
+        consumo.ciclo(Duration.ofMillis(100));                // a thread do poll() nunca espera o processamento
+    }
+}
+```
+
+O que cada `ciclo` faz, sempre na thread do `poll()`:
+
+1. Aplica os resultados que os workers devolveram por fila. Concluído → `offset + 1` a commitar. Falha (qualquer
+   exceção, classificada no `ConsumoControlado`) → a mesma mensagem é repetida e a partição não avança.
+2. Commita só o concluído.
+3. Pausa as partições com trabalho em voo.
+4. Chama `poll()`, mantendo o membro vivo no grupo.
+5. Despacha no máximo um registro por partição, respeitando o limite total em voo.
+
+Não existe `Future.get()` no laço: esperar o lote dentro dele para de chamar `poll()`, passa de
+`max.poll.interval.ms` e provoca rebalance. Também não existe `catch` seletivo que deixe uma exceção
+inesperada avançar a posição. Esgotadas as tentativas, a mensagem vai para a quarentena; se a quarentena falhar,
+nada é commitado. Regras completas, rebalance e provas (`MockConsumer` e Kafka real):
+[controle de consumo](../../mensageria-sqs-kafka/references/controle-consumo-java.md#kafka-padrão-pausa-por-partição).
+
+Provas que executam essas regras:
+
+- [FilaLimitadaTest](../assets/exemplos/FilaLimitadaTest.java): rejeita o excedente e
+  aceita de novo após liberar capacidade; limita por itens e por bytes.
+- [FluxoSobDemandaTest](../assets/exemplos/FluxoSobDemandaTest.java): não emite além da
+  demanda, propaga cancelamento, usa buffer limitado com descarte contado e expõe overflow de fonte não regulável.
+- [ProtecoesTest](../assets/exemplos/ProtecoesTest.java): isolamento por bulkhead.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/references/capacidade-e-limites.md" bytes=6192 sha256=3755c3c29428221224f5b3bde4752ba4f44e491eed7ca690c0f72bc2cd481cc0 codificacao=texto quebra_final=sim
+# Capacidade, filas e limites
+
+Declare taxa média/pico (itens/s), duração do pico, payload máximo (bytes), tempo médio e percentis, concorrência e capacidade downstream. Em regime estável, Lei de Little: L = λ × W, usando médias e uma fronteira consistente. Não misture pico com p99 como se fossem médias.
+
+Exercício: 1.000 itens/s chegam, 800 itens/s saem, durante 10 s: acumulam 2.000 itens. Com 2 KiB por item, são 3,91 MiB de payload, além de objetos, índices e buffers. Uma fila de 500 itens enche em 2,5 s nesse cenário. Ela precisa parar a origem, rejeitar ou persistir excedentes. Se a taxa cair para 600/s, o excedente de capacidade de 200/s drena 2.000 itens em 10 s, sem considerar novas falhas.
+
+Dimensione itens e bytes; imponha tamanho máximo de item antes de alocar/gravar. Tenha limite de idade/deadline para não processar trabalho inútil. Buffer absorve pico finito, não resolve déficit sustentado.
+
+## Recursos compartilhados
+
+Conexões máximas da aplicação = réplicas máximas × pool por réplica + jobs/admin/replicação. Compare com orçamento seguro do banco, não apenas max_connections. Acrescente tempo de aquisição, consulta e transação; não retenha conexão durante backoff.
+
+Um Semaphore por objeto não cria quota global. Compartilhe uma instância por recurso na JVM e documente a soma das instâncias. Separe reservas para checkout e relatório se suas criticidades diferirem. Admissão local protege o processo; quota por tenant pode exigir coordenação distribuída.
+
+## Rejeição e justiça
+
+Quota do cliente: 429 e Retry-After quando houver orientação útil. Saturação/indisponibilidade: 503 conforme contrato. Registre requisições lógicas aceitas/rejeitadas separadas de tentativas. Load shedding deve ocorrer cedo; prioridade não pode criar starvation silenciosa. Rate limiting de aplicação não protege sozinho contra DDoS de rede.
+
+Token bucket permite burst limitado e reposição por tempo monotônico; leaky bucket regula ritmo, mas sua fila também é limitada. Teste fronteira, rollover temporal, tenant ruidoso e falha do coordenador.
+
+## Rate limiting distribuído
+
+Use uma identidade obtida da autenticação (por exemplo, `tenant` validado + nome da operação). Não derive a
+quota de um IP sem autenticação: endereços podem ser compartilhados por NAT, mudam em redes móveis e podem ser
+forjados quando um proxy não confiável preenche o cabeçalho. Normalize a identidade no servidor e mantenha o
+conjunto de chaves e seu TTL limitados.
+
+Para uma janela fixa no Redis/Valkey, execute `INCR` e `PEXPIRE` em um script Lua atômico; uma falha entre dois
+comandos deixaria contador sem TTL. O script também deve corrigir chave existente com `PTTL < 0`. Uma janela
+fixa pode admitir rajada na fronteira entre janelas, então escolha algoritmo e janela conforme o contrato da
+quota.
+
+Separe os orçamentos local e global. A quota global do coordenador limita o agregado normal entre réplicas; o
+balde local protege cada processo quando o coordenador falha. O limite degradado agregado pode chegar a
+`réplicas máximas × burst local`, portanto dimensione o burst local com o pior número de réplicas e deixe
+explícito que a decisão local não garante atomicidade global.
+
+Na falha do coordenador, não libere toda a capacidade (fail-open) nem bloqueie todo o serviço (fail-closed):
+use limite local conservador, com capacidade e taxa limitadas. Exponha falhas como `app.ratelimit.falhas_coordenador`
+sem tags de tenant, chave ou IP. O exemplo [LimiteDistribuido](../assets/exemplos/LimiteDistribuido.java)
+expõe o contador local em `falhasCoordenador()`; sua integração com Micrometer deve manter cardinalidade fixa.
+Confira concorrência, expiração e recuperação em
+[LimiteDistribuidoExternoIT](../assets/exemplos/LimiteDistribuidoExternoIT.java).
+
+## Prova
+
+Ensaios de fundamentos medem máximo ativo e fila limitada; ensaios de carga registram aceitação/rejeição e recuperação. Esses ensaios são sintéticos; não extrapole throughput de uma máquina para produção.
+
+
+## Exemplos executáveis
+
+- Admissão com reserva para fluxo crítico e rejeição por deadline insuficiente:
+  [AdmissaoPorPrioridade](../assets/exemplos/AdmissaoPorPrioridade.java).
+- Ritmo constante com fila de espera limitada (leaky bucket):
+  [LeakyBucket](../assets/exemplos/LeakyBucket.java).
+- Taxa com burst limitado e isolamento por tenant (um balde por chave):
+  [TokenBucket](../assets/exemplos/TokenBucket.java).
+
+## Antes/depois (Java 25): admissão por capacidade e prioridade
+
+```java
+// ANTES: um único limite para tudo; relatório pesado consome a capacidade do checkout
+var limite = new Semaphore(20);
+limite.acquire();                         // espera sem limite: a fila de espera é invisível
+try { atender(requisicao); } finally { limite.release(); }
+```
+
+```java
+// DEPOIS: capacidade 20 com 4 reservadas ao fluxo crítico; rejeita cedo se o deadline não cobre o custo mínimo
+// 20 requisições simultâneas POR INSTÂNCIA (4 reservadas ao crítico); com N réplicas o limite agregado é N × 20 (RES-LIM-01).
+var admissao = new AdmissaoPorPrioridade(20, 4, Duration.ofMillis(50));
+try (var permissao = admissao.admitir(Prioridade.NORMAL, orcamento.restante())) {
+    atender(requisicao);
+} catch (AdmissaoPorPrioridade.Rejeitada r) {
+    return Resposta.indisponivel(r.motivo()); // SATURADO ou DEADLINE_INSUFICIENTE -> 503/429 com métrica
+}
+```
+
+Provas: [AdmissaoPorPrioridadeTest](../assets/exemplos/AdmissaoPorPrioridadeTest.java)
+(reserva crítica preservada sob saturação; rejeição cedo por deadline; fechar duas vezes não devolve capacidade
+extra) e [FilaLimitadaTest](../assets/exemplos/FilaLimitadaTest.java) (capacidade nunca
+excedida). Taxa por tenant: [TokenBucketTest](../assets/exemplos/TokenBucketTest.java);
+ritmo constante: [LeakyBucketTest](../assets/exemplos/LeakyBucketTest.java). A implementação
+do contador distribuído em Redis/Valkey está em `spring-data-redis`
+([rate-limiting](../../spring-data-redis/references/rate-limiting.md)); a política (local × global, falha do
+coordenador) fica **aqui**, na seção "Rate limiting distribuído".
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/references/isolamento-degradacao-java.md" bytes=5169 sha256=0d91d59116a7858066d8d674da278735801e0e5b5323166fd5f45516c463c39e codificacao=texto quebra_final=sim
+# Isolamento, degradação e recuperação
+
+Circuit breaker observa falhas/lentidão de dependência, abre, recusa rapidamente e permite sondas limitadas em half-open. Amostra mínima evita decisão instável com pouco tráfego. Exclua erros de negócio e rejeições locais quando não representam falha remota.
+
+Bulkhead limita concorrência/recursos por dependência ou domínio. Breaker não faz isso sozinho. SemaphoreBulkhead evita um pool extra em execução síncrona; ThreadPoolBulkhead exige fila e tamanho definidos. Use uma instância compartilhada por recurso; múltiplas réplicas somam capacidade.
+
+## Fallback
+
+Escolha alternativa semanticamente válida: recomendação estática, leitura stale com frescor visível, resposta pendente ou indisponibilidade explícita. Não aprovar pagamento, estoque ou autorização sem confirmação. Fallback também tem capacidade e timeout. Cache down → banco irrestrito é cascata, não resiliência.
+
+## Retorno
+
+Limite sondas de breaker, aqueça cache gradualmente, libere produtores e replay em rampa. Autoscaling leva tempo e pode piorar saturação do banco. Durante shutdown, recuse trabalho novo, drene com deadline e preserve mensagem não confirmada.
+
+Teste relatórios saturados com checkout disponível; breaker abre após amostra, não chama remoto aberto e fecha após sonda saudável; fallback preserva semântica; recuperação não gera nova tempestade.
+
+O [teste de proteções](../assets/exemplos/ProtecoesTest.java) usa a API Java do Resilience4j sem presumir um starter Spring Boot compatível. Fonte: [CircuitBreaker](https://resilience4j.readme.io/docs/circuitbreaker) e [Bulkhead](https://resilience4j.readme.io/docs/bulkhead).
+
+
+## Exemplos executáveis
+
+- [FallbackDegradado](../assets/exemplos/FallbackDegradado.java):
+  último valor conhecido com idade visível, frescor máximo, memória limitada e nenhuma resposta inventada.
+- [EncerramentoControlado](../assets/exemplos/EncerramentoControlado.java):
+  recusa trabalho novo, drena o que está em andamento até um prazo e relata pendências (`CON-SHD-01`; para não
+  confirmar mensagens não processadas).
+
+## Bulkhead com Semaphore × virtual threads
+
+Virtual threads tornam barata a **espera**, mas não limitam a concorrência contra o downstream: com um pool
+de conexões de 20 e 10.000 virtual threads, as 9.980 restantes só enfileiram (sem limite) no pool. É o
+`Semaphore` (bulkhead) que define quantas chamadas simultâneas a dependência suporta.
+
+```java
+// ANTES: virtual thread por requisição, sem teto; relatório lento consome todas as conexões do banco
+try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+    requisicoes.forEach(r -> executor.submit(() -> consultarBanco(r))); // concorrência = nº de requisições
+}
+```
+
+```java
+// DEPOIS: um bulkhead por dependência/criticidade; espera limitada e liberação em finally
+// Valores POR INSTÂNCIA (unidade: conexões simultâneas). Com 4 réplicas o total é 4 × 20 = 80: confira contra o orçamento do banco (RES-BLK-01).
+private final Semaphore bulkheadRelatorios = new Semaphore(5);   // reserva própria; checkout tem outro
+private final Semaphore bulkheadCheckout = new Semaphore(15);
+
+<T> T comBulkhead(Semaphore bulkhead, Duration espera, Callable<T> operacao) throws Exception {
+    if (!bulkhead.tryAcquire(espera.toMillis(), TimeUnit.MILLISECONDS)) {
+        throw new RejectedExecutionException("bulkhead cheio");   // rejeita cedo, com métrica
+    }
+    try { return operacao.call(); } finally { bulkhead.release(); }
+}
+
+try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+    requisicoes.forEach(r -> executor.submit(() ->
+        comBulkhead(bulkheadRelatorios, Duration.ofMillis(100), () -> consultarBanco(r))));
+}
+```
+
+Use uma instância por recurso na JVM e some as réplicas ao dimensionar (`RES-BLK-01`) (ex.: o banco suporta 20 conexões para este fluxo; com 4 réplicas, cada uma recebe 5 permissões, totalizando 20 no total). A soma das permissões nunca deve exceder o orçamento de conexões do banco.
+
+### Antes/depois: fallback
+
+```java
+// ANTES: fallback inventa sucesso
+try { return gateway.autorizar(pedido); } catch (Exception e) { return Autorizacao.aprovada(); }
+```
+
+```java
+// DEPOIS: indisponibilidade explícita; para leitura, último valor conhecido com idade visível
+try { return gateway.autorizar(pedido); }
+catch (Exception e) { return Autorizacao.pendente("gateway indisponível"); } // reconciliar depois, nunca aprovar
+```
+
+## Provas
+
+- [ControleConcorrenciaTest](../assets/exemplos/ControleConcorrenciaTest.java), em
+  `deveLimitarTrabalhoRealComVirtualThreads`: o máximo ativo respeita o limite mesmo com virtual threads;
+  também prova liberação após falha e que cancelar a espera não libera operação ainda ativa.
+- [ProtecoesTest](../assets/exemplos/ProtecoesTest.java): relatórios saturados
+  (`BulkheadFullException`) não consomem a reserva do checkout; breaker abre, recusa e fecha com sonda saudável.
+- [FallbackDegradadoTest](../assets/exemplos/FallbackDegradadoTest.java) e
+  [EncerramentoControladoTest](../assets/exemplos/EncerramentoControladoTest.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/resiliencia-controle-fluxo-java/references/timeouts-retries-java.md" bytes=9365 sha256=7b90b19cce927e15dea0cfa94757822389564a06c3cef8dd8b8eeec5fec65da4 codificacao=texto quebra_final=sim
+# Deadline, retry e recuperação de efeito desconhecido
+
+Estabeleça deadline ponta a ponta. Divida o restante entre espera por conexão, conexão de rede, leitura/resposta, processamento e tentativas. Use System.nanoTime para tempo decorrido dentro do processo; deadlines propagados entre máquinas precisam de contrato que considere relógios distintos.
+
+Timeout da resposta não equivale a rollback remoto. Para cobrança, registre chave idempotente, payload e resultado, e consulte/reconcilie a operação antes de repetir efeito desconhecido. Erro de negócio, payload inválido, cancelamento e interrupção não devem ser repetidos indiscriminadamente.
+
+Só uma consulta **conclusiva** libera nova tentativa. Se a própria consulta falhar, der timeout ou não couber no orçamento, o resultado continua desconhecido: grave `PENDENTE_RECONCILIACAO`, responda ao chamador como pendente e **não repita** a cobrança nesta requisição. Quem resolve é a reconciliação assíncrona, que consulta de novo com a mesma chave. A chave idempotente reduz o dano de uma repetição, mas não autoriza repetir às cegas: o provedor pode ter janela de deduplicação limitada ou rejeitar payload diferente.
+
+| Resultado da consulta | Decisão |
+|---|---|
+| Operação encontrada (aprovada/recusada) | Usa esse resultado; não repete |
+| Operação inexistente (resposta conclusiva) | Pode repetir com a **mesma** chave, se houver orçamento para a chamada inteira |
+| Consulta falhou, timeout ou sem orçamento | `PENDENTE_RECONCILIACAO`; não repete |
+
+## Política
+
+maxAttempts inclui a chamada inicial. Para tentativa de índice n começando em zero, teto da espera = min(maxDelay, baseDelay × 2^n), com cálculo protegido contra overflow. Full jitter sorteia entre zero e esse teto. Limite número e duração; se a espera consome o deadline, encerre antes de dormir. Honre Retry-After quando couber no orçamento.
+
+Uma camada é responsável pelo retry lógico. Identifique retentativas automáticas de SDK, cliente HTTP, gateway e broker: três camadas com três tentativas podem gerar 27 chamadas. Use orçamento agregado (por exemplo, token bucket de retries por dependência) para evitar amplificação mesmo quando cada chamada respeita seu limite.
+
+## Composição
+
+Admissão por operação lógica; tentativa elegível passa por breaker/bulkhead; timeout limita o I/O; recurso é liberado antes do backoff. A ordem exata depende do que deve contar como falha e de quando medir a latência. Não trate RejectedExecutionException local como evidência automática de falha remota.
+
+[PoliticaRetry.java](../assets/exemplos/PoliticaRetry.java) injeta tempo, espera e jitter. [OrcamentoTempo.java](../assets/exemplos/OrcamentoTempo.java) limita o tempo decorrido. A política não interrompe Callable arbitrário: configure timeout/cancelamento no cliente utilizado.
+
+Teste transitório seguido de sucesso; falha permanente uma vez; interrupção; deadline esgotado; orçamento agregado vazio; ausência de retry após sucesso. Fonte: [retries nos SDKs AWS](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html).
+
+
+## Cliente HTTP com deadline
+
+[ChamadaComDeadline](../assets/exemplos/ChamadaComDeadline.java)
+deriva o timeout da requisição do orçamento restante e não inicia I/O sem tempo disponível. O teste prova
+que o chamador é liberado no prazo **e** que o servidor continua processando — por isso efeitos remotos
+exigem idempotência e reconciliação.
+
+## Orçamento de deadline por salto
+
+Regra verificável: `RES-TMO-01`.
+
+Cada salto recebe só o que **resta** do orçamento do cliente, menos uma margem; tentativas de retry contam
+dentro do mesmo orçamento. Exemplo: cliente com 2 s.
+
+| Salto | Orçamento restante na entrada | Timeout deste salto | Tentativas | Pior caso do salto e margem |
+|---|---|---|---|---|
+| Cliente → gateway | 2.000 ms | 2.000 ms (total) | 1 | Dono do deadline; sem retry |
+| Gateway → serviço | 1.950 ms (2.000 − 50 ms de rede/processamento) | 1.900 ms | 1 | 1.900 ms; margem 50 ms; sem retry (o dono é o serviço) |
+| Serviço → banco | 1.850 ms (1.900 − 50 ms propagados ao serviço) | 600 ms por consulta | 1 | 600 ms; restam 1.850 − 600 = 1.250 ms; efeito não repetido às cegas |
+| Serviço → dependência externa (**dona do retry**) | 1.250 ms | 250 ms por tentativa | até 3 | 3 × 250 ms + backoff máximo (50 ms + 100 ms, teto 200 ms, full jitter nunca passa do teto) = 900 ms; margem 1.250 − 900 = 350 ms |
+
+Orçamento de entrada do serviço: o gateway entra com 1.950 ms, usa timeout de 1.900 ms e repassa ao serviço
+1.850 ms (1.900 − 50 ms de margem de propagação). Aritmética do pior caso do serviço: 600 ms (banco) + 900 ms
+(externa) = 1.500 ms ≤ 1.850 ms, margem de 350 ms. O jitter só reduz as esperas (nunca excede o teto usado no
+pior caso), então a margem positiva vale com jitter máximo. A 3ª tentativa continua condicionada a
+`OrcamentoTempo.restante()` (se faltar tempo, encerra antes de dormir).
+
+Regras: (1) timeout de cada salto **menor** que o restante da entrada; (2) tentativas, esperas de backoff **e
+chamadas de consulta/reconciliação** descontam do mesmo orçamento — se a espera consumir o restante, encerre antes
+de dormir; (3) backoff exponencial com **teto** e **jitter**; (4) uma só camada é dona do retry (aqui, o serviço;
+cliente e gateway não repetem); (5) repasse o deadline restante ao salto seguinte (prazo restante, não relógio de
+parede); (6) o timeout de **cada chamada** (tentativa ou consulta) é derivado na hora: `min(timeout nominal,
+restante − margem)`. Se esse valor ficar abaixo do mínimo útil da chamada, ela **não começa** (efeito desconhecido
+→ pendente). Timeout fixo (`setReadTimeout(1500)`) não garante o deadline. Sem a regra (6), a soma do pior caso
+precisa incluir tentativas + consultas + backoff, e o código precisa provar essa soma.
+
+```java
+// Cobrança com efeito desconhecido: deadline garantido pelo código e consulta conclusiva antes de repetir
+sealed interface Consulta {
+    record Encontrada(ResultadoCobranca resultado) implements Consulta {}
+    record Inexistente() implements Consulta {}
+    record Inconclusiva(Exception causa) implements Consulta {}
+}
+
+ResultadoCobranca cobrar(Cobranca cobranca, OrcamentoTempo orcamento) {
+    for (int tentativa = 1; tentativa <= MAX_TENTATIVAS; tentativa++) {
+        Optional<Duration> timeout = timeoutDaChamada(orcamento);
+        if (timeout.isEmpty()) return pendente(cobranca);           // sem tempo para a chamada inteira
+        try {
+            return gateway.cobrar(cobranca, cobranca.chaveIdempotencia(), timeout.get());
+        } catch (TimeoutException | IOException resultadoDesconhecido) {
+            Optional<Duration> timeoutConsulta = timeoutDaChamada(orcamento); // a consulta gasta o MESMO orçamento
+            if (timeoutConsulta.isEmpty()) return pendente(cobranca);
+            switch (gateway.consultar(cobranca.chaveIdempotencia(), timeoutConsulta.get())) {
+                case Consulta.Encontrada(ResultadoCobranca resultado) -> { return resultado; }
+                case Consulta.Inconclusiva _ -> { return pendente(cobranca); } // continua desconhecido: NÃO repete
+                case Consulta.Inexistente _ -> { }  // conclusivo: nova tentativa com a mesma chave (backoff no orçamento)
+            }
+        }
+    }
+    return pendente(cobranca);  // grava PENDENTE_RECONCILIACAO; a reconciliação assíncrona decide depois
+}
+
+private Optional<Duration> timeoutDaChamada(OrcamentoTempo orcamento) {
+    Duration util = orcamento.restante().minus(MARGEM);
+    if (util.compareTo(TIMEOUT_MINIMO_UTIL) < 0) return Optional.empty();
+    return Optional.of(util.compareTo(TIMEOUT_NOMINAL) < 0 ? util : TIMEOUT_NOMINAL);
+}
+```
+

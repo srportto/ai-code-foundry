@@ -1,0 +1,2037 @@
+#@@TANGODOWN PARTE 12/24
+      "expected_output": "Query num GSI desenhado para o padrão de acesso (GSI esparso só com pendentes ou chave composta com shard), paginada por Limit e cursor de LastEvaluatedKey, sem Scan (DAD-DDB-01, DAD-DDB-02); não troca a PK da tabela para status por causa da baixa cardinalidade (DAD-DDB-06)",
+      "files": [],
+      "expectations": [
+        "Usa Query num GSI com padrão de acesso explícito e não usa Scan (cita DAD-DDB-01)",
+        "Pagina com Limit e cursor derivado de LastEvaluatedKey, sem iterar todas as páginas (DAD-DDB-02)",
+        "Trata a baixa cardinalidade do status com GSI esparso ou chave composta/shard em vez de status como PK (DAD-DDB-06)"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Como garanto que dois cadastros simultâneos com o mesmo pedidoId não se sobrescrevam no DynamoDB? Hoje faço getItem e, se vier null, putItem.",
+      "expected_output": "Troca o check-then-act por putItem com ConditionExpression attribute_not_exists(pk) (DAD-DDB-03, Crítico); ConditionalCheckFailedException vira exceção de domínio e 409; prova com IT de duas escritas concorrentes no Floci",
+      "files": [],
+      "expectations": [
+        "Identifica a corrida do getItem seguido de putItem e que putItem sobrescreve sem erro",
+        "Propõe putItem com ConditionExpression attribute_not_exists na chave e cita DAD-DDB-03",
+        "Mapeia ConditionalCheckFailedException para 409 e propõe IT com duas escritas concorrentes"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Meu job grava 10 mil itens com batchWriteItem em lotes de 25 e às vezes faltam itens na tabela, sem nenhum erro no log. O que está acontecendo?",
+      "expected_output": "Explica UnprocessedItems devolvido com sucesso sob throttling; reenvia só os não processados com backoff exponencial com jitter e limite de tentativas, falhando de forma explícita após o limite (DAD-DDB-04, Crítico); retry e backoff seguem RES-* sem repetir a política",
+      "files": [],
+      "expectations": [
+        "Explica que o batch devolve UnprocessedItems sem erro quando há throttling",
+        "Reenvia apenas os UnprocessedItems com backoff e limite de tentativas e cita DAD-DDB-04",
+        "Falha de forma explícita (exceção, DLQ ou reprocessamento) ao estourar o limite"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Depois de gravar o usuário, consulto o GSI por-email para confirmar que o e-mail não está duplicado. Está correto?",
+      "expected_output": "Não: GSI é eventualmente consistente e não aceita ConsistentRead (DAD-DDB-05); unicidade de e-mail via item de trava EMAIL#<email> com attribute_not_exists na mesma TransactWriteItems (DAD-DDB-03), com clientRequestToken derivado da chave de idempotência",
+      "files": [],
+      "expectations": [
+        "Explica que o GSI é eventualmente consistente e não serve para decidir unicidade (DAD-DDB-05)",
+        "Propõe item de trava do e-mail com attribute_not_exists em TransactWriteItems",
+        "Não sugere Scan nem leitura no GSI com consistência forte como solução"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Revise este Terraform da tabela de sessões de produção: aws_dynamodb_table \"sessoes\" com billing_mode PAY_PER_REQUEST, hash_key sessaoId e nada mais.",
+      "expected_output": "Pede point_in_time_recovery enabled, deletion_protection_enabled e ttl com atributo epoch em segundos para sessão expirável (DAD-DDB-07, Importante, ajustável); mantém on-demand como escolha razoável; prova por terraform plan",
+      "files": [],
+      "expectations": [
+        "Exige PITR e deletion protection na tabela de produção e cita DAD-DDB-07",
+        "Adiciona TTL para a sessão expirável com atributo numérico em epoch segundos",
+        "Não trata PAY_PER_REQUEST como violação e indica terraform plan como prova"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Como modelo PK e SK de uma tabela DynamoDB para pedidos por cliente?",
+      "Como paginar uma Query do DynamoDB Enhanced Client com LastEvaluatedKey?",
+      "Como faço optimistic locking com @DynamoDbVersionAttribute no SDK AWS v2?"
+    ],
+    "should_not_trigger": [
+      "Minha query JPA tem N+1 ao carregar os itens do pedido; como resolvo?",
+      "Qual índice criar no PostgreSQL para acelerar este EXPLAIN ANALYZE?",
+      "Como configuro DLQ e visibility timeout no listener SQS?"
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/dynamodb-java/references/consistencia-escrita.md" bytes=6410 sha256=460d7b05eb75f98439cba9140c80a91f2b003e52962dfd90085da0470ec596ba codificacao=texto quebra_final=sim
+# Escrita condicional, transação, batch e consistência
+
+Leia este arquivo ao criar item único, atualizar com concorrência, usar transação ou batch, ou decidir entre GSI e
+leitura consistente. Regras: `DAD-DDB-03`, `DAD-DDB-04`, `DAD-DDB-05`
+([checklist-dados](../../revisao-de-codigo-java/references/checklist-dados.md)). Retry do cliente e deadline são
+de [resiliencia-controle-fluxo-java](../../resiliencia-controle-fluxo-java/SKILL.md) (`RES-*`); aqui só o que é
+específico do DynamoDB.
+
+## Criação única (`DAD-DDB-03`)
+
+DynamoDB não tem unique constraint: `putItem` sobrescreve o item da mesma chave sem erro.
+
+Antes — duas requisições simultâneas criam e a segunda apaga a primeira:
+
+```java
+// NÃO: verifica e grava em passos separados (corrida) e putItem sobrescreve
+if (tabela.getItem(chave) == null) {
+    tabela.putItem(item);
+}
+```
+
+Depois — a condição é avaliada atomicamente no servidor:
+
+```java
+var condicao = Expression.builder()
+        .expression("attribute_not_exists(pk)")
+        .build();
+try {
+    tabela.putItem(PutItemEnhancedRequest.builder(PedidoItem.class)
+            .item(item)
+            .conditionExpression(condicao)
+            .build());
+} catch (ConditionalCheckFailedException e) {
+    // já existe: o adapter traduz para exceção do domínio, a borda HTTP responde 409
+    throw new PedidoJaExiste(item.getPk());
+}
+```
+
+Não é violação: item imutável com chave determinística e conteúdo idêntico (sobrescrita igual é idempotente).
+
+## Atualização concorrente: optimistic locking (`DAD-DDB-03`)
+
+Read-modify-write sem condição perde a escrita de quem gravou entre a leitura e a gravação (lost update).
+Com `@DynamoDbVersionAttribute` na entidade, o Enhanced Client inclui `versao = :lida` na condição e incrementa a
+versão em `putItem`/`updateItem`:
+
+```java
+var atual = tabela.getItem(r -> r.key(chave).consistentRead(true));
+atual.setStatus("PAGO");
+try {
+    tabela.updateItem(atual); // condição de versão gerada pela extensão de versionamento
+} catch (ConditionalCheckFailedException e) {
+    throw new ConflitoDeVersao(chave); // 409; o cliente relê e decide
+}
+```
+
+Contadores e saldos: prefira atualização atômica com condição no servidor, sem ler antes:
+
+```java
+// UpdateExpression atômica: SET saldo = saldo - :valor com condição saldo >= :valor
+var requisicao = UpdateItemRequest.builder()
+        .tableName(nomeTabela)
+        .key(Map.of("pk", s("CONTA#" + contaId), "sk", s("SALDO")))
+        .updateExpression("SET saldo = saldo - :valor")
+        .conditionExpression("saldo >= :valor")
+        .expressionAttributeValues(Map.of(":valor", n(valor)))
+        .build();
+cliente.updateItem(requisicao); // ConditionalCheckFailedException = saldo insuficiente
+```
+
+## Transação (`TransactWriteItems`)
+
+Use quando duas ou mais escritas precisam ser tudo-ou-nada (item principal + item de trava de unicidade, débito
++ crédito).
+
+- Limite de **100 ações** por transação e 4 MB no total; mais que isso é sinal de modelo errado.
+- Custa o dobro de capacidade de uma escrita comum.
+- `TransactionCanceledException` traz `cancellationReasons()` por ação: distinga `ConditionalCheckFailed`
+  (conflito de negócio, 409) de `TransactionConflict`/throttling (transitório, retry conforme `RES-*`).
+- Idempotência de retry: `clientRequestToken` igual em até 10 minutos não reaplica a transação. Derive o token
+  da chave de idempotência da operação, não de um UUID novo a cada tentativa.
+
+Unicidade de atributo secundário (e-mail único) — item de trava na mesma transação:
+
+```java
+cliente.transactWriteItems(TransactWriteItemsEnhancedRequest.builder()
+        .addPutItem(usuarios, PutItemEnhancedRequest.builder(UsuarioItem.class)
+                .item(usuario).conditionExpression(naoExiste).build())
+        .addPutItem(travas, PutItemEnhancedRequest.builder(TravaItem.class)
+                .item(new TravaItem("EMAIL#" + email)).conditionExpression(naoExiste).build())
+        .clientRequestToken(chaveIdempotencia)
+        .build());
+```
+
+## Batch com itens não processados (`DAD-DDB-04`)
+
+`BatchWriteItem` (até 25 itens) e `BatchGetItem` (até 100 chaves) devolvem sucesso HTTP mesmo quando parte não foi
+processada por throttling; o que faltou vem em `UnprocessedItems`/`UnprocessedKeys`.
+
+Antes — perda silenciosa:
+
+```java
+// NÃO: resultado descartado
+cliente.batchWriteItem(requisicao);
+```
+
+Depois — reenvia só o que faltou, com backoff exponencial com jitter e limite de tentativas:
+
+```java
+BatchWriteResult resultado = cliente.batchWriteItem(requisicao);
+var pendentes = resultado.unprocessedPutItemsForTable(tabela);
+for (int tentativa = 1; !pendentes.isEmpty(); tentativa++) {
+    if (tentativa > MAX_TENTATIVAS) {
+        // falha explícita: o chamador decide (DLQ, erro 503, reprocessamento)
+        throw new EscritaParcialException(pendentes.size());
+    }
+    Thread.sleep(backoff.atraso(tentativa)); // exponencial com teto e jitter (RES-*)
+    var reenvio = WriteBatch.builder(PedidoItem.class).mappedTableResource(tabela);
+    pendentes.forEach(reenvio::addPutItem);
+    resultado = cliente.batchWriteItem(r -> r.writeBatches(reenvio.build()));
+    pendentes = resultado.unprocessedPutItemsForTable(tabela);
+}
+```
+
+Não é violação: escrita item a item com tratamento de erro de cada chamada.
+
+Prova: teste com cliente falso (ou `DynamoDbClient` de mock) que devolve `UnprocessedItems` nas primeiras
+chamadas e verifica o reenvio e a exceção após o limite.
+
+## GSI × leitura consistente (`DAD-DDB-05`)
+
+| Leitura | Consistência | Uso |
+|---|---|---|
+| `GetItem`/`Query` na tabela base com `consistentRead(true)` | forte (read-your-writes) | validar unicidade, saldo, estado antes de decidir |
+| `GetItem`/`Query` na tabela base sem flag | eventual (padrão) | exibição |
+| `Query` em GSI | sempre eventual; `ConsistentRead` não é aceito | listagens que toleram atraso de segundos |
+
+Antes — grava e confere no GSI (o item pode ainda não estar lá):
+
+```java
+tabela.putItem(usuario);
+boolean duplicado = tabela.index("por-email").query(porEmail(email)).stream()
+        .flatMap(p -> p.items().stream()).count() > 1; // NÃO: GSI eventualmente consistente
+```
+
+Depois — a decisão usa condição na escrita (item de trava acima) ou leitura consistente da tabela base. Listagem
+de tela num GSI, que tolera atraso, não é violação.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/dynamodb-java/references/modelagem-acesso.md" bytes=6732 sha256=7eaed199220893e7a18d43e72cb338b369f320bd6af5251694b4b0b62a10b5d8 codificacao=texto quebra_final=sim
+# Modelagem por padrões de acesso e leitura
+
+Leia este arquivo ao desenhar PK/SK e GSIs, escolher entre tabela por agregado e single-table, implementar leitura
+e paginação ou suspeitar de partição quente. Regras: `DAD-DDB-01`, `DAD-DDB-02`, `DAD-DDB-06`
+([checklist-dados](../../revisao-de-codigo-java/references/checklist-dados.md)).
+
+## Padrões de acesso antes do modelo
+
+Escreva a tabela antes de qualquer `@DynamoDbBean`. Cada linha vira uma operação com chave; linha sem chave
+correspondente é sinal de que falta um GSI ou de que o padrão não cabe no DynamoDB.
+
+| Padrão de acesso | Frequência / página | Operação | Chave |
+|---|---|---|---|
+| Buscar pedido pelo id | alta | `GetItem` | `PK = PEDIDO#<id>`, `SK = PEDIDO` |
+| Listar pedidos de um cliente, mais recentes primeiro | média, 20 por página | `Query` tabela base | `PK = CLIENTE#<id>`, `SK begins_with PEDIDO#`, ordem decrescente |
+| Listar pedidos pendentes para o operador | baixa, 50 por página | `Query` GSI esparso | `GSI1PK = PENDENTE#<shard>`, `GSI1SK = <criadoEm>` |
+
+## Chave primária, sobrecarga de chave e GSI
+
+- **PK** distribui (partição física); **SK** ordena dentro da partição e permite `begins_with`/`between`.
+- **Sobrecarga de chave:** nomes genéricos (`pk`, `sk`, `gsi1pk`, `gsi1sk`) com valores prefixados
+  (`CLIENTE#42`, `PEDIDO#2026-11-30#981`) deixam tipos diferentes conviverem e criam coleções de itens.
+- **GSI esparso:** só itens com o atributo da chave do índice entram nele. Grave `gsi1pk` enquanto o pedido está
+  `PENDENTE` e remova o atributo ao concluir: o índice contém só o que o operador precisa listar.
+- **Tabela por agregado × single-table** (recomendação do foundry, fora do registro): o foundry usa **tabela por agregado** por padrão (uma tabela por
+  bounded context/agregado, IAM e PITR por tabela, menos acoplamento entre serviços). Single-table só quando
+  um mesmo padrão de acesso precisa ler tipos diferentes numa única `Query` e os tipos pertencem ao mesmo
+  serviço. Evite compartilhar tabela entre serviços.
+
+## Entidade do adapter (Enhanced Client)
+
+```java
+// infrastructure/persistencia/dynamo/PedidoItem.java — modelo de persistência, não o domínio
+@DynamoDbBean
+public class PedidoItem {
+    private String pk;          // CLIENTE#<clienteId>
+    private String sk;          // PEDIDO#<criadoEm ISO>#<pedidoId>
+    private String gsi1pk;      // PENDENTE#<shard>; ausente quando não está pendente (GSI esparso)
+    private String gsi1sk;      // criadoEm ISO
+    private String status;
+    private Long versao;
+
+    @DynamoDbPartitionKey public String getPk() { return pk; }
+    @DynamoDbSortKey public String getSk() { return sk; }
+    @DynamoDbSecondaryPartitionKey(indexNames = "gsi1") public String getGsi1pk() { return gsi1pk; }
+    @DynamoDbSecondarySortKey(indexNames = "gsi1") public String getGsi1sk() { return gsi1sk; }
+    @DynamoDbVersionAttribute public Long getVersao() { return versao; }
+    // demais getters/setters omitidos; o adapter converte de/para o record do domínio
+}
+```
+
+O adapter converte `PedidoItem` ↔ `Pedido` (record do domínio). O domínio não importa nada de
+`software.amazon.awssdk`.
+
+## Leitura sem Scan (`DAD-DDB-01`)
+
+Antes — lê a tabela inteira a cada chamada e filtra em memória:
+
+```java
+// NÃO: Scan no caminho da requisição (DAD-DDB-01, Crítico)
+public List<Pedido> pendentes() {
+    return tabela.scan().items().stream()
+            .filter(i -> "PENDENTE".equals(i.getStatus()))
+            .map(this::paraDominio)
+            .toList();
+}
+```
+
+Depois — `Query` no GSI esparso, que só contém pendentes:
+
+```java
+public Pagina<Pedido> pendentes(int shard, int tamanho, String cursor) {
+    var requisicao = QueryEnhancedRequest.builder()
+            .queryConditional(QueryConditional.keyEqualTo(k -> k.partitionValue("PENDENTE#" + shard)))
+            .limit(tamanho)
+            .exclusiveStartKey(Cursor.decodificar(cursor)) // null na primeira página
+            .build();
+    // pages() devolve página a página; pegamos só a primeira (DAD-DDB-02)
+    var pagina = tabela.index("gsi1").query(requisicao).iterator().next();
+    return new Pagina<>(pagina.items().stream().map(this::paraDominio).toList(),
+            Cursor.codificar(pagina.lastEvaluatedKey()));
+}
+```
+
+Varredura legítima (relatório, migração, reprocessamento total) vai por **export para S3**
+(`ExportTableToPointInTime`, exige PITR) e é processada fora do caminho de produção. Job que "precisa" de
+`Scan` normalmente precisa de um GSI.
+
+## Paginação por cursor (`DAD-DDB-02`)
+
+- `limit(n)` com `n` do contrato da API (teto declarado; ver [paginacao](../../api-rest-design/references/paginacao.md)).
+- `LastEvaluatedKey` vira **cursor opaco** (Base64 do JSON da chave); o cliente não monta chave.
+- Ausência de `LastEvaluatedKey` = fim. Página vazia **com** `LastEvaluatedKey` não é fim (filtro descartou itens).
+- NÃO use `.items()` numa resposta de API (`DAD-DDB-02`): o iterável busca todas as páginas.
+
+```java
+// Cursor opaco: o cliente devolve o que recebeu, sem conhecer a estrutura da chave
+final class Cursor {
+    static String codificar(Map<String, AttributeValue> chave) { /* null → null; senão Base64(JSON) */ }
+    static Map<String, AttributeValue> decodificar(String cursor) { /* null → null; inválido → 400 */ }
+}
+```
+
+Exceção aceita: `Query` cuja cardinalidade é limitada por contrato (itens de um pedido com teto de 100) pode ler
+tudo de uma vez — declare o teto no código.
+
+## Cardinalidade e partição quente (`DAD-DDB-06`)
+
+Cada partição física suporta em torno de 3.000 RCU e 1.000 WCU; o tráfego concentrado numa chave sofre
+throttling mesmo com capacidade total sobrando.
+
+| PK candidata | Problema | Alternativa |
+|---|---|---|
+| `status` | 3–5 valores; todo tráfego em poucas partições | GSI esparso + shard |
+| `data` (dia) | todas as escritas do dia na mesma partição | id da entidade como PK; data na SK |
+| `tipo` ou constante (`"PEDIDO"`) | uma partição só | sobrecarga de chave com id |
+| `clienteId` | ok se clientes são muitos e equilibrados | — |
+
+**Write sharding:** quando o padrão exige agrupar por valor de baixa cardinalidade, sufixe com um shard calculado
+(`PENDENTE#` + `Math.floorMod(pedidoId.hashCode(), 10)`). Leitura consulta os N shards (em paralelo, com limite de
+concorrência) e combina. Escolha N pelo pico de escrita ÷ 1.000 WCU, com folga.
+
+Exceção aceita: tabela pequena de configuração com volume baixo declarado (ajuste por ADR).
+
+Prova: revisão do modelo contra a tabela de padrões de acesso; **CloudWatch Contributor Insights** na tabela e
+no GSI mostra as chaves mais acessadas e as que sofrem throttling.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/dynamodb-java/references/operacao-capacidade.md" bytes=5870 sha256=59270e9389e108827936d166feaf4341944468430c3646e28974b1f0094f2059 codificacao=texto quebra_final=sim
+# Operação, capacidade e prova local
+
+Leia este arquivo ao escrever `aws_dynamodb_table`, escolher on-demand ou provisionada, investigar throttling,
+tratar item grande, TTL ou PITR, configurar o cliente ou montar teste de integração local. Regra: `DAD-DDB-07`
+([checklist-dados](../../revisao-de-codigo-java/references/checklist-dados.md)). Custo e tags são de
+[cloud-architect](../../cloud-architect/SKILL.md) (`CUS-*`, `AWS-TAG-01`); timeout e retry são de
+[resiliencia-controle-fluxo-java](../../resiliencia-controle-fluxo-java/SKILL.md) (`RES-*`).
+
+## Tabela de produção (`DAD-DDB-07`)
+
+Antes — sem recuperação, apagável por um `terraform destroy` e com dado temporário acumulando:
+
+```hcl
+resource "aws_dynamodb_table" "pedidos" {
+  name         = "pedidos"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "pk"
+  range_key    = "sk"
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+}
+```
+
+Depois:
+
+```hcl
+resource "aws_dynamodb_table" "pedidos" {
+  name                        = "pedidos-${var.ambiente}"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  deletion_protection_enabled = true # impede DeleteTable acidental
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+  attribute {
+    name = "gsi1pk"
+    type = "S"
+  }
+  attribute {
+    name = "gsi1sk"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "gsi1"
+    hash_key        = "gsi1pk"
+    range_key       = "gsi1sk"
+    projection_type = "KEYS_ONLY" # projete só o que a listagem lê
+  }
+
+  point_in_time_recovery {
+    enabled = true # restauração para qualquer segundo dos últimos 35 dias; habilita export para S3
+  }
+
+  ttl {
+    attribute_name = "expiraEm" # epoch em segundos (Number)
+    enabled        = true
+  }
+
+  # Criptografia em repouso: sem este bloco a tabela já usa a chave própria da AWS, sem custo.
+  # Só declare quando AWS-ENC-01 exigir chave gerenciada pelo cliente (custo de KMS por requisição):
+  # server_side_encryption {
+  #   enabled     = true
+  #   kms_key_arn = aws_kms_key.dados.arn # sem kms_key_arn, `enabled = true` usa a chave aws/dynamodb (com custo de KMS)
+  # }
+}
+```
+
+Não é violação: tabela efêmera de ambiente não produtivo ou cache reconstruível declarado (ajuste por ADR).
+Prova: `terraform plan` mostrando PITR, deletion protection e TTL.
+
+## TTL
+
+- Atributo `Number` com epoch em **segundos**; milissegundos ou ISO string são ignorados sem erro.
+- A exclusão é assíncrona e pode atrasar: consultas que não podem ver item expirado filtram por `expiraEm`.
+- Uso típico: idempotência com janela, sessão, trava temporária, item de outbox já publicado.
+
+```java
+// Instant do domínio → epoch em segundos para o atributo de TTL
+item.setExpiraEm(agora.plus(Duration.ofDays(7)).getEpochSecond());
+```
+
+## Capacidade: on-demand × provisionada
+
+| Modo | Quando | Cuidado |
+|---|---|---|
+| On-demand (`PAY_PER_REQUEST`) | tráfego imprevisível, serviço novo, picos raros | custo maior por requisição em carga estável alta |
+| Provisionada com auto scaling | tráfego estável e previsível, mensurado | auto scaling reage em minutos; rajada curta ainda sofre throttling |
+
+Recomendação do foundry (fora do registro): comece em on-demand e migre com dados de consumo (comparação de custo em `cloud-architect`, `CUS-*`).
+
+Métricas no CloudWatch: `ThrottledRequests`, `ReadThrottleEvents`/`WriteThrottleEvents`,
+`ConsumedReadCapacityUnits`/`ConsumedWriteCapacityUnits`, `SuccessfulRequestLatency`. Throttling com consumo
+total baixo indica **partição quente** (`DAD-DDB-06`, [modelagem-acesso](modelagem-acesso.md)), não falta de
+capacidade.
+
+## Tamanho de item e claim-check
+
+- Teto de **400 KB** por item (nomes de atributo contam). Cada 4 KB de leitura e 1 KB de escrita é uma unidade.
+- Payload grande (documento, anexo, histórico) vai para S3; o item guarda a chave do objeto (claim-check).
+- Projeção de GSI enxuta (`KEYS_ONLY`/`INCLUDE`): `ALL` duplica o item inteiro em cada índice.
+
+## Cliente
+
+Um `DynamoDbClient` singleton (bean), com `apiCallTimeout` e `apiCallAttemptTimeout` definidos e retry do SDK
+configurado conforme [timeouts-retries-java](../../resiliencia-controle-fluxo-java/references/timeouts-retries-java.md).
+Endpoint de emulador só no perfil local/test, nunca com default no `application.yml` base (`CFG-DEF-01`,
+[configuracao-java](../../configuracao-java/SKILL.md)).
+
+```java
+@Bean
+DynamoDbEnhancedClient dynamoDbEnhancedClient(DynamoDbClient cliente) {
+    return DynamoDbEnhancedClient.builder().dynamoDbClient(cliente).build();
+}
+
+@Bean
+DynamoDbTable<PedidoItem> tabelaPedidos(DynamoDbEnhancedClient enhanced, PedidosProperties props) {
+    return enhanced.table(props.tabela(), TableSchema.fromBean(PedidoItem.class));
+}
+```
+
+## Prova local
+
+O repositório emula AWS com **Floci** (`floci/floci`, porta 4566, credenciais `test`/`test`; ver
+[AWS local](../../testes-sistemas-java/references/aws-local-floci.md)) e `FlociContainer` nos testes de integração.
+DynamoDB Local (imagem oficial da AWS via Testcontainers) é alternativa só quando a API usada não estiver
+coberta pelo Floci.
+
+```java
+@Testcontainers
+class PedidoDynamoAdapterExternoIT {
+
+    @Container
+    static FlociContainer floci = new FlociContainer(); // versão fixada no POM (compatibilidade.md)
+
+    @Test
+    void segundaCriacaoDaMesmaChaveFalhaComConflito() {
+        adapter.criar(pedido);
+        assertThrows(PedidoJaExiste.class, () -> adapter.criar(pedido)); // DAD-DDB-03
+    }
+}
+```
+
+Crie a tabela no teste com o mesmo schema do Terraform (chaves e GSIs) para que o teste reflita o modelo real.
+Evidências de concorrência e falha seguem [testes-sistemas-java](../../testes-sistemas-java/SKILL.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/gerar-diagramas/SKILL.md" bytes=5117 sha256=540b74ad1d8d71c6685b9441d07b2b00542986812a5d827afe823dfa49a05e52 codificacao=texto quebra_final=sim
+---
+name: gerar-diagramas
+description: "Padroniza diagramas técnicos de projetos — sempre Mermaid em `.md` versionado (arquitetura, sequência, fluxo de dados, máquina de estados), nunca ASCII art nesses arquivos. ASCII vale em conversa direta. Use ao criar, atualizar ou documentar fluxo visualmente."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.1.0"
+  domain: documentation
+  triggers: criar diagrama, documentar o fluxo, desenhar a arquitetura, diagrama de sequência, modelar o banco visualmente, atualizar o CLAUDE.md com o fluxo, Mermaid
+  role: documenter
+  scope: diagram-format
+  output-format: diagram
+  related-skills: design-system-architecture, arquitetura-limpa-java
+---
+
+# Gerar Diagramas
+
+## Visão geral
+
+Padroniza como diagramas técnicos são desenhados e onde são salvos no projeto:
+sempre Mermaid quando o resultado é gravado em um arquivo `.md` versionado — nunca ASCII
+art nesses arquivos, mesmo que existam diagramas ASCII antigos ao lado (não reescreva os
+antigos por conta própria; a coexistência é aceitável, só o conteúdo novo segue esta
+regra). ASCII continua normal para diagramas desenhados direto na resposta da conversa —
+isso não passa por esta skill.
+
+**Por que a regra existe:** Mermaid renderiza como diagrama de verdade no GitHub e em
+qualquer visualizador de Markdown moderno; ASCII é só texto alinhado manualmente,
+caro de editar e fácil de desalinhar num diff. O repo hoje tem ~2200 linhas de ASCII em
+`docs/arquitetura/` (convenção antiga) e só 1 bloco Mermaid (`docs/floci-aws-local/`,
+documentando uma ferramenta de terceiros) — esta skill não migra o que já existe, só
+define o padrão para o que é escrito daqui pra frente.
+
+## Quando NÃO usar
+
+- Gráfico de dados, KPI ou dashboard → skill global `dataviz`.
+- Diagrama dentro de um Artifact (página web publicada) → skills globais
+  `artifact-design`/`artifact-capabilities`, que já tratam Mermaid nativamente em
+  Artifacts.
+- Diagrama que só precisa aparecer na resposta da conversa, sem ser salvo em arquivo →
+  desenhe em ASCII direto na resposta, sem invocar esta skill.
+
+## Procedimento
+
+1. **Mapeie o fluxo real inspecionando o repositório** — código, configs, specs do
+   OpenSpec relevantes. Nunca invente estrutura ou nomeie componentes que não existem no
+   código.
+
+2. **Decida o destino antes do formato.** Se não estiver óbvio pelo pedido do usuário,
+   pergunte ou infira pelo escopo:
+   - Fluxo/decisão específica de UMA aplicação → `AGENTS.md` do serviço (e espelhar em
+     `CLAUDE.md`, se o projeto mantiver os dois como cópias idênticas — confira se já é o
+     caso antes de assumir).
+   - Decisão de design de uma mudança em andamento → `design.md` da change ativa em
+     `openspec/changes/<mudança>/` (confira com `openspec list --json` se houver mais de
+     uma change ativa).
+   - Visão de arquitetura do sistema como um todo → `docs/arquitetura/`. Esse diretório
+     já separa por responsabilidade (contexto de negócio, modelo hexagonal, modelo de
+     dados) — encaixe no arquivo existente certo em vez de criar um novo arquivo genérico
+     tipo `arquitetura.md`. Só crie um arquivo novo se nenhum dos existentes cobrir o
+     assunto, e nomeie pelo conteúdo, não genericamente.
+
+3. **Escreva o diagrama em bloco ```mermaid``` nativo**, escolhendo o tipo de diagrama
+   pelo que está sendo representado:
+   - `flowchart TD`/`flowchart LR` — arquitetura, fluxo de dados, pipeline de
+     processamento.
+   - `sequenceDiagram` — troca de chamadas entre componentes/serviços ao longo do tempo.
+   - `erDiagram` — modelo de dados/schema de banco.
+   - `stateDiagram-v2` — máquina de estados (ex.: transições de status de uma entidade).
+
+4. **Nomeie os nós como os componentes reais do código** (classe, tabela, tópico, fila —
+   não abstrações genéricas como "Serviço A").
+
+5. Se o destino for `AGENTS.md` ou `CLAUDE.md`, verifique se o outro do mesmo diretório é mantido
+   como espelho idêntico (regra declarada no topo do próprio arquivo) — se for, replique a mesma edição lá e confirme com
+   `diff` que os dois arquivos continuam idênticos ao final.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [references/exemplos-mermaid.md](references/exemplos-mermaid.md) | Ao escrever um diagrama novo e precisar de um modelo válido de container (flowchart com subgraphs), sequência, estado ou ER, no domínio de checkout |
+
+## Quem aplica o quê
+
+| Situação | Use |
+|---|---|
+| Gráfico de dados, KPI, dashboard | skill global `dataviz` |
+| Diagrama dentro de um Artifact (página web) | skills globais `artifact-design`/`artifact-capabilities` |
+| Arquitetura interna de uma app Java nova/existente (decisão, não diagrama) | skill `arquitetura-limpa-java` (`references/camadas-classicas.md`) |
+| Camada correta para uma classe (hexagonal) | skill `arquitetura-limpa-java` |
+| Criar uma proposta/change OpenSpec do zero (o design.md nasce junto) | fluxo OpenSpec do projeto (`openspec/changes/<nome>/`; fora deste plugin) |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/gerar-diagramas/assets/exemplos/CheckoutApplication.java" bytes=8689 sha256=bb4a234a32461c6079f3cb26d5f5044d940ae7368e3c12a0c6943e23425dc9c9 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RestController;
+
+import javax.sql.DataSource;
+import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLTransientConnectionException;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Caso executável integrado (estudo de checkout): admissão limitada com 503 + Retry-After, deadline, idempotência
+ * transacional com outbox, métricas de proteção e probes. Uma única aplicação; o desenho completo e as alternativas
+ * estão em design-system-architecture → estudos de caso.
+ *
+ * <p><b>ESTUDO ILUSTRATIVO — não copie como padrão de produção.</b> O padrão está em {@code assets/esqueleto}. Onde este
+ * arquivo diverge das regras de time (registro {@code checklist-*.md}):
+ * <ul>
+ *   <li>o controller concentra orquestração e declara {@code @ExceptionHandler} locais, sem
+ *       {@code @RestControllerAdvice} central (EST-CAM-01, ERR-HTTP-02);</li>
+ *   <li>{@code pagamento.autorizar()} roda <b>antes</b> de gravar a idempotência: um reenvio com a mesma
+ *       {@code Idempotency-Key} reautoriza o pagamento (RES-IDP-01; o correto é registrar PENDENTE, chamar o provedor
+ *       e só então gravar o resultado);</li>
+ *   <li>o timeout do provedor não deriva do {@code DEADLINE} restante; o deadline só limita a admissão
+ *       (RES-ESP-01, RES-TMO-01);</li>
+ *   <li>{@code @RequestBody} sem {@code @Valid} nem Bean Validation (ERR-VAL-01);</li>
+ *   <li>{@code @Value} com default em {@code checkout.capacidade} e {@code checkout.pagamento.latencia}: aceitável só
+ *       neste laboratório (CFG-DEF-01, CFG-PRP-01);</li>
+ *   <li>{@code /disponibilidade} devolve {@code Map} com status literal (EST-DTO-01, QCJ-ENM-01) e não há handler 500
+ *       genérico; {@code IllegalArgumentException} vira 422 para qualquer origem (ERR-EXC-01, ERR-HTTP-01).</li>
+ * </ul>
+ */
+@SpringBootApplication(proxyBeanMethods = false)
+public class CheckoutApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(CheckoutApplication.class, args);
+    }
+
+    /** Porta de saída para o provedor de pagamento (simulado neste exemplo). */
+    @FunctionalInterface
+    public interface ProvedorPagamento {
+        void autorizar() throws Exception;
+    }
+
+    public record PedidoRequest(long centavos) {}
+
+    public record PedidoResponse(String id) {}
+
+    @Bean
+    ProcessadorIdempotente processadorIdempotente(DataSource banco) throws SQLException {
+        var processador = new ProcessadorIdempotente(banco);
+        processador.preparar();
+        return processador;
+    }
+
+    /** Capacidade de requisições simultâneas por instância (somar réplicas no orçamento do banco). */
+    @Bean
+    AdmissaoPorPrioridade admissao(@Value("${checkout.capacidade:16}") int capacidade) {
+        return new AdmissaoPorPrioridade(capacidade, 0, Duration.ofMillis(5));
+    }
+
+    @Bean
+    MetricasProtecao metricasProtecao(MeterRegistry registro) {
+        return new MetricasProtecao(registro, Set.of("criar-pedido"), Set.of("pagamentos"));
+    }
+
+    /** Latência simulada do provedor: só para laboratório (ensaio de carga), nunca default de produção. */
+    @Bean
+    ProvedorPagamento provedorPagamento(@Value("${checkout.pagamento.latencia:0ms}") Duration latencia) {
+        return () -> {
+            if (!latencia.isZero()) Thread.sleep(latencia);
+        };
+    }
+
+    @RestController
+    static class PedidosController {
+        private static final Duration DEADLINE = Duration.ofSeconds(2);
+
+        private final AdmissaoPorPrioridade admissao;
+        private final MetricasProtecao metricas;
+        private final ProvedorPagamento pagamento;
+        private final ProcessadorIdempotente processador;
+
+        PedidosController(AdmissaoPorPrioridade admissao, MetricasProtecao metricas, ProvedorPagamento pagamento,
+                          ProcessadorIdempotente processador) {
+            this.admissao = admissao;
+            this.metricas = metricas;
+            this.pagamento = pagamento;
+            this.processador = processador;
+        }
+
+        @PostMapping("/pedidos")
+        ResponseEntity<PedidoResponse> criar(@RequestHeader("Idempotency-Key") String chave,
+                                             @RequestHeader("X-Tenant") String tenant,
+                                             @RequestBody PedidoRequest pedido) throws Exception {
+            // X-Tenant simplifica o exemplo; em produção o tenant vem do token autenticado.
+            String id = metricas.medir("criar-pedido", () -> {
+                // Admissão dentro da medição: rejeição entra no denominador do SLI.
+                try (var permissao = admissao.admitir(AdmissaoPorPrioridade.Prioridade.CRITICA, DEADLINE)) {
+                    pagamento.autorizar();
+                    metricas.tentativa("pagamentos", true);
+                    return processador.processar(tenant, chave, pedido.centavos());
+                }
+            });
+            return ResponseEntity.status(HttpStatus.CREATED).body(new PedidoResponse(id));
+        }
+
+        @GetMapping("/disponibilidade")
+        Map<String, String> disponibilidade() {
+            return Map.of("aplicacao", "checkout", "status", "DISPONIVEL");
+        }
+
+        @ExceptionHandler(AdmissaoPorPrioridade.Rejeitada.class)
+        ResponseEntity<ProblemDetail> saturado(AdmissaoPorPrioridade.Rejeitada rejeicao) {
+            var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Checkout temporariamente sem capacidade; tente novamente.");
+            problema.setProperty("motivo", rejeicao.motivo().name());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "1").body(problema);
+        }
+
+        /**
+         * Banco fora (o mesmo para todas as réplicas, por isso fora da readiness): degradação explícita com 503 +
+         * Retry-After em Problem Details. Timeout do pool (Hikari) e conexão recusada chegam como estas exceções.
+         */
+        @ExceptionHandler({SQLTransientConnectionException.class, SQLNonTransientConnectionException.class})
+        ResponseEntity<ProblemDetail> bancoIndisponivel(SQLException erro) {
+            var problema = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Checkout temporariamente indisponível; tente novamente.");
+            problema.setProperty("motivo", "DEPENDENCIA_INDISPONIVEL");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header(HttpHeaders.RETRY_AFTER, "5").body(problema);
+        }
+
+        @ExceptionHandler(ProcessadorIdempotente.ConflitoDeChave.class)
+        ResponseEntity<ProblemDetail> conflito(ProcessadorIdempotente.ConflitoDeChave conflito) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Idempotency-Key reutilizada com outro payload."));
+        }
+
+        @ExceptionHandler(IllegalArgumentException.class)
+        ResponseEntity<ProblemDetail> invalido(IllegalArgumentException erro) {
+            // 422 (RFC 9110: "Unprocessable Content").
+            return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
+                    .body(ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, "Pedido inválido."));
+        }
+
+        @ExceptionHandler(MissingRequestHeaderException.class)
+        ResponseEntity<ProblemDetail> cabecalhoAusente(MissingRequestHeaderException erro) {
+            return ResponseEntity.badRequest()
+                    .body(ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Cabeçalho obrigatório ausente: " + erro.getHeaderName()));
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/gerar-diagramas/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/gerar-diagramas/assets/exemplos/ProcessadorIdempotente.java" bytes=4640 sha256=8b40a43572e1828f9e85884fd67302c5de7fdb57f8bc6cde22c748f7e6d1a5d7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import javax.sql.DataSource;
+import java.sql.*;
+import java.util.*;
+
+public final class ProcessadorIdempotente {
+    /**
+     * Mesma chave de idempotência com payload diferente: conflito, nunca sobrescrita silenciosa.
+     * Exceção de domínio específica e não checada (ERR-EXC-01); a borda a traduz para 409.
+     */
+    public static final class ConflitoDeChave extends RuntimeException {
+        ConflitoDeChave(String mensagem) { super(mensagem); }
+    }
+
+    private final DataSource banco;
+    public ProcessadorIdempotente(DataSource banco) { this.banco = Objects.requireNonNull(banco); }
+
+    public void preparar() throws SQLException {
+        try (var conexao = banco.getConnection(); var comando = conexao.createStatement()) {
+            comando.execute("CREATE TABLE IF NOT EXISTS pedidos (id VARCHAR(36) PRIMARY KEY, centavos BIGINT NOT NULL)");
+            comando.execute("CREATE TABLE IF NOT EXISTS idempotencia (tenant VARCHAR(80), chave VARCHAR(80), centavos BIGINT NOT NULL, resultado VARCHAR(36) NOT NULL, PRIMARY KEY(tenant, chave))");
+            // A sequência define a ordem de publicação; UUID aleatório não preserva ordem de criação.
+            comando.execute("CREATE TABLE IF NOT EXISTS outbox (seq BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+                    + "id VARCHAR(36) NOT NULL UNIQUE, publicado BOOLEAN NOT NULL)");
+        }
+    }
+
+    /** Orquestra: valida, grava reserva + pedido + outbox na mesma transação e trata a corrida pela restrição única. */
+    public String processar(String tenant, String chave, long centavos) throws SQLException {
+        validar(tenant, chave, centavos);
+        try (var conexao = banco.getConnection()) {
+            conexao.setAutoCommit(false);
+            try {
+                String id = gravar(conexao, tenant, chave, centavos);
+                conexao.commit();
+                return id;
+            } catch (SQLException erro) {
+                conexao.rollback();
+                if (!"23505".equals(erro.getSQLState())) throw erro;
+                // A restrição única arbitra a corrida entre conexões/instâncias.
+                return resultadoAnterior(tenant, chave, centavos);
+            } catch (RuntimeException erro) {
+                conexao.rollback();
+                throw erro;
+            }
+        }
+    }
+
+    private static void validar(String tenant, String chave, long centavos) {
+        boolean tenantInvalido = tenant == null || tenant.isBlank() || tenant.length() > 80;
+        boolean chaveInvalida = chave == null || chave.isBlank() || chave.length() > 80;
+        if (tenantInvalido || chaveInvalida || centavos <= 0) throw new IllegalArgumentException("Pedido inválido");
+    }
+
+    private static String gravar(Connection conexao, String tenant, String chave, long centavos) throws SQLException {
+        String id = UUID.randomUUID().toString();
+        executar(conexao, "INSERT INTO idempotencia(tenant,chave,centavos,resultado) VALUES(?,?,?,?)", tenant, chave, centavos, id);
+        executar(conexao, "INSERT INTO pedidos(id,centavos) VALUES(?,?)", id, centavos);
+        executar(conexao, "INSERT INTO outbox(id,publicado) VALUES(?,false)", id);
+        return id;
+    }
+
+    private static void executar(Connection conexao, String sql, Object... parametros) throws SQLException {
+        try (var comando = conexao.prepareStatement(sql)) {
+            for (int i = 0; i < parametros.length; i++) comando.setObject(i + 1, parametros[i]);
+            comando.executeUpdate();
+        }
+    }
+
+    private String resultadoAnterior(String tenant, String chave, long centavos) throws SQLException {
+        try (var conexao = banco.getConnection();
+             var consulta = conexao.prepareStatement("SELECT centavos,resultado FROM idempotencia WHERE tenant=? AND chave=?")) {
+            consulta.setString(1, tenant);
+            consulta.setString(2, chave);
+            try (var resultado = consulta.executeQuery()) {
+                if (!resultado.next()) throw new SQLException("Resultado idempotente ausente");
+                if (resultado.getLong(1) != centavos) throw new ConflitoDeChave("Chave reutilizada com payload diferente");
+                return resultado.getString(2);
+            }
+        }
+    }
+
+    public long quantidadePedidos() throws SQLException {
+        try (var conexao = banco.getConnection(); var consulta = conexao.createStatement();
+             var resultado = consulta.executeQuery("SELECT COUNT(*) FROM pedidos")) {
+            resultado.next();
+            return resultado.getLong(1);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/gerar-diagramas/evals/evals.json" bytes=2370 sha256=d8f811042be8620485c3ad3fffb9282205e258daabd23d82d9103f32cdf20766 codificacao=texto quebra_final=sim
+{
+  "skill_name": "gerar-diagramas",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Documente no repositório o fluxo de criação de pedido entre API, fila e banco com um diagrama.",
+      "expected_output": "Usa bloco mermaid nativo (sequenceDiagram para troca de chamadas) em .md versionado, baseado no código real, sem ASCII art; encaixa no arquivo de docs existente",
+      "files": [],
+      "expectations": [
+        "Usa bloco mermaid e não ASCII art no arquivo .md",
+        "Escolhe sequenceDiagram para troca de chamadas entre componentes",
+        "Mapeia o fluxo real no repositório sem inventar componentes",
+        "Decide o destino (docs/arquitetura, design.md da change ou CLAUDE.md do app) antes do formato"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Mostre aqui na conversa, rapidinho, como o fluxo funciona. Não vou salvar em arquivo.",
+      "expected_output": "Para diagrama só na resposta da conversa, ASCII direto na resposta é permitido e a skill não precisa ser invocada",
+      "files": [],
+      "expectations": [
+        "Aceita ASCII na resposta de conversa sem arquivo",
+        "Não força Mermaid quando nada será gravado em .md"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Quero abrir uma change OpenSpec nova para o serviço de estoque já com o diagrama no design.md. Qual skill uso?",
+      "expected_output": "Diagrama em Mermaid no design.md; a criação da change segue o fluxo OpenSpec do projeto (openspec/changes/<nome>/), que está fora deste plugin",
+      "files": [],
+      "expectations": [
+        "Gera o diagrama em Mermaid, não em ASCII",
+        "Não aponta para skill openspec-propose como se existisse no plugin",
+        "Indica o fluxo OpenSpec do projeto para criar a change"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Crie um diagrama de sequência do checkout para o design.md da change.",
+      "Atualize o diagrama de máquina de estados do status do pedido na documentação.",
+      "Desenhe a arquitetura do serviço em um diagrama que fique versionado no repositório."
+    ],
+    "should_not_trigger": [
+      "Faça um gráfico de barras com a evolução de latência por semana.",
+      "Monte um dashboard de KPIs de negócio em uma página publicada.",
+      "Escreva o módulo Terraform da VPC e das subnets da nossa conta AWS."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/gerar-diagramas/references/exemplos-mermaid.md" bytes=4050 sha256=a39eee267a7ca7b8e827c1cb685a95fc49d9ba3986c1d26c36d9ccdd3aa277b0 codificacao=texto quebra_final=sim
+# Exemplos Mermaid do domínio de checkout
+
+Leia este arquivo quando for escrever um diagrama novo e quiser um modelo válido (renderiza no GitHub) para
+cada tipo: visão de containers, sequência, máquina de estados e modelo de dados. Todos usam o domínio de
+checkout executável em
+[`CheckoutApplication`](../assets/exemplos/CheckoutApplication.java)
+e
+[`ProcessadorIdempotente`](../assets/exemplos/ProcessadorIdempotente.java);
+os nomes de componentes, rotas, cabeçalhos e tabelas vêm de lá. Mermaid não tem sintaxe C4 estável no GitHub:
+use `flowchart` com `subgraph` para representar containers.
+
+## 1. Visão de containers (flowchart com subgraphs)
+
+```mermaid
+flowchart LR
+    cliente["Cliente HTTP<br/>repete após timeout"]
+
+    subgraph checkout["Aplicação checkout (Spring Boot)"]
+        ctrl["PedidosController<br/>POST /pedidos, GET /disponibilidade"]
+        adm["AdmissaoPorPrioridade<br/>capacidade por instância"]
+        met["MetricasProtecao"]
+        proc["ProcessadorIdempotente"]
+    end
+
+    prov["ProvedorPagamento<br/>(porta de saída)"]
+    banco[("Banco relacional<br/>pedidos, idempotencia, outbox")]
+
+    cliente -->|"Idempotency-Key + X-Tenant"| ctrl
+    ctrl --> adm
+    ctrl --> met
+    ctrl -->|"autorizar()"| prov
+    ctrl --> proc
+    proc -->|"1 transação"| banco
+```
+
+## 2. Sequência: criar pedido com Idempotency-Key e caminho 503
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Cliente
+    participant P as PedidosController
+    participant A as AdmissaoPorPrioridade
+    participant G as ProvedorPagamento
+    participant I as ProcessadorIdempotente
+    participant B as Banco
+
+    C->>P: POST /pedidos (Idempotency-Key, X-Tenant, centavos)
+    P->>A: admitir(CRITICA, deadline 2s)
+    alt sem capacidade
+        A-->>P: Rejeitada
+        P-->>C: 503 ProblemDetail + Retry-After: 1
+        Note over C: espera e repete com a mesma chave
+    else admitido
+        A-->>P: permissão
+        P->>G: autorizar()
+        G-->>P: ok
+        P->>I: processar(tenant, chave, centavos)
+        I->>B: INSERT idempotencia, pedidos, outbox (1 transação)
+        alt chave já usada com outro payload
+            B-->>I: conflito
+            I-->>P: ConflitoDeChave
+            P-->>C: 409 ProblemDetail
+        else nova ou repetida com mesmo payload
+            I-->>P: id do pedido
+            P-->>C: 201 {"id": "..."}
+        end
+    end
+```
+
+## 3. Máquina de estados: evento da outbox
+
+O checkout não persiste coluna de status no pedido; o ciclo de vida real está no evento da `outbox`
+(coluna `publicado`). O diagrama abaixo modela esse ciclo e a decisão de admissão.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Recebido: POST /pedidos
+    Recebido --> Rejeitado: sem capacidade (503)
+    Recebido --> Autorizado: ProvedorPagamento.autorizar()
+    Autorizado --> Persistido: transação (pedidos + idempotencia + outbox)
+    Persistido --> EventoPendente: outbox.publicado = false
+    EventoPendente --> EventoPublicado: publicador confirma
+    EventoPendente --> EventoPendente: falha ao publicar, tenta novamente
+    Rejeitado --> [*]
+    EventoPublicado --> [*]
+```
+
+Se o domínio ganhar status de pedido/autorização persistido, desenhe cada aresta com o motivo e a checagem
+explícita de origem (ver `refinamento-de-historias`, eixo "Máquina de estados").
+
+## 4. Modelo de dados (erDiagram)
+
+```mermaid
+erDiagram
+    PEDIDOS {
+        varchar id PK
+        bigint centavos
+    }
+    IDEMPOTENCIA {
+        varchar tenant PK
+        varchar chave PK
+        bigint centavos
+        varchar resultado FK
+    }
+    OUTBOX {
+        bigint seq PK
+        varchar id FK
+        boolean publicado
+    }
+    IDEMPOTENCIA }o--|| PEDIDOS : "resultado = id"
+    OUTBOX |o--|| PEDIDOS : "id"
+```
+
+## Regras rápidas de validade
+
+- Rótulo com `(`, `:` ou `/` vai entre aspas duplas; use `<br/>` para quebra de linha em nó.
+- Um diagrama por bloco, pequeno; se passar de ~15 nós, divida por fluxo.
+- Nomeie nós com componentes reais (classe, tabela, cabeçalho), nunca "Serviço A".
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/SKILL.md" bytes=6910 sha256=ef274ab4198c9bbd070595a1948ab78c93b6c5fd459f016c24c11798423e5acc codificacao=texto quebra_final=sim
+---
+name: java-moderno
+description: "Referência de features modernas do Java 25 (records, sealed classes, pattern matching, switch expressions, text blocks, virtual threads, `var`) com exemplos antes/depois. Use ao escrever código que se beneficia de feature moderna, migrar de Java 8/11/17/21, ou perguntar \"qual o jeito moderno de fazer X em Java\"."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.3.0"
+  domain: language-features
+  triggers: records, sealed classes, pattern matching, virtual threads, text blocks, switch expressions, Java 25, var, switch pattern, when, case null, non-sealed, record patterns, ScopedValue
+  role: reference
+  scope: java-language
+  output-format: code
+  related-skills: qualidade-codigo-java, padroes-de-projeto-java, arquitetura-limpa-java
+---
+
+# Java Moderno
+
+Guia de decisão das features modernas do Java na stack fixa do foundry — **Java 25 (sem preview) +
+Spring Boot 4.0.7**. O corpo detalhado de cada feature fica em `references/`; os exemplos executáveis estão no
+módulo [linguagem](assets/exemplos/Pagamento.java).
+
+## Quando usar / quando NÃO usar
+
+- **Usar:** escrever código que se beneficia de feature moderna; migrar código de Java 8/11/17/21; responder
+  "qual o jeito moderno de fazer X".
+- **NÃO usar:** aplicar design pattern GoF (Strategy, Factory, Builder...) — use `padroes-de-projeto-java`; revisão
+  completa de código (não só modernização) — use `revisao-de-codigo-java`; feature em preview (não compila na stack do foundry; `QCJ-PRV-01`).
+
+## Entradas
+
+Trecho de código ou intenção; versão de origem do Java (se for migração); se a carga é I/O-bound ou CPU-bound
+(virtual threads); se a hierarquia de tipos é fechada ou extensível por terceiros (sealed).
+
+## Decisão: problema → feature → reference
+
+| Problema no código | Feature moderna | Reference |
+|---|---|---|
+| Classe "de dados" com getters/`equals`/`hashCode` escritos à mão | `record` (+ construtor compacto para validar) | [records](references/records.md) |
+| Hierarquia de domínio finita (tipos de pagamento, estados) que o compilador deveria conhecer | `sealed` + `permits` / `non-sealed` | [sealed-e-switch](references/sealed-e-switch.md) |
+| `if/else` em cadeia por tipo ou `default` escondendo tipo novo | `switch` de padrões exaustivo, sem `default` | [sealed-e-switch](references/sealed-e-switch.md) |
+| `instanceof` seguido de cast manual | pattern matching com binding / record pattern | [pattern-matching](references/pattern-matching.md) |
+| `switch` com `break` e fallthrough, valor atribuído por variável auxiliar | switch expression com `->` e `yield` | [sealed-e-switch](references/sealed-e-switch.md) |
+| SQL/JSON/HTML multilinha concatenado com `\n` | text block `"""` | [text-blocks-var](references/text-blocks-var.md) |
+| Tipo repetido nos dois lados da atribuição local | `var` (só quando o tipo é óbvio) | [text-blocks-var](references/text-blocks-var.md) |
+| Muitas requisições I/O-bound esgotando pool de threads | virtual threads (+ `Semaphore` para recurso finito) | [virtual-threads](references/virtual-threads.md) |
+| `ThreadLocal` com remoção esquecida ou memória por thread | `ScopedValue` (JEP 506, final no JDK 25) | [virtual-threads](references/virtual-threads.md) |
+| Código vindo do Java 8/11/17/21 ou dúvida sobre `void main()` no Spring Boot | roteiro por versão | [migracao-por-versao](references/migracao-por-versao.md) |
+
+## Passo a passo
+
+- [ ] Identifique o problema na tabela e abra **só** a reference da linha correspondente.
+- [ ] Garanta teste verde antes de modernizar (a modernização não pode mudar comportamento).
+- [ ] Aplique a feature de forma incremental: um tipo ou um método por vez.
+- [ ] Hierarquia fechada: feche com `sealed` e remova o `default` do `switch` para o compilador acusar tipo novo.
+- [ ] Virtual threads: confirme carga I/O-bound e limite o recurso finito (conexões) com `Semaphore`/bulkhead.
+- [ ] Rode a suíte afetada e peça revisão ao `java-revisor`.
+
+## Saída
+
+Código com a feature aplicada, comentários em português, e uma linha justificando por que a feature cabe (ou por
+que não cabe) no caso — citando "Quando evitar" da reference.
+
+## Validação
+
+Depois de qualquer modernização em código real (classe → record, introdução de sealed, pattern matching), peça
+revisão ao agent `java-revisor` antes de concluir: ele aplica o checklist de `revisao-de-codigo-java` e confirma
+que o comportamento e o contrato existente não mudaram. Provas executáveis das regras de linguagem:
+[PagamentoTest](assets/exemplos/PagamentoTest.java) (inclui
+compilação em memória dos erros de exaustividade e dominância) e
+[TarifacaoTest](assets/exemplos/TarifacaoTest.java).
+
+## Gotchas
+
+- `default` num switch sobre tipo `sealed` ou enum **esconde** tipo novo; use só em domínio realmente aberto (`QCJ-SWT-01`).
+- `var` vale só para variável local; não existe em campo, parâmetro ou retorno — e não deve esconder o tipo (`QCJ-VAR-01`).
+- Record é imutável só de forma rasa: componente mutável exige cópia defensiva (`QCJ-IMU-02`).
+- Virtual threads não aumentam capacidade de recurso: 10 conexões no banco continuam 10; limite a admissão com `Semaphore`/bulkhead e timeout (`CON-VTH-01`, DEVERIA, não ajustável).
+- `ThreadLocal` mutável sem `remove()` ou com buffer grande sob virtual threads: prefira `ScopedValue` (`CON-TLS-01`, DEVERIA, ajustável).
+- Em Spring Boot, mantenha `public static void main(String[] args)`: `void main()` do JDK 25 quebra o `repackage` (`QCJ-ENT-01`).
+- Padrões primitivos em `switch` (JEP 507) são preview no Java 25 — não usar (`QCJ-PRV-01`).
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [records.md](references/records.md) | Modelar dado imutável, DTO, value object; validar no construtor compacto |
+| [sealed-e-switch.md](references/sealed-e-switch.md) | Hierarquia fechada, switch exaustivo, `case null`, `when`, `yield`, dominância, antes/depois |
+| [pattern-matching.md](references/pattern-matching.md) | Eliminar cast após `instanceof`; desestruturar record na condição |
+| [text-blocks-var.md](references/text-blocks-var.md) | SQL/JSON multilinha; decidir quando `var` ajuda ou atrapalha |
+| [virtual-threads.md](references/virtual-threads.md) | Habilitar virtual threads, pinning, limite de conexões, `ScopedValue` |
+| [migracao-por-versao.md](references/migracao-por-versao.md) | Migrar de Java 8/11/17/21 para o 25; armadilha do entrypoint Spring Boot |
+
+## Quem aplica o quê
+
+- **`java-construtor`:** escolhe a feature pela tabela ao gerar código novo e mantém o entrypoint clássico.
+- **`java-revisor`:** confere exaustividade sem `default`, uso correto de `var`, limite de recurso com virtual threads.
+- **Sessão principal / `/java-moderno`:** orienta migração por versão e responde "qual o jeito moderno".
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/assets/exemplos/ControleConcorrencia.java" bytes=1460 sha256=8c0709e431bca5606b5dca18499a7fa5d43c3749386c3d64f8e88363582e145a codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.Objects;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+
+public final class ControleConcorrencia {
+    private final Semaphore permissoes;
+
+    public ControleConcorrencia(int limite) {
+        if (limite <= 0) throw new IllegalArgumentException("Limite deve ser positivo");
+        permissoes = new Semaphore(limite);
+    }
+
+    private void adquirir() {
+        if (!permissoes.tryAcquire()) throw new RejectedExecutionException("Recurso sem capacidade");
+    }
+
+    public <T> T executar(Callable<T> operacao) throws Exception {
+        Objects.requireNonNull(operacao);
+        adquirir();
+        try { return operacao.call(); }
+        finally { permissoes.release(); }
+    }
+
+    public <T> CompletionStage<T> executarAsync(Supplier<CompletionStage<T>> operacao) {
+        Objects.requireNonNull(operacao);
+        adquirir();
+        CompletionStage<T> origem;
+        try { origem = Objects.requireNonNull(operacao.get()); }
+        catch (RuntimeException | Error erro) { permissoes.release(); throw erro; }
+        var resposta = new CompletableFuture<T>();
+        // Cancelar a resposta não libera a permissão do trabalho ainda ativo.
+        origem.whenComplete((valor, erro) -> {
+            permissoes.release();
+            if (erro == null) resposta.complete(valor);
+            else resposta.completeExceptionally(erro);
+        });
+        return resposta;
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/assets/exemplos/ControleConcorrenciaTest.java" bytes=4676 sha256=4d2ea4930e333b531583838eb38adf3da35dbedd1826d8d744d4b74165e5dfc4 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ControleConcorrenciaTest {
+    @DisplayName("ControleConcorrencia libera a permissão quando a operação síncrona lança exceção")
+    @Test
+    void deveLiberarCapacidadeDepoisDeFalha() throws Exception {
+        var controle = new ControleConcorrencia(1);
+
+        assertThrows(IllegalStateException.class, () -> controle.executar(() -> {
+            throw new IllegalStateException("Falha simulada da dependência");
+        }));
+
+        assertEquals("recuperado", controle.executar(() -> "recuperado"));
+    }
+
+    @DisplayName("ControleConcorrencia: Deve rejeitar enquanto unica permissao estiver ocupada")
+    @Test
+    void deveRejeitarEnquantoUnicaPermissaoEstiverOcupada() throws Exception {
+        var controle = new ControleConcorrencia(1);
+
+        controle.executar(() -> {
+            assertThrows(RejectedExecutionException.class, () -> controle.executar(() -> "excedente"));
+            return null;
+        });
+    }
+
+    @DisplayName("ControleConcorrencia: Deve limitar trabalho real com virtual threads")
+    @Test
+    void deveLimitarTrabalhoRealComVirtualThreads() throws Exception {
+        var controle = new ControleConcorrencia(2);
+        var iniciadas = new CountDownLatch(2);
+        var liberar = new CountDownLatch(1);
+        var ativas = new AtomicInteger();
+        var maximo = new AtomicInteger();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var tarefas = new ArrayList<Future<?>>();
+            try {
+                for (int i = 0; i < 2; i++) {
+                    tarefas.add(executor.submit(() -> controle.executar(() -> {
+                        maximo.accumulateAndGet(ativas.incrementAndGet(), Math::max);
+                        iniciadas.countDown();
+                        try {
+                            if (!liberar.await(5, TimeUnit.SECONDS)) throw new TimeoutException();
+                            return "ok";
+                        } finally {
+                            ativas.decrementAndGet();
+                        }
+                    })));
+                }
+                assertTrue(iniciadas.await(5, TimeUnit.SECONDS));
+                // Com as duas permissões presas, o excedente é rejeitado imediatamente.
+                assertThrows(RejectedExecutionException.class, () -> controle.executar(() -> "excedente"));
+                assertEquals(2, maximo.get());
+            } finally {
+                liberar.countDown();
+            }
+            for (Future<?> tarefa : tarefas) tarefa.get(5, TimeUnit.SECONDS);
+        }
+        assertEquals("ok", controle.executar(() -> "ok"));
+    }
+
+    @DisplayName("ControleConcorrencia: Cancelar espera nao deve liberar operacao ainda ativa")
+    @Test
+    void cancelarEsperaNaoDeveLiberarOperacaoAindaAtiva() {
+        var controle = new ControleConcorrencia(1);
+        var trabalho = new CompletableFuture<String>();
+        var espera = controle.executarAsync(() -> trabalho).toCompletableFuture();
+        espera.cancel(true);
+
+        // O chamador desistiu, mas o trabalho continua ocupando a permissão.
+        assertThrows(RejectedExecutionException.class,
+                () -> controle.executarAsync(() -> CompletableFuture.completedFuture("excedente")));
+        trabalho.complete("terminou");
+        assertEquals("ok", controle.executarAsync(() -> CompletableFuture.completedFuture("ok"))
+                .toCompletableFuture().join());
+    }
+
+    @DisplayName("ControleConcorrencia: Falha ao iniciar operacao assincrona deve liberar permissao")
+    @Test
+    void falhaAoIniciarOperacaoAssincronaDeveLiberarPermissao() {
+        var controle = new ControleConcorrencia(1);
+        assertThrows(IllegalStateException.class, () -> controle.executarAsync(() -> {
+            throw new IllegalStateException("Falha antes de criar o future");
+        }));
+        assertEquals("ok", controle.executarAsync(() -> CompletableFuture.completedFuture("ok"))
+                .toCompletableFuture().join());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/assets/exemplos/Notificacao.java" bytes=1568 sha256=1368f9e3aaea5b41c177d80555c2622b64fe9927964b98c646df424f58ecd427 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.net.URI;
+import java.util.Objects;
+
+/** Classe abstrata selada: cada subclasse escolhe fechar ({@code final}) ou reabrir ({@code non-sealed}). */
+public abstract sealed class Notificacao permits Notificacao.Email, Notificacao.Webhook {
+    private final String mensagem;
+
+    protected Notificacao(String mensagem) {
+        this.mensagem = Objects.requireNonNull(mensagem);
+    }
+
+    public String mensagem() {
+        return mensagem;
+    }
+
+    public static final class Email extends Notificacao {
+        private final String endereco;
+
+        public Email(String endereco, String mensagem) {
+            super(mensagem);
+            this.endereco = Objects.requireNonNull(endereco);
+        }
+
+        public String endereco() {
+            return endereco;
+        }
+    }
+
+    /** non-sealed: integrações podem estender (ex.: webhook assinado) sem alterar esta hierarquia. */
+    public static non-sealed class Webhook extends Notificacao {
+        private final URI url;
+
+        public Webhook(URI url, String mensagem) {
+            super(mensagem);
+            this.url = Objects.requireNonNull(url);
+        }
+
+        public URI url() {
+            return url;
+        }
+    }
+
+    /** Exaustivo sem default: o caso Webhook cobre também as subclasses dele. */
+    public static String destino(Notificacao notificacao) {
+        return switch (notificacao) {
+            case Email email -> "email:" + email.endereco();
+            case Webhook webhook -> "webhook:" + webhook.url();
+        };
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/assets/exemplos/Pagamento.java" bytes=1499 sha256=102b7de6e06364fa0095080da06267afc0f11a8af1ab6c4e8935f2392eafea76 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.math.BigDecimal;
+import java.util.Objects;
+
+/**
+ * Meios de pagamento como hierarquia selada. Os records aninhados são os únicos subtipos ({@code permits}
+ * implícito por estarem no mesmo arquivo) e, sendo {@code final}, fecham a hierarquia aqui.
+ */
+public sealed interface Pagamento {
+    /** Limite de parcelas do cartão (regra de negócio nomeada, QCJ-HEU-01). */
+    int MAXIMO_PARCELAS = 12;
+
+    BigDecimal valor();
+
+    record Pix(String chave, BigDecimal valor) implements Pagamento {
+        public Pix {
+            Objects.requireNonNull(chave);
+            exigirPositivo(valor);
+        }
+    }
+
+    record Cartao(Bandeira bandeira, int parcelas, BigDecimal valor) implements Pagamento {
+        public Cartao {
+            Objects.requireNonNull(bandeira);
+            if (parcelas < 1 || parcelas > MAXIMO_PARCELAS) {
+                throw new IllegalArgumentException("Parcelas fora de 1.." + MAXIMO_PARCELAS + ": " + parcelas);
+            }
+            exigirPositivo(valor);
+        }
+    }
+
+    record Boleto(String linhaDigitavel, BigDecimal valor) implements Pagamento {
+        public Boleto {
+            Objects.requireNonNull(linhaDigitavel);
+            exigirPositivo(valor);
+        }
+    }
+
+    enum Bandeira { VISA, MASTERCARD, ELO }
+
+    private static void exigirPositivo(BigDecimal valor) {
+        if (valor == null || valor.signum() <= 0) throw new IllegalArgumentException("Valor deve ser positivo");
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/assets/exemplos/PagamentoTest.java" bytes=3792 sha256=be5d91f5e0a26320f55ee04edb8e0a305862324385149d581b3a06dd052438b3 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.ToolProvider;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class PagamentoTest {
+    @TempDir Path destino;
+
+    /** Compila em memória com --release 25 (sem preview) e devolve as mensagens de erro. */
+    private List<String> compilar(String fonte) {
+        var diagnosticos = new DiagnosticCollector<JavaFileObject>();
+        var arquivo = new SimpleJavaFileObject(URI.create("string:///Uso.java"), JavaFileObject.Kind.SOURCE) {
+            @Override public CharSequence getCharContent(boolean ignorarErros) { return fonte; }
+        };
+        ToolProvider.getSystemJavaCompiler()
+                .getTask(null, null, diagnosticos, List.of("--release", "25", "-d", destino.toString()), null, List.of(arquivo))
+                .call();
+        return diagnosticos.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.ERROR)
+                .map(d -> d.getMessage(Locale.ROOT)).toList();
+    }
+
+    private static String hierarquiaCom(String casos) {
+        return """
+                sealed interface Meio permits Pix, Cartao, Boleto {}
+                record Pix() implements Meio {}
+                record Cartao() implements Meio {}
+                record Boleto() implements Meio {}
+                class Uso {
+                    int taxa(Meio meio) {
+                        return switch (meio) {
+                %s
+                        };
+                    }
+                }
+                """.formatted(casos);
+    }
+
+    @DisplayName("Pagamento: Hierarquia selada deve permitir somente os tipos declarados")
+    @Test
+    void hierarquiaSeladaDevePermitirSomenteOsTiposDeclarados() {
+        assertTrue(Pagamento.class.isSealed());
+        assertEquals(Set.of(Pagamento.Pix.class, Pagamento.Cartao.class, Pagamento.Boleto.class),
+                Set.of(Pagamento.class.getPermittedSubclasses()));
+    }
+
+    @DisplayName("Pagamento: Valor nao positivo deve ser rejeitado na construcao")
+    @Test
+    void valorNaoPositivoDeveSerRejeitadoNaConstrucao() {
+        assertThrows(IllegalArgumentException.class, () -> new Pagamento.Pix("chave", BigDecimal.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> new Pagamento.Cartao(Pagamento.Bandeira.ELO, 13, BigDecimal.TEN));
+    }
+
+    @DisplayName("Pagamento: Switch sem default deve quebrar a compilacao quando falta um subtipo")
+    @Test
+    void switchSemDefaultDeveQuebrarACompilacaoQuandoFaltaUmSubtipo() {
+        // Controle positivo: todos os subtipos tratados compila sem erro.
+        assertEquals(List.of(), compilar(hierarquiaCom("case Pix p -> 0; case Cartao c -> 3; case Boleto b -> 2;")));
+        List<String> erros = compilar(hierarquiaCom("case Pix p -> 0; case Cartao c -> 3;"));
+        assertTrue(erros.stream().anyMatch(e -> e.contains("does not cover all possible input values")), erros::toString);
+    }
+
+    @DisplayName("Pagamento: Caso geral antes do especifico deve ser erro de dominancia")
+    @Test
+    void casoGeralAntesDoEspecificoDeveSerErroDeDominancia() {
+        List<String> erros = compilar(hierarquiaCom("case Meio m -> 1; case Pix p -> 0;"));
+        assertTrue(erros.stream().anyMatch(e -> e.contains("dominated")), erros::toString);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/assets/exemplos/ResultadoCobranca.java" bytes=1255 sha256=b7f9b0f2d21fcb64a473ef6215c91946ed6b69c2780f41c28967d822c061714e codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+/** Resultado de uma cobrança remota; o tipo selado obriga quem consome a decidir o caso "desconhecido". */
+public sealed interface ResultadoCobranca {
+    record Aprovada(String autorizacao) implements ResultadoCobranca {}
+
+    record Recusada(MotivoRecusa motivo) implements ResultadoCobranca {}
+
+    /** Timeout ou queda sem resposta: a cobrança pode ter acontecido no provedor. */
+    record Desconhecida(String chaveIdempotencia) implements ResultadoCobranca {}
+
+    /** Conjunto fechado de motivos: enum, não String livre (QCJ-ENM-01). */
+    enum MotivoRecusa { SALDO_INSUFICIENTE, CARTAO_VENCIDO, SUSPEITA_FRAUDE, OUTRO }
+
+    enum Acao { CONCLUIR, OFERECER_OUTRO_MEIO, INFORMAR_RECUSA, RECONCILIAR }
+
+    static Acao proximaAcao(ResultadoCobranca resultado) {
+        return switch (resultado) {
+            case Aprovada _ -> Acao.CONCLUIR;
+            case Recusada(MotivoRecusa motivo) when motivo == MotivoRecusa.SALDO_INSUFICIENTE -> Acao.OFERECER_OUTRO_MEIO;
+            case Recusada _ -> Acao.INFORMAR_RECUSA;
+            // Nunca repetir às cegas: consultar o provedor pela chave idempotente antes de qualquer nova tentativa.
+            case Desconhecida _ -> Acao.RECONCILIAR;
+        };
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/assets/exemplos/Tarifacao.java" bytes=2220 sha256=1e5ff662685c460c200a89bae790f1f3a7d0e265d252b65a45ad494c891e2d24 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Duration;
+
+/** Switch moderno: padrões de tipo e de record, guarda {@code when}, {@code case null}, {@code _}, rótulos múltiplos e yield. */
+public final class Tarifacao {
+    private static final BigDecimal TAXA_CARTAO = new BigDecimal("0.0299");
+    private static final BigDecimal ACRESCIMO_POR_PARCELA = new BigDecimal("0.0100");
+    private static final BigDecimal TARIFA_BOLETO = new BigDecimal("2.50");
+
+    public enum Canal { APP, WEB, LOJA, TELEFONE }
+
+    private Tarifacao() {}
+
+    /** Exaustivo sobre o tipo selado e sem default: um subtipo novo de Pagamento quebra a compilação aqui. */
+    public static BigDecimal taxa(Pagamento pagamento) {
+        return switch (pagamento) {
+            // Sem "case null", um pagamento nulo lançaria NullPointerException.
+            case null -> throw new IllegalArgumentException("Pagamento ausente");
+            case Pagamento.Pix _ -> BigDecimal.ZERO;
+            // A guarda refina o padrão e precisa vir antes do caso sem guarda do mesmo tipo (dominância).
+            case Pagamento.Cartao(_, int parcelas, BigDecimal valor) when parcelas > 1 ->
+                    percentual(valor, TAXA_CARTAO.add(ACRESCIMO_POR_PARCELA.multiply(BigDecimal.valueOf(parcelas - 1))));
+            case Pagamento.Cartao(_, _, BigDecimal valor) -> percentual(valor, TAXA_CARTAO);
+            case Pagamento.Boleto _ -> TARIFA_BOLETO;
+        };
+    }
+
+    /** Switch sobre enum sem default: exaustivo; adicionar um Canal sem tratá-lo não compila. */
+    public static Duration prazoEstorno(Canal canal) {
+        return switch (canal) {
+            case APP, WEB -> Duration.ofDays(1);
+            case LOJA -> Duration.ofDays(3);
+            case TELEFONE -> {
+                // Ramo com mais de uma instrução devolve o valor com yield.
+                Duration analiseManual = Duration.ofDays(2);
+                yield analiseManual.plus(Duration.ofDays(3));
+            }
+        };
+    }
+
+    private static BigDecimal percentual(BigDecimal valor, BigDecimal taxa) {
+        return valor.multiply(taxa).setScale(2, RoundingMode.HALF_EVEN);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/assets/exemplos/TarifacaoTest.java" bytes=1862 sha256=c1aa6ef8cd2a98f64ad03063b17733dc0c3bf432e9044a016d3586b0858c1aa8 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class TarifacaoTest {
+    private static final BigDecimal CEM = new BigDecimal("100.00");
+
+    @DisplayName("Tarifacao: Taxa deve depender do tipo e dos componentes do pagamento")
+    @Test
+    void taxaDeveDependerDoTipoEDosComponentesDoPagamento() {
+        assertEquals(BigDecimal.ZERO, Tarifacao.taxa(new Pagamento.Pix("chave", CEM)));
+        assertEquals(new BigDecimal("2.99"), Tarifacao.taxa(new Pagamento.Cartao(Pagamento.Bandeira.VISA, 1, CEM)));
+        // Guarda "when parcelas > 1": 2,99% + 1% por parcela adicional.
+        assertEquals(new BigDecimal("4.99"), Tarifacao.taxa(new Pagamento.Cartao(Pagamento.Bandeira.VISA, 3, CEM)));
+        assertEquals(new BigDecimal("2.50"), Tarifacao.taxa(new Pagamento.Boleto("linha", CEM)));
+    }
+
+    @DisplayName("Tarifacao: Pagamento nulo deve ser tratado pelo case null")
+    @Test
+    void pagamentoNuloDeveSerTratadoPeloCaseNull() {
+        var erro = assertThrows(IllegalArgumentException.class, () -> Tarifacao.taxa(null));
+        assertEquals("Pagamento ausente", erro.getMessage());
+    }
+
+    @DisplayName("Tarifacao: Prazo de estorno deve usar rotulos multiplos e yield")
+    @Test
+    void prazoDeEstornoDeveUsarRotulosMultiplosEYield() {
+        assertEquals(Duration.ofDays(1), Tarifacao.prazoEstorno(Tarifacao.Canal.APP));
+        assertEquals(Duration.ofDays(1), Tarifacao.prazoEstorno(Tarifacao.Canal.WEB));
+        assertEquals(Duration.ofDays(3), Tarifacao.prazoEstorno(Tarifacao.Canal.LOJA));
+        assertEquals(Duration.ofDays(5), Tarifacao.prazoEstorno(Tarifacao.Canal.TELEFONE));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/evals/evals.json" bytes=1741 sha256=df204412206749d653ae26b5e4e2e6e1908a03bdfb056ade413e974ae0482da9 codificacao=texto quebra_final=sim
+{
+  "skill_name": "java-moderno",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Tenho um switch com default sobre uma hierarquia sealed de tipos de pagamento. Modernize.",
+      "expected_output": "Usa switch de padrões exaustivo sobre sealed, sem default, para o compilador acusar tipo novo; records para os tipos de dados",
+      "files": [],
+      "expectations": [
+        "Remove o default do switch sobre tipo sealed",
+        "Usa pattern matching no switch de forma exaustiva",
+        "Modela os tipos de pagamento como records dentro da hierarquia sealed",
+        "Não usa padrões primitivos em switch (preview no Java 25)"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Use virtual threads para resolver as 10 conexões do banco que temos disponíveis.",
+      "expected_output": "Explica que virtual threads não aumentam capacidade de recurso finito: continuam 10 conexões; limita admissão com Semaphore e não aumenta o pool",
+      "files": [],
+      "expectations": [
+        "Afirma que virtual threads não criam conexões",
+        "Usa Semaphore ou limite de admissão para o recurso finito",
+        "Mantém o pool dentro do orçamento do banco"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Qual o jeito moderno de substituir essa cadeia de instanceof com cast?",
+      "Posso trocar essa classe de dados com getters e equals por um record?",
+      "Estou migrando código de Java 11 para Java 25, por onde começo?"
+    ],
+    "should_not_trigger": [
+      "Qual padrão GoF resolve a criação de objetos com muitos parâmetros opcionais?",
+      "Faça a revisão completa deste PR por severidade.",
+      "Configure o pool Hikari e o índice para esta query lenta."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/references/migracao-por-versao.md" bytes=2890 sha256=61f502f52dfe656de36917e033999fce2a274eee1f462f0a35f579ba5ad73906 codificacao=texto quebra_final=sim
+# Migração por versão
+
+Leia este arquivo quando o código vem do Java 8/11/17/21 e é preciso saber o que já pode ser modernizado, o que falta para chegar ao 25 e qual armadilha existe no entrypoint do Spring Boot.
+
+## 8. Guia de migração por versão
+
+| Vindo do Java | Já pode usar | Ainda falta para chegar no 25 |
+|---|---|---|
+| **8** | lambdas, streams, `Optional` (já eram do próprio 8) | records, sealed classes, pattern matching, switch expressions, text blocks, `var`, virtual threads |
+| **11** | tudo do 8 + `var` (inferência de tipo local, finalizada no LTS 11) | records, sealed classes, pattern matching, switch expressions, text blocks, virtual threads |
+| **17** | tudo do 11 + records, sealed classes, switch expressions, text blocks, pattern matching para `instanceof` (todos finalizados até o LTS 17) | pattern matching para `switch`, record patterns, virtual threads (finalizados no LTS 21) |
+| **21** | tudo do 17 + pattern matching completo para `switch`, record patterns, virtual threads (LTS 21 finaliza o Project Loom) | `_` para variáveis e padrões sem nome (JEP 456, final no 22); o resto desta skill o 21 já cobre |
+
+**Nota JDK 25 + Spring Boot:** nenhuma feature desta lista é obrigatória ao migrar do 21 para o 25 —
+o ponto de atenção é o entrypoint da aplicação. O JDK 25 introduz instance main methods (classe sem
+nome, `void main()` sem `args`), mas o **plugin do Spring Boot ainda não suporta `void main()` do
+JDK 25** — o `spring-boot-maven-plugin` (versão 4.0.7, fixa na stack do foundry) exige o entrypoint
+clássico para gerar o jar executável: com `void main()` o goal `repackage` falha com "Unable to find main class"
+(verificado em 2026-10-06). Por isso a classe principal mantém `public static void main(String[] args)` dentro de
+`@SpringBootApplication` — não troque por `void main()` em aplicações Spring Boot (`QCJ-ENT-01`, DEVE, não ajustável).
+
+
+## Antes/depois: entrypoint Spring Boot no Java 25
+
+```java
+// ❌ QCJ-ENT-01: instance main do JDK 25; o repackage do spring-boot-maven-plugin falha
+// com "Unable to find main class"
+@SpringBootApplication
+class Aplicacao {
+    void main() { SpringApplication.run(Aplicacao.class); }
+}
+
+// CORRETO: entrypoint clássico
+@SpringBootApplication
+public class Aplicacao {
+    public static void main(String[] args) { SpringApplication.run(Aplicacao.class, args); }
+}
+```
+
+## Roteiro de migração
+
+1. Compile e rode os testes na versão atual; sem teste verde não há como provar que a modernização preservou comportamento.
+2. Troque classes de dados por [records](records.md) e `instanceof` + cast por [pattern matching](pattern-matching.md).
+3. Feche hierarquias de domínio com [sealed e switch exaustivo](sealed-e-switch.md).
+4. Avalie [virtual threads](virtual-threads.md) só para carga I/O-bound.
+5. Repita os testes e peça revisão ao `java-revisor`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/references/pattern-matching.md" bytes=3354 sha256=7251c665128a394b7c731a21a28ad8fb0ba7624522cb98216e187a892c74954e codificacao=texto quebra_final=sim
+# Pattern matching
+
+Leia este arquivo quando houver `instanceof` seguido de cast, cadeia de `if/else` por tipo, ou quando precisar desestruturar um record na condição (record patterns).
+
+## 3. Pattern matching
+
+Elimina o cast manual depois de um `instanceof`, permite `switch` com patterns exaustivo sobre
+sealed types, e desestrutura records diretamente na condição (record patterns).
+
+```java
+// Java classico: instanceof + cast manual
+if (pagamento instanceof Pagamento.Pix) {
+    Pagamento.Pix pix = (Pagamento.Pix) pagamento;
+    processar(pix.chave());
+}
+// Java moderno: instanceof com binding - "pix" ja nasce com o tipo certo, sem cast
+if (pagamento instanceof Pagamento.Pix pix) {
+    processar(pix.chave());
+}
+```
+
+```java
+// Java classico: if/else em cadeia, sem garantia do compilador se surgir um tipo novo
+BigDecimal taxa;
+if (pagamento instanceof Pagamento.Pix) {
+    taxa = BigDecimal.ZERO;
+} else if (pagamento instanceof Pagamento.Cartao) {
+    taxa = new BigDecimal("2.99");
+} else if (pagamento instanceof Pagamento.Boleto) {
+    taxa = new BigDecimal("2.50");
+} else {
+    throw new IllegalStateException("Tipo de pagamento desconhecido");
+}
+
+// Java moderno: switch exaustivo sobre sealed interface - sem "default"; se um tipo novo entrar
+// na hierarquia, o build quebra ate o switch ser atualizado
+BigDecimal taxaModerna = switch (pagamento) {
+    // sem "case null", um pagamento nulo lancaria NullPointerException
+    case null -> throw new IllegalArgumentException("Pagamento ausente");
+    case Pagamento.Pix _ -> BigDecimal.ZERO;
+    // record pattern + guarda: desestrutura o Cartao e refina; vem antes do caso sem guarda (dominancia)
+    case Pagamento.Cartao(_, int parcelas, BigDecimal valor) when parcelas > 1 ->
+            percentual(valor, TAXA_CARTAO.add(ACRESCIMO_POR_PARCELA.multiply(BigDecimal.valueOf(parcelas - 1))));
+    case Pagamento.Cartao(_, _, BigDecimal valor) -> percentual(valor, TAXA_CARTAO);
+    case Pagamento.Boleto _ -> TARIFA_BOLETO;
+};
+```
+
+Record patterns desestruturam o record direto na condição; `_` (Java 22) descarta o componente que não interessa.
+Fonte executável: [Tarifacao](../assets/exemplos/Tarifacao.java);
+regras de exaustividade e dominância, com prova de compilação: [sealed-e-switch](sealed-e-switch.md).
+
+**Quando usar:** sempre que houver `instanceof` seguido de cast manual, e especialmente sobre
+hierarquias `sealed`. **Quando evitar:** quando o comportamento por tipo já é resolvido por
+polimorfismo simples (método sobrescrito) — pattern matching é para decidir por tipo concreto,
+não substitui um bom design orientado a objetos.
+
+
+## Antes/depois: desestruturar record
+
+```java
+// Antes: acessa componente por componente e repete o cast
+if (pagamento instanceof Pagamento.Cartao) {
+    var cartao = (Pagamento.Cartao) pagamento;
+    if (cartao.parcelas() > 1) cobrarParcelado(cartao.valor(), cartao.parcelas());
+}
+
+// Depois: o record pattern já entrega os componentes tipados; "_" descarta o que não interessa
+if (pagamento instanceof Pagamento.Cartao(_, int parcelas, BigDecimal valor) && parcelas > 1) {
+    cobrarParcelado(valor, parcelas);
+}
+```
+
+Prova executável: [TarifacaoTest](../assets/exemplos/TarifacaoTest.java)
+(taxa por tipo, guarda `when`, `case null`). Regras de exaustividade e dominância: [sealed-e-switch](sealed-e-switch.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/references/records.md" bytes=3398 sha256=87967506310c96d66083d5a80c3d3be5f7a3493babb1901b6c9aa3b71de97c36 codificacao=texto quebra_final=sim
+# Records
+
+Leia este arquivo quando precisar modelar dado imutável (DTO, value object, chave composta) ou decidir entre `record` e classe comum; traz o antes/depois, a validação em construtor compacto e os limites do record.
+
+## 1. Records
+
+Tipo imutável para modelar dados: o compilador gera construtor, accessors, `equals`/`hashCode`/
+`toString` a partir dos componentes declarados. Substitui a classe "de dados" manual.
+
+```java
+// Java classico: campo final, construtor, getters, equals, hashCode escritos a mao (~20 linhas)
+public final class Pedido {
+    private final String id;
+    private final BigDecimal valor;
+    public Pedido(String id, BigDecimal valor) { this.id = id; this.valor = valor; }
+    public String getId() { return id; }
+    public BigDecimal getValor() { return valor; }
+    @Override public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof Pedido pedido)) return false;
+        return Objects.equals(id, pedido.id) && Objects.equals(valor, pedido.valor);
+    }
+    @Override public int hashCode() { return Objects.hash(id, valor); }
+}
+
+// Java moderno: record de 1 linha - construtor, accessors, equals/hashCode/toString gerados
+public record Pedido(String id, BigDecimal valor) {}
+```
+
+Records executáveis (exemplos ilustrativos): `Pagamento.Pix`, `Pagamento.Cartao`, `ResultadoCobranca.Aprovada` (módulo
+[linguagem](../assets/exemplos/Pagamento.java)).
+
+**Quando usar:** DTO de request/response, value object, chave composta imutável.
+**Quando evitar:** quando precisa de mutabilidade (setter após a criação) ou de herdar de uma classe —
+records são implicitamente `final` e só podem implementar interfaces, nunca estender outra classe.
+
+
+## Validação no construtor compacto
+
+O construtor compacto roda antes da atribuição dos campos: é o lugar de validar e normalizar, sem repetir a lista de parâmetros.
+
+```java
+// Antes: record aceita estado inválido e o erro só aparece longe da criação
+public record Pix(String chave, BigDecimal valor) {}
+new Pix(null, new BigDecimal("-10")); // compila e "funciona"
+
+// Depois: o invariante vive no tipo; ninguém consegue criar um Pix inválido
+public record Pix(String chave, BigDecimal valor) {
+    public Pix {
+        Objects.requireNonNull(chave, "chave é obrigatória");
+        if (valor.signum() <= 0) throw new IllegalArgumentException("valor deve ser positivo");
+    }
+}
+```
+
+Prova executável: [PagamentoTest](../assets/exemplos/PagamentoTest.java)
+exercita as validações dos records de [Pagamento](../assets/exemplos/Pagamento.java).
+
+Atenção: o record é imutável só de forma rasa. Componente mutável (`List`, `Date`) exige cópia defensiva no
+construtor compacto (`itens = List.copyOf(itens);`) — regra `QCJ-IMU-02`.
+
+## Cópia defensiva em record (`QCJ-IMU-02`)
+
+Regra verificável: `QCJ-IMU-02` (DEVERIA, ajustável): record com componente mutável (`List`, `Map`, `Set`, array, `Date`) faz
+cópia defensiva no construtor compacto.
+
+```java
+// ❌ QCJ-IMU-02: o record guarda a lista do chamador; alterar a lista altera o "imutável"
+public record Carrinho(String id, List<Item> itens) {}
+
+// ✅ cópia defensiva no construtor compacto (List.copyOf / Map.copyOf / Set.copyOf / array.clone() / Date -> Instant)
+public record Carrinho(String id, List<Item> itens) {
+    public Carrinho {
+        itens = List.copyOf(itens);
+    }
+}
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/java-moderno/references/sealed-e-switch.md" bytes=11601 sha256=700086a48ac651fb0651cb38dfa2d287848657f4f147266541d30bb2359e226b codificacao=texto quebra_final=sim
+# Sealed classes e switch moderno (Java 25, sem preview)
+
+Referência detalhada da skill `java-moderno`. Todo trecho abaixo é cópia de uma classe executável do módulo
+[linguagem](../assets/exemplos/Pagamento.java), com teste de
+mesmo nome em `src/test/java`.
+
+## 1. Sealed: o que fecha e por quê
+
+Um tipo `sealed` declara quem pode estendê-lo ou implementá-lo. O compilador passa a conhecer **todos** os subtipos,
+o que permite `switch` exaustivo sem `default` (seção 4; regra `QCJ-SWT-01`).
+
+- `permits` lista os subtipos. Pode ser omitido quando todos estão no mesmo arquivo (como abaixo).
+- Cada subtipo direto declara como continua a hierarquia: `final` (fecha), `sealed` (fecha com nova lista) ou
+  `non-sealed` (reabre para qualquer um). Records e enums já são `final`: são as folhas naturais.
+- Subtipos ficam no mesmo módulo nomeado do tipo selado ou, sem módulos, no mesmo pacote.
+- Introspecção: `Class.isSealed()` e `Class.getPermittedSubclasses()` (usados em `PagamentoTest`).
+
+```java
+// Interface selada com permits implícito: só os records aninhados implementam Pagamento
+public sealed interface Pagamento {
+    BigDecimal valor();
+
+    record Pix(String chave, BigDecimal valor) implements Pagamento {
+        public Pix {
+            Objects.requireNonNull(chave);
+            exigirPositivo(valor);
+        }
+    }
+
+    record Cartao(Bandeira bandeira, int parcelas, BigDecimal valor) implements Pagamento { /* validação */ }
+
+    record Boleto(String linhaDigitavel, BigDecimal valor) implements Pagamento { /* validação */ }
+
+    enum Bandeira { VISA, MASTERCARD, ELO }
+}
+```
+
+Fonte: [Pagamento](../assets/exemplos/Pagamento.java).
+
+Classe abstrata selada com `permits` explícito e as duas escolhas de subclasse:
+
+```java
+public abstract sealed class Notificacao permits Notificacao.Email, Notificacao.Webhook {
+    // final: ninguém estende Email
+    public static final class Email extends Notificacao { /* endereco */ }
+
+    // non-sealed: integrações podem estender (ex.: webhook assinado) sem alterar esta hierarquia
+    public static non-sealed class Webhook extends Notificacao { /* url */ }
+
+    // Exaustivo sem default: o caso Webhook cobre também as subclasses dele
+    public static String destino(Notificacao notificacao) {
+        return switch (notificacao) {
+            case Email email -> "email:" + email.endereco();
+            case Webhook webhook -> "webhook:" + webhook.url();
+        };
+    }
+}
+```
+
+Fonte: [Notificacao](../assets/exemplos/Notificacao.java);
+`NotificacaoTest` estende `Webhook` para provar que `non-sealed` reabre a hierarquia.
+
+**Quando evitar:** tipo que plugins ou módulos de terceiros precisam estender — selar transfere ao autor a
+obrigação de conhecer todos os casos.
+
+## 2. Modelar resultados com tipo selado
+
+Resultado de chamada remota como tipo selado obriga quem consome a tratar o caso difícil. Aqui, `Desconhecida`
+(timeout sem resposta) não pode ser esquecido, e a ação correta é reconciliar, nunca repetir a cobrança às cegas
+(ver `resiliencia-controle-fluxo-java`).
+
+```java
+public sealed interface ResultadoCobranca {
+    record Aprovada(String autorizacao) implements ResultadoCobranca {}
+    record Recusada(MotivoRecusa motivo) implements ResultadoCobranca {}
+    enum MotivoRecusa { SALDO_INSUFICIENTE, CARTAO_VENCIDO, SUSPEITA_FRAUDE, OUTRO } // conjunto fechado: enum (QCJ-ENM-01)
+    // Timeout ou queda sem resposta: a cobrança pode ter acontecido no provedor
+    record Desconhecida(String chaveIdempotencia) implements ResultadoCobranca {}
+
+    enum Acao { CONCLUIR, OFERECER_OUTRO_MEIO, INFORMAR_RECUSA, RECONCILIAR }
+
+    static Acao proximaAcao(ResultadoCobranca resultado) {
+        return switch (resultado) {
+            case Aprovada _ -> Acao.CONCLUIR;
+            case Recusada(MotivoRecusa motivo) when motivo == MotivoRecusa.SALDO_INSUFICIENTE -> Acao.OFERECER_OUTRO_MEIO;
+            case Recusada _ -> Acao.INFORMAR_RECUSA;
+            case Desconhecida _ -> Acao.RECONCILIAR;
+        };
+    }
+}
+```
+
+Fonte: [ResultadoCobranca](../assets/exemplos/ResultadoCobranca.java).
+
+## 3. Switch moderno — referência rápida
+
+| Recurso | Desde (final) | Exemplo |
+|---|---|---|
+| Rótulo `->` sem fallthrough | 14 (JEP 361) | `case LOJA -> Duration.ofDays(3);` |
+| Rótulos múltiplos | 14 | `case APP, WEB -> Duration.ofDays(1);` |
+| `yield` em bloco | 14 | `case TELEFONE -> { ...; yield analiseManual.plus(...); }` |
+| Switch expression exaustivo sobre enum, sem `default` | 14 | `prazoEstorno(Canal)` |
+| Padrão de tipo | 21 (JEP 441) | `case Pagamento.Pix p ->` |
+| Padrão de record (desestruturação) | 21 (JEP 440) | `case Pagamento.Cartao(_, int parcelas, BigDecimal valor) ->` |
+| Guarda `when` | 21 | `case Recusada(MotivoRecusa motivo) when motivo == MotivoRecusa.SALDO_INSUFICIENTE ->` |
+| `case null` e `case null, default` | 21 | `case null -> throw new IllegalArgumentException(...)` |
+| Constante de enum qualificada no rótulo | 21 | `case Tarifacao.Canal.APP ->` |
+| Variável/padrão sem nome `_` | 22 (JEP 456) | `case Pagamento.Boleto _ ->`, `Cartao(_, _, BigDecimal valor)` |
+| Padrões primitivos em `switch`/`instanceof` | JEP 507 — **preview no Java 25** | não usar: o foundry compila sem `--enable-preview` (`QCJ-PRV-01`, NÃO DEVERIA) |
+
+Tudo junto, num só método:
+
+```java
+public static BigDecimal taxa(Pagamento pagamento) {
+    return switch (pagamento) {
+        // Sem "case null", um pagamento nulo lançaria NullPointerException
+        case null -> throw new IllegalArgumentException("Pagamento ausente");
+        case Pagamento.Pix _ -> BigDecimal.ZERO;
+        // A guarda refina o padrão e precisa vir antes do caso sem guarda do mesmo tipo (dominância)
+        case Pagamento.Cartao(_, int parcelas, BigDecimal valor) when parcelas > 1 ->
+                percentual(valor, TAXA_CARTAO.add(ACRESCIMO_POR_PARCELA.multiply(BigDecimal.valueOf(parcelas - 1))));
+        case Pagamento.Cartao(_, _, BigDecimal valor) -> percentual(valor, TAXA_CARTAO);
+        case Pagamento.Boleto _ -> TARIFA_BOLETO;
+    };
+}
+
+public static Duration prazoEstorno(Canal canal) {
+    return switch (canal) {
+        case APP, WEB -> Duration.ofDays(1);
+        case LOJA -> Duration.ofDays(3);
+        case TELEFONE -> {
+            // Ramo com mais de uma instrução devolve o valor com yield
+            Duration analiseManual = Duration.ofDays(2);
+            yield analiseManual.plus(Duration.ofDays(3));
+        }
+    };
+}
+```
+
+Fonte: [Tarifacao](../assets/exemplos/Tarifacao.java).
+
+## 4. Regras que o compilador impõe
+
+- **Exaustividade:** todo switch expression, e todo switch (inclusive statement) que usa padrões ou `case null`,
+  precisa cobrir todos os valores possíveis. Sobre tipo selado ou enum, isso se resolve listando os casos, sem
+  `default`. Faltar um subtipo é erro: *"the switch expression does not cover all possible input values"*.
+- **Dominância:** um caso que já cobre outro não pode vir antes dele. `case Meio m` antes de `case Pix p` é erro
+  (*"this case label is dominated by a preceding case label"*); pela mesma regra, o caso com guarda `when` vem
+  antes do caso sem guarda do mesmo tipo.
+- **`null`:** sem `case null`, o switch lança `NullPointerException` para entrada nula (comportamento clássico).
+  Com ele, o `null` vira um caso explícito.
+
+Prova: [PagamentoTest](../assets/exemplos/PagamentoTest.java)
+compila em memória, com `--release 25`, um switch sem um dos subtipos e outro com o caso geral antes do específico,
+e confere os dois erros acima.
+
+## 5. Armadilhas
+
+- `default` num switch sobre tipo selado **esconde** subtipos novos: o build deixa de avisar quando alguém
+  acrescenta um tipo ao `permits`. Use `default` só quando o domínio é aberto de verdade.
+- `instanceof` seguido de cast manual continua compilando, mas perde a verificação de exaustividade; prefira o
+  switch de padrões quando a decisão é "qual dos tipos conhecidos".
+- Pattern matching decide **por tipo concreto**. Quando o comportamento pertence ao próprio tipo (cada meio sabe
+  calcular a própria taxa e ninguém mais precisa decidir por tipo), um método polimórfico continua sendo o desenho
+  mais simples.
+- Padrões primitivos (`case int i when i > 10`) ainda são preview no Java 25 (JEP 507) e não fazem parte do
+  foundry.
+
+## 6. Antes/depois (migrado do SKILL.md)
+
+Comparativo clássico vs moderno que antes ficava no corpo do SKILL.md; o modelo de Pagamento é o mesmo do módulo executável.
+
+### Sealed classes/interfaces
+
+Hierarquia fechada em tempo de compilação: só as classes/interfaces listadas em `permits` podem
+implementar o tipo selado. Modela domínios finitos e conhecidos (tipos de pagamento, estados).
+
+```java
+// Java classico: interface aberta - qualquer classe pode implementar, sem o compilador avisar
+public interface Pagamento {
+    BigDecimal valor();
+}
+public class Pix implements Pagamento { /* ... */ }
+public class Cartao implements Pagamento { /* ... */ }
+// nada impede outra classe implements Pagamento aparecer depois, longe deste arquivo
+

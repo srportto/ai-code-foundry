@@ -1,0 +1,3209 @@
+#@@TANGODOWN PARTE 7/24
+- Roles for applications, not access keys
+- MFA for privileged users
+- Service Control Policies (SCPs) for organization-wide controls
+- Best practices: Use roles, enable MFA, rotate credentials
+
+**KMS (Key Management Service)**
+- Customer managed keys (CMKs)
+- Automatic key rotation
+- Envelope encryption pattern
+- Best practices: Enable automatic rotation, use grants for temporary access
+
+**Secrets Manager**
+- Automatic rotation for RDS credentials
+- Versioning and rollback
+- Best practices: Rotate secrets regularly, use VPC endpoints
+
+**Security Hub**
+- Centralized security findings
+- CIS AWS Foundations Benchmark
+- Integration with GuardDuty, Inspector, Macie
+
+**GuardDuty**
+- Threat detection using ML
+- Monitors CloudTrail, VPC Flow Logs, DNS logs
+
+## Architecture Patterns
+
+### High Availability
+
+**Multi-AZ Pattern**
+```
+- Application Load Balancer across 3 AZs
+- Auto Scaling group with instances in each AZ
+- RDS Multi-AZ for database
+- S3 for static assets (11 9's durability)
+```
+
+**Multi-Region Pattern**
+```
+- Route 53 with health checks and failover
+- CloudFront for global distribution
+- Aurora Global Database for <1s RPO
+- S3 Cross-Region Replication
+```
+
+### Serverless Architecture
+
+**API-Driven Pattern**
+```
+API Gateway -> Lambda -> DynamoDB
+              |
+              v
+          EventBridge -> Lambda (async processing)
+```
+
+**Event-Driven Pattern**
+```
+S3 Event -> Lambda -> Process -> SNS
+                                  |
+                                  v
+                              Multiple subscribers
+```
+
+### Microservices on AWS
+
+**Container-Based**
+```
+ALB -> ECS Fargate (multiple services)
+    |
+    v
+Service Discovery (Cloud Map)
+    |
+    v
+RDS/DynamoDB per service
+```
+
+**Service Mesh**
+```
+App Mesh for traffic management
+X-Ray for distributed tracing
+CloudWatch Container Insights
+```
+
+### Data Lake Architecture
+
+```
+Data Sources -> Kinesis Data Streams
+                      |
+                      v
+              Kinesis Firehose
+                      |
+                      v
+                S3 (raw bucket)
+                      |
+                      v
+        Glue ETL or Lambda processing
+                      |
+                      v
+            S3 (processed bucket)
+                      |
+                      v
+          Athena/Redshift Spectrum
+                      |
+                      v
+              QuickSight dashboards
+```
+
+## Migration Strategies (6Rs)
+
+1. **Rehost (Lift-and-Shift)**
+   - AWS Application Migration Service (MGN)
+   - Minimal changes, quick migration
+   - Use for legacy apps with compliance constraints
+
+2. **Replatform (Lift-Tinker-and-Shift)**
+   - Migrate to RDS instead of self-managed databases
+   - Use Elastic Beanstalk instead of custom app servers
+   - Small optimizations during migration
+
+3. **Repurchase (Drop-and-Shop)**
+   - Move to SaaS (e.g., Salesforce, Workday)
+   - Reduce maintenance burden
+
+4. **Refactor/Re-architect**
+   - Modernize to serverless or containers
+   - Highest effort, highest benefit
+   - Use for competitive advantage applications
+
+5. **Retire**
+   - Decommission unused applications
+   - Reduce attack surface and costs
+
+6. **Retain**
+   - Keep on-premises temporarily
+   - Migrate later or keep for regulatory reasons
+
+## Landing Zone Design
+
+**AWS Control Tower**
+- Multi-account strategy (AWS Organizations)
+- Account factory for standardization
+- Guardrails for governance (SCPs)
+- Centralized logging (CloudTrail, Config)
+
+**Account Structure**
+```
+Root
+├── Security OU
+│   ├── Log Archive Account
+│   └── Security Tooling Account
+├── Infrastructure OU
+│   ├── Network Account (Transit Gateway, VPN)
+│   └── Shared Services Account
+└── Workloads OU
+    ├── Production Account
+    ├── Staging Account
+    └── Development Account
+```
+
+**Network Design**
+```
+Transit Gateway (hub)
+    |
+    ├── Production VPC
+    ├── Staging VPC
+    ├── Development VPC
+    └── On-premises (Direct Connect/VPN)
+```
+
+## Cost Optimization Strategies
+
+**Compute Savings**
+- Compute Savings Plans (up to 66% savings)
+- EC2 Reserved Instances (1-year or 3-year)
+- Spot Instances for batch/fault-tolerant workloads
+- Lambda: Reduce memory if possible, use reserved concurrency
+
+**Storage Savings**
+- S3 Intelligent-Tiering for unpredictable access
+- Lifecycle policies to Glacier/Deep Archive
+- EBS gp3 instead of gp2 (20% cheaper, better performance)
+- Delete unused snapshots and volumes
+
+**Database Savings**
+- Aurora Serverless v2 for variable workloads
+- RDS Reserved Instances
+- DynamoDB on-demand for unpredictable workloads
+- Read replicas in same region to reduce cross-AZ data transfer
+
+**Monitoring and Alerting**
+- AWS Cost Explorer for analysis
+- AWS Budgets for alerts
+- Cost Anomaly Detection
+- Trusted Advisor for recommendations
+
+## Disaster Recovery
+
+**RPO and RTO Targets**
+- Backup and Restore: Hours RPO/RTO (lowest cost)
+- Pilot Light: Minutes RPO, hours RTO
+- Warm Standby: Seconds RPO, minutes RTO
+- Multi-Site Active/Active: Near-zero RPO/RTO (highest cost)
+
+**Implementation**
+- AWS Backup for centralized backup management
+- Aurora Global Database for cross-region replication
+- S3 Cross-Region Replication
+- Route 53 health checks and failover routing
+- Regular DR testing with CloudFormation/Terraform
+
+## Monitoring and Observability
+
+**CloudWatch**
+- Metrics: Standard (5 min) and detailed (1 min)
+- Alarms with SNS notifications
+- Logs Insights for log analysis
+- Dashboards for visualization
+
+**X-Ray**
+- Distributed tracing for microservices
+- Service map visualization
+- Trace annotations and metadata
+
+**AWS Config**
+- Resource inventory and change tracking
+- Compliance rules evaluation
+- Relationship tracking between resources
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/references/azure.md" bytes=15008 sha256=46ead97449fea0cfed34b446dd456c287ec9a1a5f50ffd2fe4bcc4d1f71bf036 codificacao=texto quebra_final=sim
+# Azure Architecture Reference
+
+Comprehensive guide for Azure services, patterns, and Cloud Adoption Framework implementation.
+
+## Sumário
+
+- [Cloud Adoption Framework](#cloud-adoption-framework)
+- [Azure Well-Architected Framework](#azure-well-architected-framework)
+- [Core Services Architecture](#core-services-architecture)
+- [Architecture Patterns](#architecture-patterns)
+- [Landing Zone Design](#landing-zone-design)
+- [Migration Strategies](#migration-strategies)
+- [Cost Optimization](#cost-optimization)
+- [Disaster Recovery](#disaster-recovery)
+- [Monitoring and Observability](#monitoring-and-observability)
+- [Identity and Access](#identity-and-access)
+
+## Cloud Adoption Framework
+
+### Framework Phases
+
+1. **Strategy**
+   - Define business justification
+   - Expected business outcomes
+   - Business case development
+   - First project prioritization
+
+2. **Plan**
+   - Digital estate assessment
+   - Initial organization alignment
+   - Skills readiness plan
+   - Cloud adoption plan
+
+3. **Ready**
+   - Azure landing zone setup
+   - Azure setup guide
+   - Migration readiness
+   - Best practices validation
+
+4. **Adopt (Migrate + Innovate)**
+   - Migration: Assess, migrate, optimize
+   - Innovate: Build cloud-native solutions
+   - Best practices and patterns
+
+5. **Govern**
+   - Methodology for governance
+   - Governance benchmark
+   - Initial governance foundation
+   - Mature governance evolution
+
+6. **Manage**
+   - Business commitments
+   - Operations baseline
+   - Platform and workload specialization
+
+## Azure Well-Architected Framework
+
+### Five Pillars
+
+1. **Cost Optimization**
+   - Azure Cost Management and Billing
+   - Reserved instances and Savings Plans
+   - Azure Hybrid Benefit
+   - Auto-scaling and right-sizing
+
+2. **Operational Excellence**
+   - Infrastructure as Code (ARM, Bicep, Terraform)
+   - Azure DevOps and GitHub Actions
+   - Azure Monitor and Application Insights
+   - Deployment slots and blue-green deployments
+
+3. **Performance Efficiency**
+   - Azure CDN and Front Door
+   - Auto-scaling (VMSS, App Service)
+   - Caching (Redis, CDN)
+   - Performance diagnostics
+
+4. **Reliability**
+   - Availability Zones and regions
+   - Azure Site Recovery
+   - Load Balancer and Traffic Manager
+   - Backup and disaster recovery
+
+5. **Security**
+   - Azure AD (Entra ID)
+   - Network Security Groups and Firewalls
+   - Azure Key Vault
+   - Microsoft Defender for Cloud
+
+## Core Services Architecture
+
+### Compute
+
+**Virtual Machines**
+- VM sizes: General (D-series), Compute (F-series), Memory (E-series), GPU (N-series)
+- Availability Sets (99.95% SLA)
+- Availability Zones (99.99% SLA)
+- VM Scale Sets for auto-scaling
+- Best practices: Use managed disks, enable accelerated networking, use proximity placement groups
+
+**App Service**
+- Web Apps, API Apps, Mobile Apps
+- Deployment slots for staging
+- Auto-scaling based on metrics or schedule
+- Supports .NET, Java, Node.js, Python, PHP, Ruby
+- Best practices: Use deployment slots, enable auto-scaling, use App Service Plan efficiently
+
+**Azure Functions**
+- Consumption Plan (serverless)
+- Premium Plan (VNet integration, no cold start)
+- Dedicated Plan (App Service Plan)
+- Durable Functions for orchestration
+- Best practices: Keep functions small, use Premium for production, implement retry policies
+
+**Azure Kubernetes Service (AKS)**
+- Managed Kubernetes control plane
+- Azure CNI or kubenet networking
+- Azure AD integration
+- Virtual nodes (Azure Container Instances)
+- Best practices: Use system node pools, enable autoscaling, implement network policies
+
+**Container Instances**
+- Serverless containers
+- Fast startup without infrastructure management
+- Best for batch jobs and burstable workloads
+
+**Azure Batch**
+- Large-scale parallel and HPC workloads
+- Auto-scaling compute nodes
+- Task scheduling and dependencies
+
+### Storage
+
+**Blob Storage**
+- Storage tiers: Hot, Cool, Archive
+- Access tiers: Premium, Standard
+- Lifecycle management policies
+- Immutable storage for compliance
+- Best practices: Use lifecycle policies, enable soft delete, implement versioning
+
+**Azure Files**
+- SMB and NFS file shares
+- Integration with Azure File Sync
+- Premium tier for high performance
+- Best practices: Use Premium for databases, implement snapshots
+
+**Disk Storage**
+- Managed Disks: Premium SSD, Standard SSD, Standard HDD, Ultra Disk
+- Disk encryption with Azure Disk Encryption
+- Snapshots and incremental backups
+- Best practices: Use Premium SSD for production, enable encryption
+
+**Data Lake Storage Gen2**
+- Hierarchical namespace for big data
+- Built on Blob Storage
+- Integration with Azure Synapse and Databricks
+- Best practices: Enable hierarchical namespace, use lifecycle policies
+
+**Azure NetApp Files**
+- Enterprise-grade NFS and SMB shares
+- High performance and low latency
+- Snapshots and data protection
+
+### Database
+
+**Azure SQL Database**
+- Serverless and provisioned compute
+- Hyperscale for up to 100TB
+- Elastic pools for multiple databases
+- Auto-tuning and intelligent insights
+- Best practices: Use serverless for dev/test, enable geo-replication
+
+**Azure SQL Managed Instance**
+- Near 100% compatibility with SQL Server
+- VNet integration for isolation
+- Native virtual network implementation
+- Best practices: Use for lift-and-shift migrations
+
+**Cosmos DB**
+- Multi-model NoSQL database
+- Global distribution with multi-master
+- Consistency levels: Strong, Bounded staleness, Session, Consistent prefix, Eventual
+- APIs: SQL, MongoDB, Cassandra, Gremlin, Table
+- Best practices: Choose appropriate consistency, partition key design critical
+
+**Azure Database for PostgreSQL/MySQL/MariaDB**
+- Flexible Server (newer) vs Single Server (legacy)
+- High availability with zone redundancy
+- Read replicas for scaling
+- Best practices: Use Flexible Server, enable HA, implement connection pooling
+
+**Azure Cache for Redis**
+- In-memory caching
+- Clustering for scalability
+- Geo-replication for disaster recovery
+- Best practices: Use Premium tier for production, enable persistence
+
+### Networking
+
+**Virtual Network (VNet)**
+- CIDR planning (avoid overlaps)
+- Subnets with Network Security Groups
+- Service endpoints and Private Link
+- VNet peering for connectivity
+- Best practices: Plan IP address space, use NSGs, implement Private Link
+
+**Azure Load Balancer**
+- Layer 4 load balancing
+- Standard SKU (zone-redundant, SLA)
+- Health probes and distribution algorithms
+- Best practices: Use Standard SKU, configure health probes
+
+**Application Gateway**
+- Layer 7 load balancing
+- WAF (Web Application Firewall)
+- URL-based routing and SSL termination
+- Best practices: Enable WAF, use autoscaling
+
+**Azure Front Door**
+- Global load balancing and CDN
+- WAF at edge
+- Anycast for low latency
+- Best practices: Use for global applications, enable caching
+
+**VPN Gateway and ExpressRoute**
+- Site-to-Site VPN for encrypted connectivity
+- ExpressRoute for private, dedicated connection
+- Virtual WAN for global transit network
+- Best practices: Use ExpressRoute for production, implement redundancy
+
+**Azure Firewall**
+- Managed firewall service
+- Application and network rules
+- Threat intelligence
+- Best practices: Use in hub-spoke topology, enable DNS proxy
+
+**Azure Private Link**
+- Private connectivity to Azure services
+- No public internet exposure
+- Available for PaaS services
+- Best practices: Use for all PaaS services in production
+
+### Security and Identity
+
+**Azure Active Directory (Microsoft Entra ID)**
+- Identity and access management
+- Conditional Access policies
+- Multi-factor authentication
+- B2B and B2C scenarios
+- Best practices: Enable MFA, use Conditional Access, implement PIM
+
+**Azure Key Vault**
+- Secrets, keys, and certificates management
+- Hardware Security Module (HSM) backed
+- Soft delete and purge protection
+- Best practices: Enable soft delete, use RBAC, implement Private Link
+
+**Microsoft Defender for Cloud**
+- Security posture management
+- Threat protection for hybrid workloads
+- Regulatory compliance dashboard
+- Just-in-time VM access
+- Best practices: Enable enhanced security, implement recommendations
+
+**Azure Policy**
+- Governance and compliance at scale
+- Built-in and custom policies
+- Deny, audit, append effects
+- Best practices: Assign at management group level, test before enforce
+
+**Azure Sentinel**
+- Cloud-native SIEM and SOAR
+- AI-powered threat detection
+- Integration with Microsoft 365, third-party tools
+- Best practices: Enable data connectors, create custom analytics rules
+
+## Architecture Patterns
+
+### High Availability
+
+**Zone-Redundant Pattern**
+```
+Azure Front Door (global)
+    |
+    v
+Application Gateway (zone-redundant)
+    |
+    v
+VM Scale Set (across availability zones)
+    |
+    v
+Azure SQL Database (zone-redundant)
+```
+
+**Multi-Region Pattern**
+```
+Azure Traffic Manager (DNS-based routing)
+    |
+    ├── Region 1: App Service + SQL Database (primary)
+    └── Region 2: App Service + SQL Database (geo-replica)
+```
+
+### Hub-Spoke Topology
+
+```
+Hub VNet
+├── Azure Firewall
+├── VPN Gateway
+└── Shared Services
+    |
+    ├── Spoke VNet 1 (Production)
+    ├── Spoke VNet 2 (Development)
+    └── Spoke VNet 3 (DMZ)
+```
+
+### Serverless Architecture
+
+**Event-Driven Pattern**
+```
+Event Grid -> Azure Functions -> Cosmos DB
+                    |
+                    v
+              Service Bus -> Functions (processing)
+```
+
+**API-First Pattern**
+```
+API Management
+    |
+    ├── Function App 1 (auth)
+    ├── Function App 2 (business logic)
+    └── Function App 3 (data access)
+```
+
+### Microservices on Azure
+
+**AKS-Based**
+```
+Azure Front Door
+    |
+    v
+Application Gateway + WAF
+    |
+    v
+AKS (multiple microservices)
+    |
+    ├── Cosmos DB (microservice A)
+    ├── SQL Database (microservice B)
+    └── Service Bus (async communication)
+```
+
+**Container Apps Pattern**
+```
+Azure Container Apps
+├── Dapr for state management
+├── KEDA for event-driven scaling
+└── Azure Monitor for observability
+```
+
+### Data Platform
+
+```
+Data Sources
+    |
+    v
+Event Hubs / IoT Hub
+    |
+    v
+Stream Analytics (real-time processing)
+    |
+    v
+Data Lake Storage Gen2
+    |
+    v
+Azure Synapse Analytics
+    |
+    v
+Power BI (visualization)
+```
+
+## Landing Zone Design
+
+### Enterprise-Scale Landing Zone
+
+**Management Group Hierarchy**
+```
+Tenant Root Group
+├── Platform
+│   ├── Management (monitoring, automation)
+│   ├── Connectivity (hub networks, VPN)
+│   └── Identity (domain controllers)
+└── Landing Zones
+    ├── Corp (internal workloads)
+    └── Online (internet-facing workloads)
+```
+
+**Network Topology**
+```
+Hub VNet (Connectivity subscription)
+├── Azure Firewall
+├── VPN Gateway
+├── ExpressRoute Gateway
+└── Bastion
+
+Spoke VNets (Workload subscriptions)
+├── Production VNet
+├── Staging VNet
+└── Development VNet
+```
+
+**Governance**
+- Azure Policy for compliance
+- Management groups for hierarchy
+- RBAC assignments at appropriate scope
+- Resource tags for cost allocation
+- Azure Blueprints for repeatable deployments
+
+## Migration Strategies
+
+### Azure Migrate
+
+1. **Assess**
+   - Discovery with Azure Migrate appliance
+   - Dependency analysis
+   - Performance-based sizing
+   - Cost estimation
+
+2. **Migrate**
+   - Azure Migrate: Server Migration (agentless)
+   - Database Migration Service
+   - App Service Migration Assistant
+   - Data Box for large data transfers
+
+3. **Optimize**
+   - Right-sizing recommendations
+   - Reserved instances
+   - Azure Hybrid Benefit
+
+### Migration Patterns
+
+**Rehost**: Azure Migrate for VMs
+**Replatform**: App Service, Azure SQL Database
+**Refactor**: Container Apps, AKS, Functions
+**Rebuild**: Azure-native services (Cosmos DB, Cognitive Services)
+
+## Cost Optimization
+
+### Compute Savings
+- Azure Reserved Instances (1-year or 3-year, up to 72% savings)
+- Azure Savings Plans for Compute (up to 65% savings)
+- Spot VMs for fault-tolerant workloads (up to 90% savings)
+- Azure Hybrid Benefit (use existing Windows Server/SQL licenses)
+- Auto-shutdown for dev/test VMs
+
+### Storage Savings
+- Blob Storage lifecycle policies (Hot -> Cool -> Archive)
+- Azure Files: Standard tier for general use
+- Managed Disks: Standard SSD instead of Premium if possible
+- Delete unused snapshots and disks
+
+### Database Savings
+- Serverless tier for Azure SQL Database
+- Reserved capacity for Cosmos DB
+- DTU model vs vCore (choose based on workload)
+- Pause Azure Synapse when not in use
+
+### Monitoring
+- Azure Cost Management + Billing
+- Cost alerts and budgets
+- Azure Advisor recommendations
+- Resource tagging for cost allocation
+
+## Disaster Recovery
+
+### Azure Site Recovery
+
+**VM Replication**
+- Azure to Azure replication
+- On-premises to Azure (VMware, Hyper-V, physical)
+- RPO: 30 seconds to a few minutes
+- Automated failover and failback
+
+**Recovery Plans**
+- Multi-tier application recovery
+- Customizable scripts and manual actions
+- Integration with Azure Automation
+
+### Backup Strategies
+
+**Azure Backup**
+- VM backups (application-consistent)
+- SQL Server and SAP HANA in Azure VMs
+- Azure Files backup
+- Cross-region restore
+
+**Database Backup**
+- SQL Database: Automated backups (7-35 days)
+- Cosmos DB: Continuous backup (30 days)
+- Long-term retention policies
+
+### High Availability
+
+**RTO/RPO Targets**
+- Active-Active: Multi-region with Traffic Manager (near-zero)
+- Active-Passive: Geo-replication with failover (minutes)
+- Backup and Restore: Azure Backup (hours)
+
+## Monitoring and Observability
+
+### Azure Monitor
+
+**Components**
+- Metrics: Time-series data (1-minute resolution)
+- Logs: Log Analytics workspace for queries (KQL)
+- Alerts: Metric, log, and activity log alerts
+- Dashboards: Custom visualizations
+
+**Application Insights**
+- APM for web applications
+- Distributed tracing
+- Live Metrics Stream
+- Smart detection and anomaly detection
+- Best practices: Instrument all applications, set up availability tests
+
+### Log Analytics
+
+**KQL Queries**
+```kusto
+// Performance analysis
+Perf
+| where CounterName == "% Processor Time"
+| summarize avg(CounterValue) by bin(TimeGenerated, 5m), Computer
+| render timechart
+
+// Failed requests
+requests
+| where success == false
+| summarize count() by resultCode, bin(timestamp, 1h)
+```
+
+**Workbooks**
+- Interactive reports
+- Parameterized queries
+- Combining metrics and logs
+
+## Identity and Access
+
+### Azure AD Best Practices
+
+- Enable MFA for all users
+- Use Conditional Access policies
+- Implement Privileged Identity Management (PIM)
+- Regular access reviews
+- Break-glass accounts
+
+### RBAC Design
+
+**Built-in Roles**
+- Owner: Full access including RBAC
+- Contributor: Full access except RBAC
+- Reader: Read-only access
+- Custom roles for specific needs
+
+**Scope Hierarchy**
+```
+Management Group (highest)
+    |
+Subscription
+    |
+Resource Group
+    |
+Resource (lowest)
+```
+
+Best practices: Assign at highest appropriate scope, use groups not individual users, apply least privilege
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/references/cost.md" bytes=16471 sha256=13f3306df99241065c412c352f9d99cc1202363e29fa929c7c0ac020805af192 codificacao=texto quebra_final=sim
+# Cloud Cost Optimization Reference
+
+Comprehensive guide for cloud cost optimization including reserved instances, spot/preemptible, right-sizing, and FinOps practices.
+
+## Sumário
+
+- [FinOps Framework](#finops-framework)
+- [Compute Cost Optimization](#compute-cost-optimization)
+- [Storage Cost Optimization](#storage-cost-optimization)
+- [Network Cost Optimization](#network-cost-optimization)
+- [Serverless Cost Optimization](#serverless-cost-optimization)
+- [Cost Allocation and Tagging](#cost-allocation-and-tagging)
+- [Automation and Governance](#automation-and-governance)
+- [Cost Metrics and KPIs](#cost-metrics-and-kpis)
+- [Quick Wins Checklist](#quick-wins-checklist)
+
+## FinOps Framework
+
+### FinOps Principles
+
+1. **Teams need to collaborate** - Finance, engineering, and business work together
+2. **Everyone takes ownership** - Decentralized cost responsibility
+3. **A centralized team drives FinOps** - Center of excellence for best practices
+4. **Reports should be accessible and timely** - Real-time visibility
+5. **Decisions are driven by business value** - Cost per business outcome
+6. **Take advantage of variable cost model** - Scale up and down as needed
+
+### FinOps Lifecycle
+
+```
+      Inform
+         |
+    +---------+
+    |         |
+    v         v
+ Optimize --> Operate
+    ^         |
+    |         |
+    +---------+
+```
+
+**Inform Phase**
+- Visibility into cloud spend
+- Allocation and showback
+- Benchmarking and forecasting
+
+**Optimize Phase**
+- Rate optimization (RIs, savings plans)
+- Usage optimization (right-sizing)
+- Architectural optimization
+
+**Operate Phase**
+- Continuous improvement
+- Automation and governance
+- Anomaly detection
+
+## Compute Cost Optimization
+
+### Reserved Instances / Savings Plans
+
+**AWS Savings Plans**
+
+| Type | Flexibility | Savings |
+|------|-------------|---------|
+| Compute Savings Plans | Any EC2, Fargate, Lambda | Up to 66% |
+| EC2 Instance Savings Plans | Specific instance family, region | Up to 72% |
+| Reserved Instances | Specific instance type, AZ | Up to 72% |
+
+**Commitment Strategy**
+```
+Baseline (always-on): 1-year or 3-year Savings Plans
+Variable (predictable): Scheduled Reserved Instances
+Spiky (unpredictable): On-Demand + Spot
+```
+
+**Azure Reservations**
+```
+# Azure CLI - Purchase reservation
+az reservations reservation-order purchase \
+  --sku Standard_D2s_v3 \
+  --term P1Y \
+  --billing-scope /subscriptions/{subscription-id} \
+  --quantity 10 \
+  --applied-scope-type Shared
+```
+
+**GCP Committed Use Discounts**
+- Resource-based: Specific vCPUs and memory
+- Spend-based: Dollar commitment for flexibility
+- 1-year (37% discount) or 3-year (55% discount)
+
+### Spot/Preemptible Instances
+
+**When to Use Spot**
+- Batch processing and analytics
+- CI/CD build agents
+- Stateless web servers (with auto-scaling)
+- Machine learning training
+- Development and testing environments
+
+**AWS Spot Best Practices**
+```yaml
+# EC2 Auto Scaling with Spot
+MixedInstancesPolicy:
+  InstancesDistribution:
+    OnDemandBaseCapacity: 2
+    OnDemandPercentageAboveBaseCapacity: 20
+    SpotAllocationStrategy: capacity-optimized
+  LaunchTemplate:
+    Overrides:
+      - InstanceType: m5.large
+      - InstanceType: m5a.large
+      - InstanceType: m4.large
+      - InstanceType: r5.large
+```
+
+**Spot Interruption Handling**
+```java
+// Aviso de interrupção spot (AWS) via IMDSv2: token de sessão + endpoint spot/instance-action.
+// 404 = nenhuma ação agendada; 200 = interrupção em ~2 minutos → iniciar encerramento gracioso.
+static final URI IMDS = URI.create("http://169.254.169.254/latest/");
+static final HttpClient CLIENTE = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
+
+static boolean interrupcaoAgendada() throws IOException, InterruptedException {
+    var pedidoToken = HttpRequest.newBuilder(IMDS.resolve("api/token"))
+            .header("X-aws-ec2-metadata-token-ttl-seconds", "60")
+            .timeout(Duration.ofSeconds(2))
+            .PUT(HttpRequest.BodyPublishers.noBody()).build();
+    String token = CLIENTE.send(pedidoToken, HttpResponse.BodyHandlers.ofString()).body();
+
+    var consulta = HttpRequest.newBuilder(IMDS.resolve("meta-data/spot/instance-action"))
+            .header("X-aws-ec2-metadata-token", token)
+            .timeout(Duration.ofSeconds(2)).GET().build();
+    return CLIENTE.send(consulta, HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+}
+
+// Agendado a cada 5 s; ao detectar, a aplicação para de aceitar trabalho, drena com prazo < 2 min e
+// não confirma mensagens não concluídas (ver `EncerramentoControlado` em `mensageria-sqs-kafka/assets/exemplos/`, se presente).
+```
+
+Em Kubernetes, prefira o **AWS Node Termination Handler** (ou equivalente do provedor), que drena o nó e
+dispara o `preStop`/SIGTERM dos pods; a aplicação só precisa de encerramento gracioso correto.
+
+**GCP Preemptible/Spot VMs**
+```hcl
+# Terraform - GCP Spot VM
+resource "google_compute_instance" "spot" {
+  name         = "spot-instance"
+  machine_type = "n2-standard-4"
+
+  scheduling {
+    preemptible                 = true
+    automatic_restart           = false
+    provisioning_model          = "SPOT"
+    instance_termination_action = "STOP"
+  }
+}
+```
+
+### Right-Sizing
+
+**Analysis Process**
+1. Collect metrics (CPU, memory, network, disk I/O)
+2. Identify idle or underutilized resources
+3. Recommend appropriate instance size
+4. Implement changes during maintenance windows
+5. Monitor and iterate
+
+**AWS Compute Optimizer**
+```bash
+# Enable Compute Optimizer
+aws compute-optimizer update-enrollment-status \
+  --status Active \
+  --include-member-accounts
+
+# Get recommendations
+aws compute-optimizer get-ec2-instance-recommendations \
+  --filters name=Finding,values=OVER_PROVISIONED
+```
+
+**Right-Sizing Thresholds**
+| Metric | Underutilized | Optimal | Overutilized |
+|--------|---------------|---------|--------------|
+| CPU | <20% avg | 40-60% avg | >80% avg |
+| Memory | <30% avg | 50-70% avg | >85% avg |
+| Network | <10% capacity | Variable | >80% capacity |
+
+**Azure Advisor Recommendations**
+```bash
+# Get cost recommendations
+az advisor recommendation list \
+  --category Cost \
+  --query "[?impact=='High']"
+```
+
+## Storage Cost Optimization
+
+### Object Storage Tiering
+
+**AWS S3 Storage Classes**
+```
+S3 Standard
+    |
+    | (30 days)
+    v
+S3 Standard-IA
+    |
+    | (90 days)
+    v
+S3 Glacier Instant Retrieval
+    |
+    | (180 days)
+    v
+S3 Glacier Deep Archive
+```
+
+**Lifecycle Policy Example**
+```json
+{
+  "Rules": [
+    {
+      "ID": "OptimizeCosts",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "logs/" },
+      "Transitions": [
+        { "Days": 30, "StorageClass": "STANDARD_IA" },
+        { "Days": 90, "StorageClass": "GLACIER" },
+        { "Days": 365, "StorageClass": "DEEP_ARCHIVE" }
+      ],
+      "Expiration": { "Days": 730 }
+    }
+  ]
+}
+```
+
+**S3 Intelligent-Tiering**
+- Automatic tiering based on access patterns
+- No retrieval fees
+- Small monitoring fee per object
+- Best for unpredictable access patterns
+
+### Block Storage Optimization
+
+**EBS Volume Selection**
+| Type | Use Case | $/GB/month |
+|------|----------|------------|
+| gp3 | General purpose | $0.08 |
+| gp2 | Legacy (migrate to gp3) | $0.10 |
+| io2 | High IOPS databases | $0.125+ |
+| st1 | Throughput (big data) | $0.045 |
+| sc1 | Cold archives | $0.015 |
+
+**gp3 Migration (20% savings)**
+```bash
+# Modify EBS volume from gp2 to gp3
+aws ec2 modify-volume \
+  --volume-id vol-12345678 \
+  --volume-type gp3 \
+  --iops 3000 \
+  --throughput 125
+```
+
+### Database Storage
+
+**Aurora Storage Optimization**
+- Pay only for storage used (auto-scaling)
+- No pre-provisioning required
+- 10GB increments up to 128TB
+
+**DynamoDB Capacity Modes**
+| Mode | Best For | Pricing |
+|------|----------|---------|
+| On-Demand | Unpredictable traffic | Pay per request |
+| Provisioned | Steady traffic | Pay per capacity unit |
+| Provisioned + Auto Scaling | Variable but predictable | Lower cost than on-demand |
+
+## Network Cost Optimization
+
+### Data Transfer Costs
+
+**AWS Data Transfer Pricing**
+```
+Inbound: Free
+Same AZ: Free
+Cross-AZ: $0.01/GB each direction
+Same Region (via public IP): $0.01/GB
+Cross-Region: $0.02/GB
+Internet Egress: $0.09/GB (first 10TB)
+```
+
+**Optimization Strategies**
+1. Keep traffic within same AZ when possible
+2. Use VPC endpoints for AWS services
+3. Use CloudFront for cacheable content
+4. Compress data before transfer
+5. Use regional rather than global services
+
+**VPC Endpoints (Avoid NAT Gateway)**
+```hcl
+# Gateway endpoint (gratuito para S3 e DynamoDB; CUS-NAT-01), anexado às route tables privadas
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.us-east-1.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = aws_route_table.private[*].id
+}
+
+# Interface endpoint: custo fixo por hora e por AZ; só compensa quando o volume que passaria pelo NAT é maior
+# que esse custo (ver custo-por-servico.md, seção "NAT × endpoint")
+resource "aws_vpc_endpoint" "ecr" {
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.us-east-1.ecr.api"
+  vpc_endpoint_type = "Interface"
+}
+```
+
+### CDN Optimization
+
+**CloudFront Cost Savings**
+- Lower data transfer rates than direct from origin
+- Cache hit ratio optimization (target >90%)
+- Use Origin Shield to reduce origin load
+- Compress objects (Gzip/Brotli)
+
+```yaml
+# CloudFront cache optimization
+CacheBehaviors:
+  - PathPattern: "/static/*"
+    CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6  # CachingOptimized
+    Compress: true
+    TTL:
+      DefaultTTL: 86400
+      MaxTTL: 31536000
+```
+
+## Serverless Cost Optimization
+
+### Lambda Optimization
+
+**Memory/CPU Tuning**
+Use o [AWS Lambda Power Tuning](https://github.com/alexcasalboni/aws-lambda-power-tuning) para medir custo ×
+duração por configuração de memória. Exemplo **ilustrativo** de resultado (os números dependem da função e da
+região — meça a sua):
+
+| Memória | Custo por invocação | Duração |
+|---|---|---|
+| 128 MB | $0.000021 | 3200 ms |
+| 256 MB | $0.000025 | 1600 ms |
+| 512 MB | $0.000031 | 800 ms |
+| 1024 MB | $0.000042 | 450 ms |
+
+Neste exemplo 512 MB equilibra custo e latência. Em Java, considere também **SnapStart** e o tempo de
+inicialização (cold start) na escolha.
+
+**Cost Reduction Strategies**
+1. Right-size memory allocation
+2. Minimize cold starts (provisioned concurrency for critical paths)
+3. Use ARM64 (Graviton2) - 20% cheaper
+4. Optimize package size for faster cold starts
+5. Use Lambda Layers for shared dependencies
+
+**Graviton2 Migration**
+```yaml
+# SAM template with ARM64
+Resources:
+  MyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.11
+      Architectures:
+        - arm64  # 20% cost savings
+```
+
+### Container Optimization
+
+**Fargate Pricing Optimization**
+```
+# Fargate Spot: Up to 70% discount
+# Use for fault-tolerant workloads
+
+ECS Service:
+  CapacityProviderStrategy:
+    - CapacityProvider: FARGATE_SPOT
+      Weight: 4
+    - CapacityProvider: FARGATE
+      Weight: 1
+      Base: 2  # Minimum on-demand tasks
+```
+
+**Right-Size Container Resources**
+```yaml
+# Analyze actual usage with Container Insights
+resources:
+  requests:
+    memory: "256Mi"  # Based on p95 usage + 20% buffer
+    cpu: "100m"      # Based on p95 usage + 20% buffer
+  limits:
+    memory: "512Mi"  # 2x requests for burst
+    cpu: "500m"
+```
+
+## Cost Allocation and Tagging
+
+### Tagging Strategy
+
+**Required Tags**
+```yaml
+# Terraform - tags de alocação de custo (AWS-TAG-01: servico, time, ambiente; sem default para forçar o preenchimento)
+variable "required_tags" {
+  type = object({
+    servico  = string
+    time     = string
+    ambiente = string
+  })
+  # centro-de-custo e managed-by são tags opcionais do foundry (fora do registro)
+}
+
+resource "aws_instance" "example" {
+  ami           = data.aws_ami.latest.id
+  instance_type = "t3.medium"
+  tags          = var.required_tags
+}
+```
+
+**Tag Enforcement**
+```json
+// AWS SCP - Deny untagged resources
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyUntaggedEC2",
+      "Effect": "Deny",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:*:*:instance/*",
+      "Condition": {
+        "Null": {
+          "aws:RequestTag/cost-center": "true"
+        }
+      }
+    }
+  ]
+}
+```
+
+### Cost Allocation Reports
+
+**AWS Cost and Usage Report**
+```bash
+# Enable detailed billing reports
+aws cur put-report-definition \
+  --report-definition '{
+    "ReportName": "detailed-cost-report",
+    "TimeUnit": "HOURLY",
+    "Format": "Parquet",
+    "Compression": "Parquet",
+    "S3Bucket": "my-billing-bucket",
+    "S3Region": "us-east-1",
+    "AdditionalArtifacts": ["ATHENA"]
+  }'
+```
+
+**Athena Queries for Analysis**
+```sql
+-- Cost by service and tag
+SELECT
+  line_item_product_code as service,
+  resource_tags_user_cost_center as cost_center,
+  SUM(line_item_unblended_cost) as cost
+FROM cost_report
+WHERE month = '2024-01'
+GROUP BY 1, 2
+ORDER BY 3 DESC;
+
+-- Unused Reserved Instances
+SELECT
+  reservation_reservation_a_r_n,
+  reservation_unused_quantity,
+  reservation_unused_normalized_unit_quantity
+FROM cost_report
+WHERE reservation_unused_quantity > 0;
+```
+
+## Automation and Governance
+
+### Automated Cost Controls
+
+**AWS Budgets with Actions**
+```yaml
+# CloudFormation - Budget with auto-stop
+Resources:
+  MonthlyCostBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: monthly-cost-limit
+        BudgetLimit:
+          Amount: 10000
+          Unit: USD
+        TimeUnit: MONTHLY
+        BudgetType: COST
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: finance@company.com
+```
+
+**Scheduled Scaling (Dev/Test)**
+```yaml
+# Stop non-prod resources nights/weekends
+Resources:
+  ScaleDownSchedule:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !Ref DevASG
+      DesiredCapacity: 0
+      Recurrence: "0 20 * * MON-FRI"  # 8 PM weekdays
+
+  ScaleUpSchedule:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      AutoScalingGroupName: !Ref DevASG
+      DesiredCapacity: 3
+      Recurrence: "0 8 * * MON-FRI"   # 8 AM weekdays
+```
+
+### Cost Anomaly Detection
+
+**AWS Cost Anomaly Detection**
+```bash
+# Create anomaly monitor
+aws ce create-anomaly-monitor \
+  --anomaly-monitor '{
+    "MonitorName": "ServiceMonitor",
+    "MonitorType": "DIMENSIONAL",
+    "MonitorDimension": "SERVICE"
+  }'
+
+# Create anomaly subscription
+aws ce create-anomaly-subscription \
+  --anomaly-subscription '{
+    "SubscriptionName": "CostAlerts",
+    "MonitorArnList": ["arn:aws:ce::123456789:anomalymonitor/abc123"],
+    "Subscribers": [{"Type": "EMAIL", "Address": "alerts@company.com"}],
+    "Threshold": 100
+  }'
+```
+
+## Cost Metrics and KPIs
+
+### Key Metrics
+
+| Metric | Formula | Target |
+|--------|---------|--------|
+| Unit Cost | Total Cost / Business Metric | Decreasing |
+| Coverage | Reserved Hours / Total Hours | >70% |
+| Utilization | Used Reserved Hours / Purchased | >80% |
+| Waste | Idle Resource Cost / Total Cost | <10% |
+| Forecast Accuracy | Actual / Forecasted | 90-110% |
+
+### Dashboard Example
+
+```sql
+-- Cost efficiency dashboard metrics
+WITH metrics AS (
+  SELECT
+    date_trunc('month', usage_date) as month,
+    SUM(cost) as total_cost,
+    SUM(CASE WHEN reservation_arn IS NOT NULL THEN cost END) as reserved_cost,
+    COUNT(DISTINCT user_id) as active_users
+  FROM cloud_costs
+  GROUP BY 1
+)
+SELECT
+  month,
+  total_cost,
+  reserved_cost / total_cost as reservation_coverage,
+  total_cost / active_users as cost_per_user
+FROM metrics;
+```
+
+## Quick Wins Checklist
+
+**Immediate Savings (This Week)**
+- [ ] Delete unused EBS volumes and snapshots
+- [ ] Terminate stopped EC2 instances not needed
+- [ ] Remove unused Elastic IPs
+- [ ] Delete unused load balancers
+- [ ] Review and delete old AMIs
+
+**Short-Term (This Month)**
+- [ ] Right-size underutilized instances
+- [ ] Migrate gp2 volumes to gp3
+- [ ] Implement S3 lifecycle policies
+- [ ] Enable S3 Intelligent-Tiering
+- [ ] Schedule dev/test environments
+
+**Medium-Term (This Quarter)**
+- [ ] Purchase Savings Plans for baseline
+- [ ] Implement Spot for fault-tolerant workloads
+- [ ] Set up cost allocation tags
+- [ ] Enable Cost Anomaly Detection
+- [ ] Establish FinOps practices
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/references/custo-por-servico.md" bytes=7215 sha256=1d0ce7d4a116aab13b0261f94b7c6c5555cc0dcf54119e86399257430ee33b9f codificacao=texto quebra_final=sim
+# Custo no repositório de um serviço (AWS)
+
+Leia este arquivo ao revisar ou reduzir o custo AWS do repositório de um serviço: Terraform (IaC) e manifests Kubernetes. A pergunta aqui é "o que neste repositório gera custo sem teto?". Visão ampla de FinOps, savings plans, spot, CDN e multi-cloud: [cost.md](cost.md); não é repetida aqui.
+
+As regras `CUS-*` são definidas em [checklist-custo](../../revisao-de-codigo-java/references/checklist-custo.md); este arquivo ensina a correção.
+
+## Retenção de logs
+
+`CUS-RET-01`. Log group sem `retention_in_days` guarda tudo para sempre, e a cobrança de armazenamento só cresce. Log group criado implicitamente (Lambda, ECS) também não tem retenção: declare o recurso no IaC. Log em DEBUG em produção aumenta a ingestão, que é a parte mais cara: mantenha INFO e suba o nível só durante a investigação.
+
+```hcl
+# Antes: sem retenção, os logs ficam para sempre
+resource "aws_cloudwatch_log_group" "app" {
+  name = "/ecs/pedidos"
+}
+
+# Depois: retenção por ambiente (valor maior só quando a norma exigir)
+resource "aws_cloudwatch_log_group" "app" {
+  name              = "/ecs/pedidos"
+  retention_in_days = var.ambiente == "prod" ? 90 : 14
+  tags              = local.tags_custo
+}
+```
+
+## Lifecycle de S3 e ECR
+
+`CUS-LIF-01`. Bucket de logs, temporários e artefatos precisa expirar objetos; repositório ECR acumula uma imagem por build. Bucket de dado de negócio com retenção legal declarada não entra aqui (a proteção do bucket é `AWS-S3-01`).
+
+```hcl
+# Antes: bucket de logs de acesso sem lifecycle (cresce sem limite)
+resource "aws_s3_bucket" "logs" {
+  bucket = "pedidos-logs-acesso"
+}
+
+# Depois: transição para classe barata e expiração
+resource "aws_s3_bucket_lifecycle_configuration" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  rule {
+    id     = "expira-logs"
+    status = "Enabled"
+    filter {}
+
+    transition {
+      days          = 30
+      storage_class = "STANDARD_IA"
+    }
+    expiration {
+      days = 180
+    }
+    # Uploads multipart abandonados também geram custo
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
+# ECR: manter só as últimas N imagens
+resource "aws_ecr_lifecycle_policy" "app" {
+  repository = aws_ecr_repository.app.name
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Mantém as 20 últimas imagens"
+      selection = {
+        tagStatus   = "any"
+        countType   = "imageCountMoreThan"
+        countNumber = 20
+      }
+      action = { type = "expire" }
+    }]
+  })
+}
+```
+
+## Teto de escala
+
+`CUS-ESC-01`. Autoscaling sem teto transforma um pico (ou um loop de retry) em fatura e derruba o downstream. O teto sai da conta contra o recurso mais escasso: conexões do banco por réplica (`DAD-POL-01`), quota de API externa e bulkheads (`RES-BLK-01`). Serviço de réplicas fixas não tem autoscaling e não entra na regra.
+
+```yaml
+# Antes (HPA): maxReplicas é obrigatório, então o erro é o valor sem conta,
+# copiado de outro serviço
+spec:
+  minReplicas: 2
+  maxReplicas: 50
+
+# Antes (KEDA ScaledObject): sem maxReplicaCount o teto implícito é 100
+spec:
+  minReplicaCount: 2
+
+# Depois: teto vindo da conta (pool de 10 conexões x 8 réplicas = 80 de 100 do banco)
+spec:
+  minReplicas: 2
+  maxReplicas: 8
+```
+
+```hcl
+# Antes: alvo de autoscaling sem max_capacity coerente
+# Depois: max_capacity vindo da mesma conta contra o downstream
+resource "aws_appautoscaling_target" "app" {
+  service_namespace  = "ecs"
+  resource_id        = "service/${var.cluster}/${var.servico}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  min_capacity       = 2
+  max_capacity       = 8 # 8 réplicas x 10 conexões = 80, abaixo do limite do banco
+}
+```
+
+## NAT × endpoint
+
+`CUS-NAT-01`. Todo byte de S3 ou DynamoDB que sai de subnet privada via NAT Gateway paga processamento por GB. O gateway endpoint para esses dois serviços é gratuito. Interface endpoint (outros serviços, como SQS ou ECR) tem custo fixo por hora e por AZ: só compensa quando o volume pelo NAT é maior que esse custo (veja a seção de custos de rede em [cost.md](cost.md)).
+
+```hcl
+# Antes: S3 e DynamoDB saem pela rota do NAT
+# Depois: gateway endpoint gratuito, anexado às route tables privadas
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.principal.id
+  service_name      = "com.amazonaws.${var.regiao}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = aws_route_table.privadas[*].id
+}
+
+resource "aws_vpc_endpoint" "dynamodb" {
+  vpc_id            = aws_vpc.principal.id
+  service_name      = "com.amazonaws.${var.regiao}.dynamodb"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = aws_route_table.privadas[*].id
+}
+```
+
+## Right-sizing
+
+`CUS-RSZ-01`. `requests` de CPU e memória definem a reserva paga no nó. Dimensione pelo p95 medido mais uma margem (por exemplo 20%), com Container Insights ou Prometheus, e revise depois de um ensaio de carga (`CRG-GER-01` e `CRG-PCT-01` dizem como medir). A presença de `requests` e `limits` é `JVM-RES-01`; a coerência entre o limite de memória e o heap da JVM é `JVM-MEM-01`. Serviço novo pode começar com valor declarado, desde que a revisão fique marcada.
+
+```yaml
+# Antes: valor "de segurança" sem medição
+resources:
+  requests:
+    cpu: "2"
+    memory: 4Gi
+
+# Depois: p95 medido em 14 dias (CPU 350m, memória 900Mi) + 20% de margem
+resources:
+  requests:
+    cpu: 420m      # p95 350m x 1,2
+    memory: 1080Mi # p95 900Mi x 1,2
+```
+
+## Volumes gp3
+
+`CUS-EBS-01`. `gp3` custa menos que `gp2` por GB e permite IOPS e throughput independentes do tamanho. A migração é online (seção de block storage em [cost.md](cost.md)).
+
+```hcl
+# Antes
+resource "aws_ebs_volume" "dados" {
+  availability_zone = var.az
+  size              = 100
+  type              = "gp2"
+}
+
+# Depois
+resource "aws_ebs_volume" "dados" {
+  availability_zone = var.az
+  size              = 100
+  type              = "gp3"
+}
+```
+
+## Ambientes não produtivos
+
+`CUS-NPR-01`. `dev` e `hml` ligados 24x7 pagam horas sem uso. Desligue ou escale a zero fora do expediente (EventBridge Scheduler, KEDA cron) ou use ambiente efêmero por PR. Receita pronta de parada agendada: seção de automação e governança em [cost.md](cost.md).
+
+## Graviton / ARM64
+
+Recomendação sem regra (não é verificável só pelo diff): instâncias Graviton e imagens `linux/arm64` custam menos por unidade de desempenho. Antes de adotar: gerar imagem multi-arch (`docker buildx`), conferir dependências nativas (JNI, bibliotecas com binário) e comparar o p95 em ensaio. Para Lambda, veja [cost.md](cost.md).
+
+## Como medir
+
+- Custo por serviço e ambiente no Cost Explorer filtrado por tag de alocação (`AWS-TAG-01`).
+- Budget com alerta por conta e por tag, para o desvio aparecer antes da fatura.
+- Custo por requisição (gasto do serviço dividido pelo volume do período): se o custo sobe sem o volume, há desperdício.
+- Bytes processados pelo NAT Gateway antes e depois do endpoint.
+- Comparação do p95 de uso com os `requests` para o right-sizing.
+
+Compra de savings plan, reserva e política de spot da conta são decisões financeiras fora do diff do serviço: [cost.md](cost.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/references/gcp.md" bytes=17666 sha256=c698fe4de9d8701133e4fd375aec6934255a3a5d566c3a176313d960b8e52d0e codificacao=texto quebra_final=sim
+# GCP Architecture Reference
+
+Comprehensive guide for Google Cloud Platform services, patterns, and architecture framework.
+
+## Sumário
+
+- [Google Cloud Architecture Framework](#google-cloud-architecture-framework)
+- [Core Services Architecture](#core-services-architecture)
+- [Architecture Patterns](#architecture-patterns)
+- [Landing Zone Design](#landing-zone-design)
+- [Migration Strategies](#migration-strategies)
+- [Cost Optimization](#cost-optimization)
+- [Disaster Recovery](#disaster-recovery)
+- [Monitoring and Observability](#monitoring-and-observability)
+
+## Google Cloud Architecture Framework
+
+### Five Pillars
+
+1. **Operational Excellence**
+   - Infrastructure as Code (Deployment Manager, Terraform)
+   - CI/CD with Cloud Build
+   - Monitoring with Cloud Monitoring (Stackdriver)
+   - SRE principles and SLOs
+   - Incident management
+
+2. **Security, Privacy, and Compliance**
+   - Identity and Access Management (Cloud IAM)
+   - VPC Service Controls for data perimeter
+   - Binary Authorization for containers
+   - Data encryption (default at rest and in transit)
+   - Security Command Center
+
+3. **Reliability**
+   - Multi-zone and multi-region deployments
+   - Load balancing and autoscaling
+   - Disaster recovery planning
+   - Chaos engineering practices
+   - SLIs, SLOs, and error budgets
+
+4. **Cost Optimization**
+   - Committed Use Discounts
+   - Sustained Use Discounts (automatic)
+   - Preemptible VMs and Spot VMs
+   - Recommender for right-sizing
+   - Active Assist for optimization
+
+5. **Performance Optimization**
+   - Cloud CDN and Media CDN
+   - Caching strategies (Memorystore)
+   - Database performance tuning
+   - Network optimization (Premium vs Standard tier)
+   - Regional and zonal resource placement
+
+## Core Services Architecture
+
+### Compute
+
+**Compute Engine**
+- Machine types: E2 (cost-optimized), N2 (balanced), C2 (compute-optimized), M2 (memory-optimized)
+- Custom machine types for specific needs
+- Preemptible VMs (up to 80% discount, max 24 hours)
+- Spot VMs (similar to preemptible, better availability)
+- Instance groups: Managed (with autoscaling), unmanaged
+- Best practices: Use latest generation, committed use discounts, Spot for batch jobs
+
+**Cloud Run**
+- Fully managed serverless container platform
+- Auto-scaling to zero
+- Pay per request
+- CPU allocated only during request handling
+- Best practices: Stateless containers, optimize cold starts, use Cloud Run jobs for batch
+
+**Cloud Functions**
+- Event-driven serverless functions
+- 1st gen: HTTP and background functions
+- 2nd gen: Built on Cloud Run, better performance
+- Event sources: Pub/Sub, Cloud Storage, Firestore, HTTP
+- Best practices: Use 2nd gen, minimize cold starts, implement retry logic
+
+**Google Kubernetes Engine (GKE)**
+- Managed Kubernetes with GCP integration
+- Autopilot mode: Fully managed, per-pod pricing
+- Standard mode: More control, node management
+- Workload Identity for secure service access
+- Binary Authorization for deployment policies
+- Best practices: Use Autopilot for simplicity, enable Workload Identity, implement network policies
+
+**App Engine**
+- Fully managed platform (PaaS)
+- Standard environment (sandboxed, auto-scaling)
+- Flexible environment (Docker containers, custom runtimes)
+- Traffic splitting for canary deployments
+- Best practices: Use Standard for web apps, Flexible for custom dependencies
+
+### Storage
+
+**Cloud Storage**
+- Storage classes: Standard, Nearline (30-day), Coldline (90-day), Archive (365-day)
+- Object lifecycle management
+- Object versioning and retention policies
+- Autoclass for automatic tier transitions
+- Requester pays for data transfer
+- Best practices: Use Autoclass, enable versioning, implement lifecycle policies
+
+**Persistent Disk**
+- Types: Standard (HDD), Balanced SSD, SSD, Extreme
+- Zonal and regional persistent disks
+- Snapshots for backup (incremental)
+- Disk resize without downtime
+- Best practices: Use Balanced SSD for most workloads, enable snapshots
+
+**Filestore**
+- Managed NFS file storage
+- Tiers: Basic (1-63.9 TB), Enterprise (1-10 TB, better performance)
+- Backup to Cloud Storage
+- Best practices: Use Enterprise for production, implement backups
+
+**Cloud Storage for Firebase**
+- Object storage for mobile and web apps
+- Client SDKs for direct upload/download
+- Security rules for access control
+
+### Database
+
+**Cloud SQL**
+- Managed MySQL, PostgreSQL, SQL Server
+- High availability configuration (regional)
+- Read replicas for scaling
+- Automated backups and point-in-time recovery
+- Best practices: Enable HA, use read replicas, implement connection pooling with Cloud SQL Proxy
+
+**Cloud Spanner**
+- Globally distributed relational database
+- Horizontal scalability with strong consistency
+- Multi-region for 99.999% availability
+- TrueTime for global consistency
+- Best practices: Design proper schema splits, use commit timestamps, optimize hotspots
+
+**Firestore (Native mode)**
+- NoSQL document database
+- Real-time synchronization
+- Offline support for mobile
+- ACID transactions
+- Best practices: Design document structure carefully, use collection group queries wisely
+
+**Bigtable**
+- NoSQL wide-column database
+- Petabyte-scale with single-digit millisecond latency
+- HBase API compatible
+- Linear scalability by adding nodes
+- Best practices: Design row keys to avoid hotspots, use replication for HA
+
+**Memorystore**
+- Managed Redis and Memcached
+- Standard tier (HA with replica) and Basic tier
+- Best practices: Use Standard tier for production, implement connection pooling
+
+**BigQuery**
+- Serverless data warehouse
+- SQL analytics on petabyte-scale data
+- Column-oriented storage
+- Automatic caching and optimization
+- Best practices: Partition and cluster tables, use approximate functions, control costs with quotas
+
+### Networking
+
+**VPC (Virtual Private Cloud)**
+- Global resource (subnets are regional)
+- Custom or auto mode networks
+- Firewall rules (stateful)
+- VPC peering and Shared VPC
+- Private Google Access for GCP services
+- Best practices: Use custom mode VPC, plan IP ranges, implement firewall rules
+
+**Cloud Load Balancing**
+- Global load balancing (HTTP(S), TCP/SSL Proxy, external TCP/UDP)
+- Regional load balancing (internal HTTP(S), internal TCP/UDP)
+- Anycast IP for global distribution
+- Backend services with health checks
+- Best practices: Use global for multi-region, enable CDN, configure health checks
+
+**Cloud CDN**
+- Global content delivery network
+- Cache invalidation and signed URLs
+- Integration with Cloud Storage and compute
+- Best practices: Enable compression, use cache-control headers
+
+**Cloud Interconnect and VPN**
+- Dedicated Interconnect (10 Gbps or 100 Gbps)
+- Partner Interconnect (50 Mbps to 50 Gbps)
+- Cloud VPN (HA VPN for 99.99% SLA)
+- Best practices: Use HA VPN for redundancy, Dedicated Interconnect for high bandwidth
+
+**Cloud Armor**
+- DDoS protection and WAF
+- Preconfigured and custom rules
+- Adaptive protection (ML-based)
+- Best practices: Enable for internet-facing services, use preconfigured rules
+
+**Private Service Connect**
+- Private connectivity to Google APIs and services
+- Service Directory for service discovery
+- Best practices: Use for all managed services in production
+
+### Serverless and Event-Driven
+
+**Pub/Sub**
+- Global message queue
+- At-least-once delivery
+- Push and pull subscriptions
+- Message ordering and filtering
+- Dead-letter topics
+- Best practices: Use message attributes for filtering, implement idempotent processing
+
+**Eventarc**
+- Event-driven architecture
+- Triggers for Cloud Run, Workflows, GKE
+- Sources: Audit Logs, Pub/Sub, custom events
+- Best practices: Use for decoupled architectures, implement event filtering
+
+**Cloud Scheduler**
+- Fully managed cron service
+- HTTP, Pub/Sub, and App Engine targets
+- Best practices: Use for periodic tasks, implement retry logic
+
+**Workflows**
+- Orchestrate and automate GCP and HTTP services
+- YAML-based workflow definition
+- Built-in error handling and retry
+- Best practices: Use for complex multi-step processes, implement compensating transactions
+
+### Security and Identity
+
+**Cloud IAM**
+- Resource hierarchy: Organization -> Folders -> Projects -> Resources
+- Roles: Primitive (Owner, Editor, Viewer), Predefined, Custom
+- Service accounts for applications
+- Workload Identity for GKE
+- Best practices: Use predefined roles, least privilege, service accounts for apps
+
+**Cloud Key Management (KMS)**
+- Encryption key management
+- Customer-managed encryption keys (CMEK)
+- Hardware Security Module (HSM) backed
+- Automatic key rotation
+- Best practices: Enable automatic rotation, use separate keys per environment
+
+**Secret Manager**
+- Store API keys, passwords, certificates
+- Versioning and access control
+- Automatic rotation integration
+- Best practices: Rotate secrets regularly, use IAM for access control
+
+**Security Command Center**
+- Centralized security and risk management
+- Asset discovery and vulnerability scanning
+- Threat detection and compliance monitoring
+- Best practices: Enable all detectors, review findings regularly
+
+**VPC Service Controls**
+- Create security perimeters around GCP resources
+- Prevent data exfiltration
+- Best practices: Use for sensitive data, implement access levels
+
+### AI and Machine Learning
+
+**Vertex AI**
+- Unified ML platform
+- AutoML for custom models
+- Pre-trained models (Vision, Natural Language, etc.)
+- MLOps with pipelines
+- Best practices: Use AutoML for quick start, implement feature store
+
+**BigQuery ML**
+- Create and execute ML models using SQL
+- Model types: Linear regression, logistic regression, clustering, etc.
+- Integration with Vertex AI
+- Best practices: Use for simple models, leverage BigQuery's scale
+
+## Architecture Patterns
+
+### High Availability
+
+**Multi-Zone Pattern**
+```
+Global HTTP(S) Load Balancer
+    |
+    v
+Managed Instance Group (multi-zone)
+    |
+    v
+Cloud SQL (regional, HA configuration)
+    |
+    v
+Cloud Storage (multi-region)
+```
+
+**Multi-Region Pattern**
+```
+Global HTTP(S) Load Balancer
+    |
+    ├── Backend Service Region 1 (Cloud Run)
+    └── Backend Service Region 2 (Cloud Run)
+         |
+         v
+    Cloud Spanner (multi-region)
+```
+
+### Serverless Architecture
+
+**Event-Driven Pattern**
+```
+Cloud Storage upload event
+    |
+    v
+Pub/Sub topic
+    |
+    v
+Cloud Functions (image processing)
+    |
+    v
+Firestore (metadata storage)
+```
+
+**API-First Pattern**
+```
+Cloud Endpoints or API Gateway
+    |
+    v
+Cloud Run (multiple services)
+    |
+    ├── Cloud SQL (transactional data)
+    └── Firestore (user data)
+```
+
+### Microservices on GKE
+
+**GKE with Service Mesh**
+```
+Global Load Balancer
+    |
+    v
+GKE Ingress
+    |
+    v
+Anthos Service Mesh (Istio)
+    |
+    v
+Microservices (Cloud Spanner, Firestore, Memorystore)
+```
+
+### Data Analytics Platform
+
+```
+Data Sources
+    |
+    v
+Pub/Sub (streaming)
+    |
+    v
+Dataflow (Apache Beam)
+    |
+    v
+BigQuery (data warehouse)
+    |
+    v
+Looker or Data Studio (visualization)
+```
+
+**Batch Processing**
+```
+Cloud Storage (raw data)
+    |
+    v
+Dataproc (Apache Spark)
+    |
+    v
+BigQuery (analytics)
+```
+
+## Landing Zone Design
+
+### Resource Hierarchy
+
+```
+Organization
+├── Folders (by environment or team)
+│   ├── Production Folder
+│   │   ├── Project A
+│   │   └── Project B
+│   ├── Staging Folder
+│   └── Development Folder
+└── Shared Services Folder
+    ├── Networking Project (Shared VPC host)
+    ├── Security Project (KMS, Secret Manager)
+    └── Logging Project (centralized logs)
+```
+
+### Network Design
+
+**Shared VPC Pattern**
+```
+Host Project (networking team)
+├── Shared VPC
+│   ├── Subnet Production (region A)
+│   ├── Subnet Staging (region A)
+│   └── Subnet Development (region B)
+
+Service Projects (application teams)
+├── Production Project (uses Production subnet)
+├── Staging Project (uses Staging subnet)
+└── Development Project (uses Development subnet)
+```
+
+**Hub-and-Spoke with VPN**
+```
+On-premises Network
+    |
+    v
+Cloud VPN / Interconnect
+    |
+    v
+Hub VPC (shared services)
+    |
+    ├── Spoke VPC 1 (production workloads)
+    ├── Spoke VPC 2 (development workloads)
+    └── Spoke VPC 3 (analytics workloads)
+```
+
+### Governance
+
+**Organization Policies**
+- Restrict public IP assignment
+- Enforce uniform bucket-level access
+- Restrict VM external IP
+- Define allowed resource locations
+
+**IAM Strategy**
+- Use Google Groups for role assignments
+- Separate duties (network admin, security admin, etc.)
+- Service accounts per application
+- Workload Identity for GKE workloads
+
+**Logging and Monitoring**
+```
+All Projects
+    |
+    v
+Log Router
+    |
+    ├── Cloud Logging (default sink)
+    ├── BigQuery (long-term analysis)
+    ├── Cloud Storage (archive)
+    └── Pub/Sub (real-time processing)
+```
+
+## Migration Strategies
+
+### Migrate to Virtual Machines
+
+**Tools**
+- Migrate to Virtual Machines (formerly Migrate for Compute Engine)
+- Supports VMware, AWS, Azure, physical servers
+- Agentless or agent-based migration
+- Waves and test clones
+
+**Process**
+1. Assess: Fit assessment and TCO analysis
+2. Plan: Group VMs, define migration waves
+3. Deploy: Set up infrastructure (VPC, firewall rules)
+4. Migrate: Test migration, cutover, validation
+5. Optimize: Right-sizing, committed use discounts
+
+### Database Migration
+
+**Database Migration Service**
+- Minimal downtime migrations
+- Supports MySQL, PostgreSQL, SQL Server, Oracle
+- Continuous replication for cutover flexibility
+
+**Transfer Appliance**
+- Physical device for large data transfers
+- Up to 1 PB capacity
+- Offline data transfer
+
+## Cost Optimization
+
+### Compute Savings
+
+**Committed Use Discounts**
+- 1-year or 3-year commitments
+- Up to 57% savings for VMs
+- Resource-based or spend-based
+
+**Sustained Use Discounts**
+- Automatic discounts for running VMs >25% of month
+- Up to 30% savings
+- No commitment required
+
+**Preemptible and Spot VMs**
+- Up to 80% discount
+- Can be terminated by GCP
+- Best for batch processing, fault-tolerant workloads
+
+**Recommender**
+- VM rightsizing recommendations
+- Idle resource identification
+- Committed use discount recommendations
+
+### Storage Savings
+
+**Cloud Storage**
+- Autoclass for automatic tier transitions
+- Lifecycle policies (delete or transition)
+- Nearline (30+ days), Coldline (90+ days), Archive (365+ days)
+- Requester pays for data transfer
+
+**Persistent Disk**
+- Delete orphaned disks
+- Use balanced SSD instead of SSD when possible
+- Resize disks to match actual usage
+
+### BigQuery Savings
+
+**On-Demand Pricing**
+- $5 per TB processed
+- Use partitioning and clustering
+- Query cache for free repeated queries
+
+**Flat-Rate Pricing**
+- Predictable costs for heavy users
+- Autoscaling slots available
+- Flex slots for short-term commitments
+
+**Best Practices**
+- Use approximate aggregation functions (APPROX_COUNT_DISTINCT)
+- Avoid SELECT *, specify columns
+- Use materialized views for common queries
+- Set up cost controls with custom quotas
+
+### Monitoring Costs
+
+**Cloud Billing**
+- Budgets and alerts
+- Cost breakdown by project, service, SKU
+- Export to BigQuery for analysis
+- Recommendations from Active Assist
+
+## Disaster Recovery
+
+### Backup Strategies
+
+**VM Backups**
+- Persistent disk snapshots (incremental)
+- Machine images (include metadata and config)
+- Cross-region snapshot copy
+- Snapshot schedules for automation
+
+**Database Backups**
+- Cloud SQL: Automated backups (7-365 days retention)
+- Cloud Spanner: Backups on demand or scheduled
+- Firestore: Automated daily exports
+- Bigtable: Backups to Cloud Storage
+
+### High Availability
+
+**RTO/RPO Matrix**
+
+| Pattern | RPO | RTO | Cost |
+|---------|-----|-----|------|
+| Active-Active Multi-Region | Seconds | Seconds | High |
+| Active-Passive with Replication | Minutes | Minutes | Medium |
+| Warm Standby | Minutes | 10-30 min | Medium |
+| Backup and Restore | Hours | Hours | Low |
+
+**Cloud SQL HA**
+- Regional configuration with synchronous replication
+- Automatic failover
+- 99.95% SLA (vs 99.5% for single zone)
+
+**Cloud Spanner**
+- Multi-region configuration
+- 99.999% availability SLA
+- Synchronous replication across regions
+
+### Disaster Recovery Testing
+
+- Regular DR drills (quarterly recommended)
+- Document runbooks
+- Test restoration procedures
+- Measure actual RTO/RPO vs targets
+
+## Monitoring and Observability
+
+### Cloud Monitoring (formerly Stackdriver)
+
+**Metrics**
+- System metrics (CPU, memory, disk, network)
+- Custom metrics via Cloud Monitoring API
+- Metric scopes for multi-project monitoring
+- Uptime checks for availability
+
+**Dashboards and Charts**
+- Predefined dashboards for GCP services
+- Custom dashboards with filters and grouping
+- SLO monitoring with error budgets
+
+### Cloud Logging
+
+**Log Types**
+- Admin Activity logs (always enabled, no charge)
+- Data Access logs (must be enabled)
+- System Event logs
+- Access Transparency logs (for Google access)
+
+**Log Sinks**
+- Route logs to BigQuery, Cloud Storage, Pub/Sub
+- Aggregated sinks at organization/folder level
+- Exclusion filters to reduce costs
+
+### Cloud Trace
+
+**Distributed Tracing**
+- Automatic instrumentation for App Engine, Cloud Run, GKE
+- Manual instrumentation with client libraries
+- Latency analysis and performance insights
+- Integration with Zipkin
+
+### Cloud Profiler
+
+**Continuous Profiling**
+- CPU and memory profiling
+- Low overhead (< 0.5% CPU)
+- Flame graphs for visualization
+- Supported languages: Java, Go, Python, Node.js
+
+### Error Reporting
+
+**Aggregated Error Tracking**
+- Automatic error grouping
+- Stack trace analysis
+- Integration with Cloud Logging
+- Notifications for new errors
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/references/multi-cloud.md" bytes=14080 sha256=8f74ed11dff94287aeb0255514c556de90874062e7f157d651238c7c0e9b7f1f codificacao=texto quebra_final=sim
+# Multi-Cloud Architecture Reference
+
+Comprehensive guide for multi-cloud strategies, abstraction layers, portability patterns, and vendor lock-in mitigation.
+
+## Sumário
+
+- [Multi-Cloud Strategy](#multi-cloud-strategy)
+- [Abstraction Layers](#abstraction-layers)
+- [Data Synchronization](#data-synchronization)
+- [Vendor Lock-In Mitigation](#vendor-lock-in-mitigation)
+- [Network Connectivity](#network-connectivity)
+- [Cost Management](#cost-management)
+- [Observability](#observability)
+- [Security Considerations](#security-considerations)
+
+## Multi-Cloud Strategy
+
+### When to Use Multi-Cloud
+
+**Valid Use Cases**
+- Regulatory compliance requiring data residency in specific regions
+- Best-of-breed service selection (BigQuery for analytics, AWS for ML)
+- Acquisition integration (different clouds in merged organizations)
+- Disaster recovery with cloud provider as failure domain
+- Negotiating leverage with cloud vendors
+
+**Poor Reasons for Multi-Cloud**
+- "Avoiding vendor lock-in" without specific exit scenario
+- Assuming portability is free (it has significant costs)
+- Political decisions without technical justification
+- Spreading workloads arbitrarily across providers
+
+### Multi-Cloud Patterns
+
+**Active-Active**
+```
+Users -> Global Load Balancer
+              |
+    +---------+---------+
+    |                   |
+  AWS Region        GCP Region
+    |                   |
+    +----> Data Sync <--+
+```
+- Highest complexity and cost
+- Best for global latency optimization
+- Requires robust data synchronization
+
+**Active-Passive (DR)**
+```
+Users -> Primary (AWS)
+              |
+         [Failover]
+              |
+         Secondary (Azure)
+```
+- Lower complexity than active-active
+- Cloud provider becomes failure domain
+- Cold or warm standby in secondary cloud
+
+**Segmented by Workload**
+```
+Analytics -> GCP (BigQuery)
+Core App  -> AWS (ECS, RDS)
+Office    -> Azure (M365 integration)
+```
+- Each workload on best-fit cloud
+- No cross-cloud data synchronization
+- Simplest multi-cloud pattern
+
+## Abstraction Layers
+
+### Infrastructure Abstraction
+
+**Terraform (Recommended)**
+```hcl
+# Provider-agnostic module structure
+module "compute" {
+  source = "./modules/compute"
+
+  provider_type = var.cloud_provider  # aws, azure, gcp
+  instance_type = var.instance_size
+  region        = var.region
+}
+
+# Provider-specific implementations
+# modules/compute/aws.tf
+resource "aws_instance" "main" {
+  count         = var.provider_type == "aws" ? 1 : 0
+  ami           = data.aws_ami.latest.id
+  instance_type = local.aws_instance_map[var.instance_size]
+}
+
+# modules/compute/azure.tf
+resource "azurerm_virtual_machine" "main" {
+  count    = var.provider_type == "azure" ? 1 : 0
+  vm_size  = local.azure_vm_map[var.instance_size]
+}
+```
+
+**Pulumi (Code-First, SDK Java)**
+```java
+// Abstrai o tamanho da máquina; cada provedor traduz para o seu catálogo.
+enum Tamanho { PEQUENO, MEDIO, GRANDE }
+
+record ConfigCompute(Tamanho tamanho, String regiao) {}
+
+static final Map<Tamanho, String> TIPOS_AWS = Map.of(
+        Tamanho.PEQUENO, "t3.small", Tamanho.MEDIO, "m6i.large", Tamanho.GRANDE, "m6i.2xlarge");
+static final Map<Tamanho, String> TIPOS_GCP = Map.of(
+        Tamanho.PEQUENO, "e2-small", Tamanho.MEDIO, "n2-standard-2", Tamanho.GRANDE, "n2-standard-8");
+
+static void criarAws(ConfigCompute config) {
+    new com.pulumi.aws.ec2.Instance("web", com.pulumi.aws.ec2.InstanceArgs.builder()
+            .instanceType(TIPOS_AWS.get(config.tamanho()))
+            // ami, subnet, tags...
+            .build());
+}
+
+static void criarGcp(ConfigCompute config) {
+    new com.pulumi.gcp.compute.Instance("web", com.pulumi.gcp.compute.InstanceArgs.builder()
+            .machineType(TIPOS_GCP.get(config.tamanho()))
+            .zone(config.regiao() + "-a")
+            // bootDisk, networkInterfaces...
+            .build());
+}
+```
+
+### Container Orchestration (Kubernetes)
+
+**Portable Kubernetes Deployment**
+```yaml
+# Same manifests work across EKS, AKS, GKE
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-app
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: web
+  template:
+    spec:
+      containers:
+      - name: web
+        image: myregistry/web:v1
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+```
+
+**Cloud-Specific Considerations**
+| Feature | EKS | AKS | GKE |
+|---------|-----|-----|-----|
+| Load Balancer | ALB/NLB annotations | Azure LB | GCP LB |
+| Storage Class | gp3, io2 | managed-premium | pd-ssd |
+| IAM Integration | IRSA | Workload Identity | Workload Identity |
+| Ingress | AWS ALB Controller | AGIC | GKE Ingress |
+
+### Application Abstraction
+
+**Database Abstraction**
+```java
+// Protocolo padrão (JDBC/PostgreSQL): o mesmo código funciona com RDS, Azure Database for PostgreSQL,
+// Cloud SQL ou PostgreSQL próprio. Só a URL e as credenciais mudam (configuração, não código).
+var config = new HikariConfig();
+config.setJdbcUrl(System.getenv("DATABASE_URL"));
+config.setUsername(System.getenv("DATABASE_USER"));
+config.setPassword(System.getenv("DATABASE_PASSWORD"));
+config.setMaximumPoolSize(20);          // dentro do orçamento somado das réplicas
+config.setConnectionTimeout(2_000);     // espera limitada pelo pool (ms)
+DataSource banco = new HikariDataSource(config);
+```
+
+**Object Storage Abstraction**
+```java
+// API compatível com S3 (AWS S3, GCS em modo interoperável, MinIO, Cloudflare R2): só o endpoint muda.
+var construtor = S3Client.builder()
+        .region(Region.of(System.getenv().getOrDefault("S3_REGION", "us-east-1")))
+        .credentialsProvider(StaticCredentialsProvider.create(
+                AwsBasicCredentials.create(System.getenv("ACCESS_KEY"), System.getenv("SECRET_KEY"))))
+        .overrideConfiguration(c -> c.apiCallTimeout(Duration.ofSeconds(10)));
+String endpoint = System.getenv("S3_ENDPOINT");
+if (endpoint != null) {
+    // Provedores não AWS normalmente exigem path-style.
+    construtor.endpointOverride(URI.create(endpoint)).forcePathStyle(true);
+}
+S3Client s3 = construtor.build();
+```
+
+## Data Synchronization
+
+### Database Replication
+
+**Cross-Cloud PostgreSQL**
+```
+AWS RDS Primary
+      |
+      | Logical Replication
+      v
+GCP Cloud SQL Replica (read-only)
+```
+
+Configuration:
+```sql
+-- On primary (AWS RDS)
+CREATE PUBLICATION my_publication FOR ALL TABLES;
+
+-- On replica (GCP Cloud SQL)
+CREATE SUBSCRIPTION my_subscription
+  CONNECTION 'host=aws-rds-endpoint dbname=mydb user=repl'
+  PUBLICATION my_publication;
+```
+
+**Conflict Resolution Strategies**
+- Last-write-wins (timestamp-based)
+- Application-level conflict resolution
+- CRDT data structures for eventually consistent data
+- Avoid multi-master for transactional data
+
+### Object Storage Sync
+
+**Rclone for Cross-Cloud Sync**
+```bash
+# Sync S3 to GCS
+rclone sync s3:my-bucket gcs:my-bucket \
+  --transfers 32 \
+  --checkers 16 \
+  --s3-upload-concurrency 8
+
+# Bidirectional sync with conflict handling
+rclone bisync s3:bucket gcs:bucket \
+  --conflict-resolve newer
+```
+
+**Event-Driven Replication**
+```
+S3 Bucket -> S3 Event -> Lambda -> GCS Upload
+                              |
+                              v
+                       Consistency Check
+```
+
+## Vendor Lock-In Mitigation
+
+### Lock-In Risk Assessment
+
+| Service Type | Lock-In Risk | Mitigation Strategy |
+|--------------|--------------|---------------------|
+| Compute (VMs) | Low | Standard OS images, IaC |
+| Kubernetes | Low | Portable manifests, avoid proprietary add-ons |
+| Object Storage | Low | S3-compatible API, standard formats |
+| Managed Databases | Medium | Standard SQL, logical backups |
+| Serverless Functions | High | Abstraction layers, containers |
+| Proprietary AI/ML | High | Open-source alternatives, ONNX models |
+| Managed Services | High | Evaluate portability before adoption |
+
+### Mitigation Strategies
+
+**1. Use Open Standards**
+- SQL databases over proprietary NoSQL
+- Kubernetes over ECS/Cloud Run
+- S3 API for object storage
+- OpenTelemetry for observability
+- OIDC for authentication
+
+**2. Abstract Proprietary Services**
+```java
+// Porta do domínio: o caso de uso não conhece o provedor (adapter de saída por nuvem).
+public interface PublicadorMensagens {
+    void publicar(String mensagem);
+}
+
+final class PublicadorSqs implements PublicadorMensagens {
+    private final SqsClient sqs;
+    private final String filaUrl;
+    PublicadorSqs(SqsClient sqs, String filaUrl) { this.sqs = sqs; this.filaUrl = filaUrl; }
+
+    @Override public void publicar(String mensagem) {
+        sqs.sendMessage(r -> r.queueUrl(filaUrl).messageBody(mensagem));
+    }
+}
+
+final class PublicadorPubSub implements PublicadorMensagens {
+    private final Publisher publisher; // com.google.cloud.pubsub.v1.Publisher, um por tópico
+    PublicadorPubSub(Publisher publisher) { this.publisher = publisher; }
+
+    @Override public void publicar(String mensagem) {
+        try {
+            // Espera a confirmação com prazo: publicação sem confirmação não é publicação.
+            publisher.publish(PubsubMessage.newBuilder().setData(ByteString.copyFromUtf8(mensagem)).build())
+                    .get(10, TimeUnit.SECONDS);
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Publicação interrompida", erro);
+        } catch (ExecutionException | TimeoutException erro) {
+            throw new IllegalStateException("Falha ao publicar no Pub/Sub", erro);
+        }
+    }
+}
+
+// A escolha do provedor é configuração de montagem (ex.: @ConditionalOnProperty), não switch no domínio.
+```
+
+A abstração esconde o SDK, **não** as diferenças semânticas: SQS e Pub/Sub diferem em ordem, deduplicação,
+retenção e limites. Documente quais garantias a porta promete (normalmente at-least-once sem ordem) e teste
+cada adapter contra o serviço real ou emulador.
+
+**3. Maintain Exit Capability**
+- Regular data export testing
+- Document cloud-specific dependencies
+- Keep IaC portable across providers
+- Estimate migration effort annually
+
+**4. Containerize Everything**
+```dockerfile
+# Portable container runs anywhere
+FROM node:20-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --only=production
+COPY . .
+EXPOSE 3000
+CMD ["node", "server.js"]
+```
+
+## Network Connectivity
+
+### Cross-Cloud Networking
+
+**VPN Interconnect**
+```
+AWS VPC                          GCP VPC
+   |                                |
+   +---> AWS VPN Gateway            |
+              |                     |
+              | IPsec tunnel        |
+              |                     |
+              +---> GCP Cloud VPN <-+
+```
+
+**Dedicated Interconnect (Enterprise)**
+```
+On-Premises Data Center
+         |
+    +----+----+
+    |         |
+AWS Direct  GCP Cloud
+Connect     Interconnect
+    |         |
+    v         v
+AWS VPC    GCP VPC
+    |         |
+    +----+----+
+         |
+    Transit Hub (e.g., Megaport, Equinix)
+```
+
+### Service Mesh Across Clouds
+
+**Istio Multi-Cluster**
+```yaml
+# Primary cluster (AWS EKS)
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+spec:
+  values:
+    global:
+      meshID: multi-cloud-mesh
+      multiCluster:
+        clusterName: eks-primary
+      network: aws-network
+
+# Remote cluster (GCP GKE)
+spec:
+  values:
+    global:
+      meshID: multi-cloud-mesh
+      multiCluster:
+        clusterName: gke-secondary
+      network: gcp-network
+```
+
+## Cost Management
+
+### Cross-Cloud Cost Visibility
+
+**FinOps Tools**
+- CloudHealth by VMware
+- Apptio Cloudability
+- Spot.io (now part of NetApp)
+- Kubecost for Kubernetes
+
+**Unified Tagging Strategy**
+```
+Required Tags (all clouds):
+- environment: prod/staging/dev
+- cost-center: engineering/marketing/sales
+- owner: team-name
+- project: project-code
+- managed-by: terraform/manual
+```
+
+### Cost Comparison Framework
+
+```
+| Workload Type | AWS | Azure | GCP | Decision |
+|---------------|-----|-------|-----|----------|
+| General Compute | EC2 m5 | D-series | n2-standard | Compare $/vCPU/hour |
+| GPU Training | p4d | NC-series | A2 | GCP often cheaper |
+| Object Storage | S3 | Blob | GCS | Similar, check egress |
+| Analytics | Redshift | Synapse | BigQuery | BigQuery for ad-hoc |
+| Kubernetes | EKS | AKS | GKE | GKE Autopilot simplest |
+```
+
+## Observability
+
+### Unified Monitoring Stack
+
+**OpenTelemetry Collector**
+```yaml
+# Collect from all clouds, export to single backend
+receivers:
+  otlp:
+    protocols:
+      grpc:
+      http:
+
+processors:
+  batch:
+  attributes:
+    actions:
+      - key: cloud.provider
+        action: upsert
+        value: ${CLOUD_PROVIDER}
+
+exporters:
+  prometheus:
+    endpoint: "0.0.0.0:8889"
+  jaeger:
+    endpoint: jaeger:14250
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch, attributes]
+      exporters: [jaeger]
+    metrics:
+      receivers: [otlp]
+      processors: [batch, attributes]
+      exporters: [prometheus]
+```
+
+**Grafana for Unified Dashboards**
+- AWS CloudWatch data source
+- Azure Monitor data source
+- GCP Cloud Monitoring data source
+- Single pane of glass across all clouds
+
+## Security Considerations
+
+### Identity Federation
+
+**Cross-Cloud Identity**
+```
+Corporate IdP (Okta/Azure AD)
+         |
+    SAML/OIDC
+         |
+    +----+----+----+
+    |    |    |    |
+  AWS  Azure  GCP  K8s
+  IAM   AD   IAM  RBAC
+```
+
+### Secrets Management
+
+**HashiCorp Vault (Cloud-Agnostic)**
+```hcl
+# Single secrets management across clouds
+resource "vault_aws_secret_backend_role" "aws_role" {
+  backend = vault_aws_secret_backend.aws.path
+  name    = "app-role"
+  credential_type = "iam_user"
+}
+
+resource "vault_gcp_secret_roleset" "gcp_role" {
+  backend     = vault_gcp_secret_backend.gcp.path
+  roleset     = "app-role"
+  project     = var.gcp_project
+  token_scopes = ["https://www.googleapis.com/auth/cloud-platform"]
+}
+```
+
+### Network Security
+
+**Zero-Trust Across Clouds**
+- mTLS between all services (service mesh)
+- No implicit trust based on network location
+- Identity-based access control
+- Encrypted transit between clouds (VPN/interconnect)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/references/padroes-cloud.md" bytes=4231 sha256=d0c522971fdb4234048a2046d6e6dda0ebf67027b9d66ac1c1a3761e4599103f codificacao=texto quebra_final=sim
+# Padrões comuns de cloud (exemplos)
+
+Leia este arquivo quando precisar de um exemplo pronto de IAM least-privilege, VPC com subnets pública/privada, auto-scaling com target tracking ou análise de custo via CLI. Os trechos são ponto de partida: ajuste CIDRs, nomes e escopos ao workload.
+
+## Sumário
+
+- [Least-Privilege IAM (Zero-Trust)](#least-privilege-iam-zero-trust)
+- [VPC com subnets pública/privada (Terraform)](#vpc-com-subnets-pública-privada-terraform)
+- [Auto-Scaling com target tracking (Terraform)](#auto-scaling-com-target-tracking-terraform)
+- [Análise de custo (CLI)](#análise-de-custo-cli)
+
+
+## Least-Privilege IAM (Zero-Trust)
+
+Políticas escopadas em recursos e ações específicas — nunca permissões amplas:
+
+```bash
+# AWS: criar role escopada para uma aplicação
+aws iam create-role \
+  --role-name AppRole \
+  --assume-role-policy-document file://trust-policy.json
+
+aws iam put-role-policy \
+  --role-name AppRole \
+  --policy-name AppInlinePolicy \
+  --policy-document '{
+    "Version": "2012-10-17",
+    "Statement": [{
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject"],
+      "Resource": "arn:aws:s3:::my-app-bucket/*"
+    }]
+  }'
+```
+
+````hcl
+# Equivalente em Terraform
+resource "aws_iam_role" "app_role" {
+  name               = "AppRole"
+  assume_role_policy = data.aws_iam_policy_document.trust.json
+}
+
+resource "aws_iam_role_policy" "app_policy" {
+  role = aws_iam_role.app_role.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["s3:GetObject", "s3:PutObject"]
+      Resource = "${aws_s3_bucket.app.arn}/*"
+    }]
+  })
+}
+````
+
+## VPC com subnets pública/privada (Terraform)
+
+````hcl
+resource "aws_vpc" "main" {
+  cidr_block           = "10.0.0.0/16"
+  enable_dns_hostnames = true
+  tags = { Name = "main" } # servico/time/ambiente herdados de default_tags no provider (AWS-TAG-01)
+}
+
+# Subnets privadas acessam S3/DynamoDB por gateway endpoint (CUS-NAT-01) e demais serviços por NAT ou interface endpoint
+# conforme o volume; veja custo-por-servico.md.
+resource "aws_subnet" "private" {
+  count             = 2
+  vpc_id            = aws_vpc.main.id
+  cidr_block        = cidrsubnet("10.0.0.0/16", 8, count.index)
+  availability_zone = data.aws_availability_zones.available.names[count.index]
+}
+
+resource "aws_subnet" "public" {
+  count                   = 2
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = cidrsubnet("10.0.0.0/16", 8, count.index + 10)
+  availability_zone       = data.aws_availability_zones.available.names[count.index]
+  map_public_ip_on_launch = true
+}
+````
+
+## Auto-Scaling com target tracking (Terraform)
+
+````hcl
+resource "aws_autoscaling_group" "app" {
+  desired_capacity    = 2
+  min_size            = 1
+  max_size            = 10 # teto (CUS-ESC-01): max_size x conexões por instância deve caber no limite do downstream (banco, broker)
+  vpc_zone_identifier = aws_subnet.private[*].id
+
+  launch_template {
+    id      = aws_launch_template.app.id
+    version = "$Latest"
+  }
+
+  tag {
+    key                 = "servico" # AWS-TAG-01; repita para time e ambiente (ou use default_tags)
+    value               = var.servico
+    propagate_at_launch = true
+  }
+}
+
+resource "aws_autoscaling_policy" "cpu_target" {
+  autoscaling_group_name = aws_autoscaling_group.app.name
+  policy_type            = "TargetTrackingScaling"
+  target_tracking_configuration {
+    predefined_metric_specification {
+      predefined_metric_type = "ASGAverageCPUUtilization"
+    }
+    target_value = 60.0
+  }
+}
+````
+
+## Análise de custo (CLI)
+
+```bash
+# AWS: top drivers de custo nos últimos 30 dias
+aws ce get-cost-and-usage \
+  --time-period Start=$(date -d '30 days ago' +%Y-%m-%d),End=$(date +%Y-%m-%d) \
+  --granularity MONTHLY \
+  --metrics "UnblendedCost" \
+  --group-by Type=DIMENSION,Key=SERVICE \
+  --query 'ResultsByTime[0].Groups[*].{Service:Keys[0],Cost:Metrics.UnblendedCost.Amount}' \
+  --output table
+
+# Azure: gasto por resource group
+az consumption usage list \
+  --start-date $(date -d '30 days ago' +%Y-%m-%d) \
+  --end-date $(date +%Y-%m-%d) \
+  --query "[].{ResourceGroup:resourceGroup,Cost:pretaxCost,Currency:currency}" \
+  --output table
+```
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/references/rede-entrada-aws.md" bytes=13637 sha256=81ced33c5167df7426fefbb551b838481f8c0a495c5eee2032097a8ec66bd1c1 codificacao=texto quebra_final=sim
+# Rede de entrada AWS: API Gateway → VPC link → NLB interno → serviço
+
+Leia este arquivo ao desenhar ou revisar o Terraform que expõe um serviço Java (ECS ou EKS) por API Gateway com integração privada: LB interno, security groups, timeouts por salto, health check, drenagem, stage e quem declara a fila SQS do serviço.
+
+As regras `AWS-NET-*` e `AWS-OWN-01` são definidas em [checklist-runtime-cloud](../../revisao-de-codigo-java/references/checklist-runtime-cloud.md); este arquivo ensina a correção. Ciclo de vida do pod (probes, `preStop`, `JVM-SHD-01`): [probes-graceful-shutdown](../../devops-cicd/references/probes-graceful-shutdown.md). Deadline e retry na aplicação (`RES-*`): `resiliencia-controle-fluxo-java`. Fan-out SNS → SQS (`MSG-SNS-06`): [sns-fanout](../../mensageria-sqs-kafka/references/sns-fanout.md). Nada disso é repetido aqui.
+
+## Caminho
+
+```mermaid
+flowchart LR
+    C[Cliente] -->|HTTPS| G[API Gateway<br/>stage: throttling + access log]
+    G -->|integração privada| V[VPC link]
+    V --> N[NLB interno<br/>subnets privadas]
+    N --> TG[Target group<br/>health check na readiness]
+    TG --> S1[Task/pod pedidos]
+    TG --> S2[Task/pod pedidos]
+```
+
+| Tipo de API | VPC link | Alvo da integração |
+|---|---|---|
+| REST API | `aws_api_gateway_vpc_link` com `target_arns` = ARN do NLB | `aws_api_gateway_integration` com `connection_type = "VPC_LINK"`, `connection_id` e `uri` no DNS do NLB |
+| HTTP API | `aws_apigatewayv2_vpc_link` com `subnet_ids` e `security_group_ids` | `aws_apigatewayv2_integration` com `integration_uri` = ARN do listener do ALB/NLB ou do serviço Cloud Map |
+
+O gateway é a única porta de entrada: autenticação, throttling e log ficam nele. Qualquer outro caminho público até o
+serviço contorna os três.
+
+## LB interno, sem atalho público
+
+`AWS-NET-01`. O NLB alvo do VPC link é `internal = true`, em subnets privadas; a task não recebe IP público.
+
+```hcl
+# Antes: NLB público ao lado do gateway e task com IP público
+resource "aws_lb" "pedidos" {
+  name               = "pedidos"
+  load_balancer_type = "network"
+  internal           = false                     # qualquer um na internet fala direto com o serviço
+  subnets            = module.vpc.public_subnets
+}
+
+# Depois: NLB interno, com security group (só pode ser associado na criação do NLB)
+resource "aws_lb" "pedidos" {
+  name               = "pedidos-interno"
+  load_balancer_type = "network"
+  internal           = true                      # AWS-NET-01
+  subnets            = module.vpc.private_subnets
+  security_groups    = [aws_security_group.nlb_pedidos.id]
+}
+
+resource "aws_api_gateway_vpc_link" "pedidos" {
+  name        = "pedidos"
+  target_arns = [aws_lb.pedidos.arn]
+}
+
+# aws_ecs_service.pedidos: network_configuration com subnets privadas e assign_public_ip = false (AWS-NET-01)
+```
+
+- **Não é violação:** LB público de outro produto (site estático, por exemplo) sem listener ou rota que chegue ao serviço.
+- **Prova:** `terraform plan` com `internal = true` e `assign_public_ip = false`; `curl` de fora da VPC no DNS do NLB falha.
+
+## Security groups encadeados
+
+`AWS-NET-02`. O SG do serviço aceita só o SG do NLB (ou, em NLB antigo sem SG, o CIDR das subnets do NLB), na porta
+da aplicação. Com HTTP API, o SG do VPC link é a origem que o SG do NLB/ALB libera. Com REST API, o tráfego chega ao
+NLB por PrivateLink: confira na documentação o atributo `enforce_security_group_inbound_rules_on_private_link_traffic`
+do NLB antes de escrever a regra de entrada dele.
+
+```hcl
+# Antes: serviço aberto para a internet "porque está em subnet privada"
+resource "aws_vpc_security_group_ingress_rule" "servico_pedidos" {
+  security_group_id = aws_security_group.servico_pedidos.id
+  cidr_ipv4         = "0.0.0.0/0"
+  from_port         = 8080
+  to_port           = 8080
+  ip_protocol       = "tcp"
+}
+
+# Depois: só o NLB, só a porta da aplicação
+resource "aws_vpc_security_group_ingress_rule" "servico_pedidos" {
+  security_group_id            = aws_security_group.servico_pedidos.id
+  referenced_security_group_id = aws_security_group.nlb_pedidos.id # AWS-NET-02
+  from_port                    = 8080
+  to_port                      = 8080
+  ip_protocol                  = "tcp"
+}
+```
+
+Porta de management separada (`management.server.port`): libere também essa porta, só do SG do NLB, para o health check.
+
+Saída: o Terraform remove o egress allow-all padrão ao criar o `aws_security_group`. Sem regra de egress, a task não
+puxa a imagem do ECR, não envia logs e não chega ao banco: o serviço não sobe e o `terraform validate` não acusa.
+Declare o egress do SG do serviço para o que ele usa (VPC endpoints de ECR/S3/CloudWatch Logs, NAT, banco e demais
+dependências) e o do SG do NLB só para o SG do serviço, na porta da aplicação e na de health check. As camadas
+da imagem do ECR vêm do S3: com endpoint de S3 do tipo gateway, o egress usa a prefix list do S3 (`prefix_list_id`),
+não CIDR. Serviço que já existe: ajuste o SG e o `aws_ecs_service` dele (ou faça `import`), não declare recursos novos.
+
+- **Não é violação:** `0.0.0.0/0` no SG do próprio LB público de internet (não no SG do serviço), com o SG do serviço aceitando só desse LB.
+- **Prova:** `terraform plan`; AWS Config (regra de SG aberto) sem achado no SG do serviço; em homologação, task
+  `RUNNING` e alvo `healthy` no target group.
+
+## Timeouts por salto
+
+`AWS-NET-03`. Ordem obrigatória: **deadline do serviço < timeout de integração do gateway < timeout do cliente**.
+Assim o serviço responde pelo próprio deadline (503/504 em Problem Details, `RES-*`) antes do 504 genérico do
+gateway, e o cliente recebe a resposta antes de desistir. Um único dono do retry: o cliente ou a aplicação, nunca o
+gateway e a aplicação juntos.
+
+| Salto | Limite | Observação |
+|---|---|---|
+| REST API, integração | `timeout_milliseconds` até 29 000 (teto padrão) | Integrações regionais e privadas podem ter o teto elevado por quota: conferir a quota da conta antes de passar de 29 s |
+| HTTP API, integração | `timeout_milliseconds` até 30 000 | — |
+| NLB | timeout ocioso TCP (padrão 350 s) | Relevante para conexão longa; não substitui o deadline |
+| Serviço | deadline configurado na aplicação | Menor que o timeout de integração, com margem |
+
+```hcl
+resource "aws_api_gateway_integration" "pedidos" {
+  rest_api_id             = aws_api_gateway_rest_api.pedidos.id
+  resource_id             = aws_api_gateway_resource.proxy.id
+  http_method             = aws_api_gateway_method.proxy.http_method
+  type                    = "HTTP_PROXY"
+  integration_http_method = "ANY"
+  uri                     = "http://${aws_lb.pedidos.dns_name}/{proxy}"
+  connection_type         = "VPC_LINK"
+  connection_id           = aws_api_gateway_vpc_link.pedidos.id
+  timeout_milliseconds    = 10000 # AWS-NET-03: deadline do serviço = 8 s; cliente = 15 s
+  request_parameters      = { "integration.request.path.proxy" = "method.request.path.proxy" }
+}
+```
+
+Operação que não cabe no teto do gateway vira assíncrona (202 + consulta de status), em vez de timeout maior.
+
+- **Não é violação:** integração assíncrona (202 + consulta de status) documentada.
+- **Prova:** teste com dependência lenta em homologação: o serviço responde pelo próprio deadline antes do 504 do gateway.
+
+## Health check na readiness
+
+`AWS-NET-04`. O target group checa `/actuator/health/readiness` por HTTP, mesmo num NLB com listener TCP; checagem TCP
+só prova que a porta abriu (a JVM aceita conexão antes de o contexto estar pronto). Fora do Kubernetes (ECS), habilite
+os grupos com `management.endpoint.health.probes.enabled=true`. O que entra na readiness segue `JVM-PRB-02`.
+
+```hcl
+# Antes: target group TCP sem bloco health_check (checagem TCP implícita) e drenagem no default de 300 s
+# Depois: HTTP na readiness, thresholds e intervalo explícitos, drenagem coerente
+resource "aws_lb_target_group" "pedidos" {
+  name                 = "pedidos"
+  port                 = 8080
+  protocol             = "TCP"
+  target_type          = "ip"
+  vpc_id               = module.vpc.vpc_id
+  deregistration_delay = 35 # AWS-NET-05: shutdown da aplicação = 25 s + margem
+
+  health_check {
+    protocol            = "HTTP"                       # AWS-NET-04
+    path                = "/actuator/health/readiness"
+    port                = "traffic-port"               # ou a porta de management
+    matcher             = "200"
+    interval            = 10
+    healthy_threshold   = 3
+    unhealthy_threshold = 3
+  }
+}
+```
+
+- **Não é violação:** serviço sem HTTP (porta TCP pura) com prontidão equivalente documentada.
+- **Prova:** `terraform plan`; deploy em homologação com o alvo em aquecimento fora do pool até a readiness responder 200 (`aws elbv2 describe-target-health`).
+
+## Drenagem coerente com o shutdown
+
+`AWS-NET-05`. Na troca de alvos, o LB para de mandar conexões novas e espera `deregistration_delay` (default 300 s)
+antes de encerrar o alvo. Valor menor que o tempo de encerramento da aplicação (`timeout-per-shutdown-phase` +
+margem) corta requisição em andamento; o default de 300 s com um `terminationGracePeriodSeconds` de 30 s não
+protege nada e só atrasa o deploy.
+
+| Plataforma | Onde ajustar | Coerência |
+|---|---|---|
+| ECS | `deregistration_delay` no target group | ≥ shutdown da aplicação; `stopTimeout` do container cobre o shutdown |
+| EKS (AWS Load Balancer Controller) | atributo `deregistration_delay.timeout_seconds` do target group, por anotação | ≥ shutdown da aplicação e dentro do orçamento de `JVM-SHD-01` |
+
+- **Não é violação:** valor justificado para serviço sem requisição longa.
+- **Prova:** deploy com tráfego contínuo em homologação, sem 5xx na troca de alvos.
+
+## Stage com throttling e access log
+
+`AWS-NET-06`. Throttling no stage protege o serviço de pico acima da capacidade (o cliente recebe 429); access log em
+JSON é o único registro de requisição rejeitada antes de chegar ao serviço. Na REST API, o throttling fica em
+`aws_api_gateway_method_settings`; o access log exige a role de CloudWatch da conta (`aws_api_gateway_account`).
+
+```hcl
+# REST API
+resource "aws_api_gateway_stage" "pedidos" {
+  rest_api_id   = aws_api_gateway_rest_api.pedidos.id
+  deployment_id = aws_api_gateway_deployment.pedidos.id
+  stage_name    = "v1"
+
+  access_log_settings {                                     # AWS-NET-06
+    destination_arn = aws_cloudwatch_log_group.api_pedidos.arn
+    format = jsonencode({
+      requestId = "$context.requestId", ip = "$context.identity.sourceIp",
+      rota = "$context.resourcePath", status = "$context.status",
+      latenciaIntegracao = "$context.integrationLatency", erro = "$context.integrationErrorMessage"
+    })
+  }
+}
+
+resource "aws_api_gateway_method_settings" "pedidos" {
+  rest_api_id = aws_api_gateway_rest_api.pedidos.id
+  stage_name  = aws_api_gateway_stage.pedidos.stage_name
+  method_path = "*/*"
+  settings {
+    throttling_rate_limit  = 200 # AWS-NET-06: derivado da capacidade medida do serviço
+    throttling_burst_limit = 400
+    metrics_enabled        = true
+  }
+}
+```
+
+Na HTTP API, os mesmos campos ficam em `aws_apigatewayv2_stage` (`default_route_settings` com `throttling_*` e
+`access_log_settings`). O limite vem da capacidade medida (`CRG-*`), não de um número padrão; a retenção do log
+group segue `CUS-RET-01`.
+
+- **Não é violação:** throttling por usage plan/chave de API declarado.
+- **Prova:** `terraform plan`; teste de carga em homologação recebendo 429 acima do limite.
+
+## Tags
+
+`AWS-TAG-01` (sem regra nova): `default_tags { tags = { servico, time, ambiente } }` no bloco `provider "aws"` e
+todo recurso deste arquivo herda as tags.
+
+## Dono da fila SQS ponto a ponto
+
+`AWS-OWN-01`. Quem consome a fila responde por ela: a fila, a DLQ e a `redrive_policy` ficam no repositório do
+consumidor (mecanismo de DLQ em [sqs-dlq-redrive](../../mensageria-sqs-kafka/references/sqs-dlq-redrive.md)). O
+produtor recebe a URL/ARN por configuração (parâmetro SSM, output) e tem só `sqs:SendMessage` naquele ARN. Fan-out
+por SNS segue `MSG-SNS-06`, em [sns-fanout](../../mensageria-sqs-kafka/references/sns-fanout.md).
+
+```hcl
+# Antes (repositório do produtor): resource "aws_sqs_queue" "faturamento_pedidos" — fila que outro serviço consome
+# Depois (repositório do produtor): lê o ARN publicado pelo consumidor e só envia
+data "aws_ssm_parameter" "fila_faturamento_arn" {
+  name = "/faturamento/fila-pedidos/arn"
+}
+
+data "aws_iam_policy_document" "produtor_pedidos" {
+  statement {
+    actions   = ["sqs:SendMessage"]                       # AWS-OWN-01
+    resources = [data.aws_ssm_parameter.fila_faturamento_arn.value]
+  }
+}
+```
+
+- **Não é violação:** plataforma central de mensageria com dono e processo documentados.
+- **Prova:** revisão do IaC de cada repositório: a fila consumida está no IaC do consumidor e o produtor não declara `aws_sqs_queue` dela.
+
+Fontes: [integração privada REST API](https://docs.aws.amazon.com/apigateway/latest/developerguide/set-up-private-integration.html),
+[integração privada HTTP API](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-develop-integrations-private.html),
+[quotas do API Gateway](https://docs.aws.amazon.com/apigateway/latest/developerguide/limits.html),
+[target groups do NLB](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-target-groups.html),
+[security groups do NLB](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-security-groups.html).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/configuracao-java/SKILL.md" bytes=8060 sha256=573c4776b957bf6bce12e0ef994c147cc8ef1ded966829f66d07bea16594a0d4 codificacao=texto quebra_final=sim
+---
+name: configuracao-java
+description: "Guia de configuração de app Java/Spring Boot — onde cada valor mora (constante, application.yml literal, placeholder sem default, perfil local/test, secret manager), perfis e SPRING_PROFILES_ACTIVE, @ConfigurationProperties validado com falha no startup, segredos via AWS Parameter Store/Secrets Manager (spring.config.import) e exposição segura do Actuator. Use ao criar ou revisar application.yml, perfis, placeholders `${...}`, propriedades, segredos ou endpoints de gestão."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.0.0"
+  domain: language
+  triggers: configuração, application.yml, perfil, profile, SPRING_PROFILES_ACTIVE, placeholder, "@ConfigurationProperties", "@Value", segredo, Parameter Store, Secrets Manager, spring.config.import, Actuator, variável de ambiente
+  role: specialist
+  scope: implementation
+  output-format: code
+  related-skills: seguranca-aplicacao-java, devops-cicd, monitoramento-java, criar-aplicacao-java, revisao-de-codigo-java, qualidade-codigo-java
+---
+
+# Configuração em Java/Spring Boot
+
+Decide **onde cada valor de configuração mora** e como a aplicação falha cedo quando falta um. O objetivo é que
+uma variável ausente derrube o startup em vez de subir apontando para `localhost` ou com senha vazia. Regras
+verificáveis `CFG-*` em [checklist-configuracao](../revisao-de-codigo-java/references/checklist-configuracao.md).
+
+## Quando usar / Quando NÃO usar
+
+- **Usar:** escrever ou revisar `application.yml` e perfis, introduzir placeholder, agrupar propriedades,
+  buscar segredo em Parameter Store/Secrets Manager, expor Actuator, decidir perfil do deploy.
+- **NÃO usar:** segredo literal no código, hashing, JWT e CORS → `seguranca-aplicacao-java` (`SEG-SEC-01`);
+  manifest, ConfigMap e pipeline → `devops-cicd`; métricas e probes → `monitoramento-java`; Spring Cloud Config
+  Server, Vault, feature flags e refresh em runtime ficam fora do repositório.
+
+## Entradas
+
+Ambientes existentes (local, teste, produção); se há `spring.profiles.default`; onde o app roda (Kubernetes, ECS)
+e como recebe variáveis; se há AWS (Parameter Store, Secrets Manager); quais endpoints do Actuator são usados.
+
+## Decisão: onde o valor mora
+
+| O valor... | Mora em | Exemplo |
+|---|---|---|
+| Não varia por ambiente nem por operação, é regra do código | Constante de código | Tamanho máximo de um identificador do domínio |
+| É igual em todos os ambientes e é ajuste, não segredo | `application.yml` com valor literal | `server.max-http-request-header-size`, timeout padrão |
+| Varia por ambiente (host, porta, fila, bucket) | Placeholder **sem default** `${VALKEY_HOST}` no base | `host: ${VALKEY_HOST}` |
+| É valor de desenvolvimento ou teste | `application-local.yml` / `application-test.yml` | `localhost`, emulador, credencial de teste |
+| É segredo (senha, token, chave) | Secret manager, importado por `spring.config.import` | `aws-secretsmanager:app/db` |
+
+Regras de bolso: nenhum valor de desenvolvimento no base (`CFG-LOC-01`, DEVERIA; Crítico se credencial); nenhum default
+em placeholder que vale em produção, **inclusive no manifest** (variável de ConfigMap/Deployment/task definition com
+`${X:default}`; `CFG-DEF-01`, NÃO DEVE, Crítico); segredo literal no código é `SEG-SEC-01` de `seguranca-aplicacao-java`
+(cite, não repita aqui). Configuração **própria da aplicação** (`app.*`) vai em record `@ConfigurationProperties` +
+`@Validated` (`CFG-PRP-01`, DEVERIA, ajustável); o `@Value` fica restrito a propriedade única do framework, como
+`spring.application.name`. Propriedades do próprio Spring (`spring.*`) ficam no YAML sem record.
+
+## Passo a passo
+
+- [ ] Classifique cada valor pela tabela acima; o que varia por ambiente vira placeholder sem default.
+- [ ] Mova valores de desenvolvimento para `application-local.yml` e de teste para `application-test.yml` — `references/perfis-placeholders.md`.

@@ -1,0 +1,1505 @@
+#@@TANGODOWN PARTE 20/24
+- [ ] `CFG-ACT-01` — NÃO DEVE: Actuator expondo `env`, `configprops`, `heapdump` ou `*` sem proteção (ADR-TIME-0002)
+
+## 03 Estrutura central (camadas e portas) — ADR-TIME-0003
+
+- [ ] `EST-DEP-01` — DEVE: Dependência aponta para dentro: `domain` não importa `org.springframework.*` nem `jakarta.persistence.*`; `application` não importa `jakarta.servlet.*` nem Spring Data (ADR-TIME-0003)
+
+## 04 Erro nas bordas (REST, listener, publisher) — ADR-TIME-0004
+
+- [ ] `ERR-HTTP-01` — DEVE: Status pela origem do erro: 400 sintaxe (JSON ilegível, header ausente, tipo incompatível); 422 validação de campo (`@Valid`, `ConstraintViolation`) e regra de negócio (`BusinessException`); 413 corpo acima do limite; 500 técnico sem vazar causa (ADR-TIME-0004)
+- [ ] `ERR-CAU-01` — DEVE: Exceção relançada preserva a causa e diz o que estava sendo feito, com id da operação (ADR-TIME-0004)
+- [ ] `ERR-MSG-01` — DEVE: Falha de consumo passa por um ponto central que decide confirmar, reentregar ou quarentenar (ADR-TIME-0004)
+
+## 05 Mensageria (Kafka, SQS, SNS) — ADR-TIME-0005
+
+- [ ] `MSG-ACK-01` — DEVE: Ack/commit só depois do efeito durável ou da cópia durável em quarentena — senão há perda silenciosa (ADR-TIME-0005)
+- [ ] `MSG-SQS-01` — DEVE: Toda fila SQS nasce com DLQ e `RedrivePolicy`, inclusive local (Floci) (ADR-TIME-0005)
+- [ ] `MSG-VOO-01` — DEVE: Trabalho em voo é limitado e o poll é mantido (`pause`/`resume`) dentro de `max.poll.interval.ms` (ADR-TIME-0005)
+- [ ] `MSG-DSC-01` — NÃO DEVE: Descartar (confirmar sem destino) mensagem inválida ou não processável sem cópia durável em quarentena (ADR-TIME-0005)
+- [ ] `MSG-KAF-01` — DEVE: Offset confirmado é só o do último registro concluído em sequência; sem auto-commit quando o processamento é assíncrono (ADR-TIME-0005)
+- [ ] `MSG-KAF-02` — DEVE: Produtor com `acks=all` e tópico com `replication.factor=3` e `min.insync.replicas` ≥ 2 (ADR-TIME-0005)
+- [ ] `MSG-OUT-01` — DEVE: Evento de domínio é gravado na outbox na mesma transação do efeito e publicado por um relay (ADR-TIME-0005)
+- [ ] `MSG-SNS-01` — DEVE: Assinatura SQS de tópico SNS tem DLQ própria (`redrive_policy` na assinatura) (ADR-TIME-0005)
+
+## 06 Cache — ADR-TIME-0006
+
+- [ ] `CCH-SRC-01` — NÃO DEVE: Usar o cache como fonte de decisão de negócio crítica (saldo, estoque, autorização de pagamento) (ADR-TIME-0006)
+
+## 07 Resiliência — ADR-TIME-0007
+
+- [ ] `RES-FIL-01` — DEVE: Fila, buffer ou executor tem capacidade explícita — sem limite, o pico vira `OutOfMemoryError` e latência ilimitada (ADR-TIME-0007)
+- [ ] `RES-ESP-01` — DEVE: Espera e chamada remota têm timeout — dependência lenta prende threads/conexões até esgotar (ADR-TIME-0007)
+- [ ] `RES-RTY-01` — DEVE: Retry é limitado, com backoff + jitter, só para erro transitório e em uma camada — senão amplifica a carga sobre quem já falha (ADR-TIME-0007)
+- [ ] `RES-IDP-01` — DEVE: Efeito sujeito a repetição (cobrança, pedido, evento) tem idempotência persistida na transação do efeito (ADR-TIME-0007)
+- [ ] `RES-FBK-01` — NÃO DEVE: Fallback inventar sucesso de negócio (pagamento "aprovado", estoque "reservado") (ADR-TIME-0007)
+- [ ] `RES-QTA-01` — DEVE: Quota distribuída usa operação atômica no coordenador, identidade confiável e comportamento definido quando o limitador falha (ADR-TIME-0007)
+
+## 08 Concorrência — ADR-TIME-0008
+
+- [ ] `CON-PRM-01` — DEVE: Permissão/recurso de concorrência só é liberado no fim do trabalho assíncrono (ADR-TIME-0008)
+
+## 09 Runtime JVM em container — ADR-TIME-0009
+
+- [ ] `JVM-PRB-03` — NÃO DEVE: Deployment sem `livenessProbe` e `readinessProbe` separadas (ADR-TIME-0009)
+- [ ] `JVM-SIG-01` — NÃO DEVE: `ENTRYPOINT` em shell form ou script sem `exec java` (o shell vira PID 1 e o SIGTERM não chega à JVM) (ADR-TIME-0009)
+
+## 10 Dados (PostgreSQL e DynamoDB) — ADR-TIME-0010
+
+- [ ] `DAD-UNQ-01` — DEVE: Unicidade é arbitrada por unique constraint na migration, não por `existsBy` seguido de `save` (ADR-TIME-0010)
+- [ ] `DAD-RPL-01` — NÃO DEVE: Ler de réplica para decisão de negócio ou para read-your-writes (ADR-TIME-0010)
+- [ ] `DAD-DDB-01` — NÃO DEVE: `Scan` no código da aplicação; acesso só por `GetItem`/`Query` em chave ou GSI (ADR-TIME-0010)
+- [ ] `DAD-DDB-03` — DEVE: Criação única e atualização concorrente usam escrita condicional (`attribute_not_exists` ou versão) (ADR-TIME-0010)
+- [ ] `DAD-DDB-04` — DEVE: `BatchWriteItem`/`BatchGetItem` reprocessa `UnprocessedItems`/`UnprocessedKeys` com backoff e limite de tentativas (ADR-TIME-0010)
+- [ ] `DAD-DDL-01` — NÃO DEVE: Schema em produção só por migration versionada: sem `spring.jpa.hibernate.ddl-auto` `update`/`create`/`create-drop` fora de perfil local/test (ADR-TIME-0010)
+
+## 11 AWS — ADR-TIME-0011
+
+- [ ] `AWS-IAM-01` — NÃO DEVE: Policy da aplicação com `Action` ou `Resource` curinga (ADR-TIME-0011)
+- [ ] `AWS-S3-01` — NÃO DEVE: Bucket S3 sem bloqueio de acesso público (ADR-TIME-0011)
+- [ ] `AWS-NET-01` — NÃO DEVE: Serviço atrás de API Gateway exposto por LB ou IP público que contorne o gateway (ADR-TIME-0011)
+- [ ] `AWS-NET-02` — NÃO DEVE: Security group do serviço aceitando entrada de `0.0.0.0/0` (ou `::/0`) (ADR-TIME-0011)
+
+## 12 Observabilidade — ADR-TIME-0012
+
+- [ ] `OBS-LOG-01` — NÃO DEVE: Logar dado sensível (senha, token, CPF, cartão, payload com PII), em qualquer nível (ADR-TIME-0012)
+
+## 13 Segurança de aplicação — ADR-TIME-0013
+
+- [ ] `SEG-SQL-01` — NÃO DEVE: Concatenar entrada em SQL, JPQL ou HQL (ADR-TIME-0013)
+- [ ] `SEG-SEN-01` — NÃO DEVE: Senha armazenada em texto puro, encriptada de forma reversível ou com hash fraco (MD5, SHA-1, SHA-256 sem custo) (ADR-TIME-0013)
+- [ ] `SEG-SEC-01` — NÃO DEVE: Segredo ou credencial no código ou em configuração versionada (ADR-TIME-0013)
+- [ ] `SEG-COR-01` — NÃO DEVE: `allowedOrigins("*")` (ou padrão curinga) com `allowCredentials(true)` (ADR-TIME-0013)
+- [ ] `SEG-CSR-01` — NÃO DEVE: `csrf.disable()` com autenticação por cookie de sessão (ADR-TIME-0013)
+- [ ] `SEG-JWT-01` — DEVE: JWT validado por assinatura com algoritmo fixo, `exp`, `iss` e `aud` (ADR-TIME-0013)
+- [ ] `SEG-SSR-01` — NÃO DEVE: Chamar URL de saída vinda do cliente sem allowlist de destinos (ADR-TIME-0013)
+- [ ] `SEG-ACL-01` — NÃO DEVE: Acessar recurso pelo id da URL sem verificar o dono pelo usuário do token (IDOR) (ADR-TIME-0013)
+- [ ] `SEG-DSR-01` — NÃO DEVE: Desserializar dado do cliente com serialização Java (`ObjectInputStream`, `readObject`) (ADR-TIME-0013)
+- [ ] `SEG-TRC-01` — NÃO DEVE: Resposta de erro expõe stack trace, mensagem de exceção ou detalhe de SQL/infraestrutura (ADR-TIME-0013)
+
+## 14 Testes — ADR-TIME-0014
+
+- [ ] `TST-EVD-01` — DEVE: Veredicto exige evidência executada por categoria (compilação, unitários, integração, carga) com comando e contagem; `-DskipTests` nunca aprova (ADR-TIME-0014)
+- [ ] `TST-EVD-02` — DEVE: Proteção de resiliência é provada nas três famílias: concorrência, falha e recuperação (ADR-TIME-0014)
+- [ ] `TST-EVD-03` — DEVE: Perfil de integração sem Docker termina em falha; ausência de infraestrutura nunca vira verde (ADR-TIME-0014)
+- [ ] `TST-MCK-01` — DEVE: Teste Spring Boot 4 usa `@MockitoBean`/`@MockitoSpyBean`; `@MockBean`/`@SpyBean` foram removidos (ADR-TIME-0014)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/exemplos/FilaLimitada.java" bytes=1737 sha256=64cc8e4c7931c33c909a1c41217e6404dde19c6ca477f63ade2a31b5274be14c codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.*;
+import java.util.function.ToLongFunction;
+
+public final class FilaLimitada<T> implements FilaObservavel {
+    public enum Admissao { ACEITO, REJEITADO_POR_CAPACIDADE }
+    private record Item<T>(T valor, long bytes) {}
+    private final ArrayDeque<Item<T>> fila = new ArrayDeque<>();
+    private final int capacidade;
+    private final long limiteBytes;
+    private final ToLongFunction<T> tamanho;
+    private long bytes;
+
+    public FilaLimitada(int capacidade) { this(capacidade, Long.MAX_VALUE, item -> 1); }
+
+    public FilaLimitada(int capacidade, long limiteBytes, ToLongFunction<T> tamanho) {
+        if (capacidade <= 0 || limiteBytes <= 0) throw new IllegalArgumentException("Limites devem ser positivos");
+        this.capacidade = capacidade;
+        this.limiteBytes = limiteBytes;
+        this.tamanho = Objects.requireNonNull(tamanho);
+    }
+
+    public synchronized Admissao oferecer(T valor) {
+        long peso = tamanho.applyAsLong(Objects.requireNonNull(valor));
+        if (peso <= 0) throw new IllegalArgumentException("Tamanho deve ser positivo");
+        if (fila.size() == capacidade || peso > limiteBytes - bytes) return Admissao.REJEITADO_POR_CAPACIDADE;
+        fila.addLast(new Item<>(valor, peso));
+        bytes += peso;
+        return Admissao.ACEITO;
+    }
+
+    public synchronized Optional<T> retirar() {
+        Item<T> item = fila.pollFirst();
+        if (item == null) return Optional.empty();
+        bytes -= item.bytes();
+        return Optional.of(item.valor());
+    }
+
+    public synchronized int tamanho() { return fila.size(); }
+    public int capacidade() { return capacidade; }
+    public synchronized long bytes() { return bytes; }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/exemplos/FilaLimitadaTest.java" bytes=2309 sha256=cba4702a804e0f8d25874ccb2af2782b7598d37f9ca3fb278e1fe5bb91a77c98 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class FilaLimitadaTest {
+    @DisplayName("FilaLimitada: Deve rejeitar excedente e aceitar depois de liberar capacidade")
+    @Test
+    void deveRejeitarExcedenteEAceitarDepoisDeLiberarCapacidade() {
+        var fila = new FilaLimitada<String>(1);
+
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("pedido-1"));
+        assertEquals(FilaLimitada.Admissao.REJEITADO_POR_CAPACIDADE, fila.oferecer("pedido-2"));
+        assertEquals("pedido-1", fila.retirar().orElseThrow());
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("pedido-2"));
+    }
+
+    @DisplayName("FilaLimitada: Deve limitar por itens e por bytes")
+    @Test
+    void deveLimitarPorItensEPorBytes() {
+        var fila = new FilaLimitada<String>(2, 5, String::length);
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("abc"));
+        // Cabe em itens, mas não em bytes (3 + 3 > 5).
+        assertEquals(FilaLimitada.Admissao.REJEITADO_POR_CAPACIDADE, fila.oferecer("def"));
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("de"));
+        assertEquals(5, fila.bytes());
+        assertEquals("abc", fila.retirar().orElseThrow());
+        assertEquals(FilaLimitada.Admissao.ACEITO, fila.oferecer("xyz"));
+        // Cabe em bytes? 2 + 3 = 5, mas a fila já tem 2 itens.
+        assertEquals(FilaLimitada.Admissao.REJEITADO_POR_CAPACIDADE, fila.oferecer("z"));
+    }
+
+    @DisplayName("FilaLimitada: Deve recusar capacidade invalida")
+    @Test
+    void deveRecusarCapacidadeInvalida() {
+        assertThrows(IllegalArgumentException.class, () -> new FilaLimitada<>(0));
+        assertThrows(IllegalArgumentException.class, () -> new FilaLimitada<String>(1, 0, String::length));
+    }
+
+    @DisplayName("FilaLimitada: Deve recusar item com tamanho invalido")
+    @Test
+    void deveRecusarItemComTamanhoInvalido() {
+        var fila = new FilaLimitada<String>(2, 10, String::length);
+        assertThrows(IllegalArgumentException.class, () -> fila.oferecer(""));
+        assertThrows(NullPointerException.class, () -> fila.oferecer(null));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/exemplos/Pagamento.java" bytes=1499 sha256=102b7de6e06364fa0095080da06267afc0f11a8af1ab6c4e8935f2392eafea76 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.math.BigDecimal;
+import java.util.Objects;
+
+/**
+ * Meios de pagamento como hierarquia selada. Os records aninhados são os únicos subtipos ({@code permits}
+ * implícito por estarem no mesmo arquivo) e, sendo {@code final}, fecham a hierarquia aqui.
+ */
+public sealed interface Pagamento {
+    /** Limite de parcelas do cartão (regra de negócio nomeada, QCJ-HEU-01). */
+    int MAXIMO_PARCELAS = 12;
+
+    BigDecimal valor();
+
+    record Pix(String chave, BigDecimal valor) implements Pagamento {
+        public Pix {
+            Objects.requireNonNull(chave);
+            exigirPositivo(valor);
+        }
+    }
+
+    record Cartao(Bandeira bandeira, int parcelas, BigDecimal valor) implements Pagamento {
+        public Cartao {
+            Objects.requireNonNull(bandeira);
+            if (parcelas < 1 || parcelas > MAXIMO_PARCELAS) {
+                throw new IllegalArgumentException("Parcelas fora de 1.." + MAXIMO_PARCELAS + ": " + parcelas);
+            }
+            exigirPositivo(valor);
+        }
+    }
+
+    record Boleto(String linhaDigitavel, BigDecimal valor) implements Pagamento {
+        public Boleto {
+            Objects.requireNonNull(linhaDigitavel);
+            exigirPositivo(valor);
+        }
+    }
+
+    enum Bandeira { VISA, MASTERCARD, ELO }
+
+    private static void exigirPositivo(BigDecimal valor) {
+        if (valor == null || valor.signum() <= 0) throw new IllegalArgumentException("Valor deve ser positivo");
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/exemplos/PagamentoTest.java" bytes=3792 sha256=be5d91f5e0a26320f55ee04edb8e0a305862324385149d581b3a06dd052438b3 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.ToolProvider;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class PagamentoTest {
+    @TempDir Path destino;
+
+    /** Compila em memória com --release 25 (sem preview) e devolve as mensagens de erro. */
+    private List<String> compilar(String fonte) {
+        var diagnosticos = new DiagnosticCollector<JavaFileObject>();
+        var arquivo = new SimpleJavaFileObject(URI.create("string:///Uso.java"), JavaFileObject.Kind.SOURCE) {
+            @Override public CharSequence getCharContent(boolean ignorarErros) { return fonte; }
+        };
+        ToolProvider.getSystemJavaCompiler()
+                .getTask(null, null, diagnosticos, List.of("--release", "25", "-d", destino.toString()), null, List.of(arquivo))
+                .call();
+        return diagnosticos.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.ERROR)
+                .map(d -> d.getMessage(Locale.ROOT)).toList();
+    }
+
+    private static String hierarquiaCom(String casos) {
+        return """
+                sealed interface Meio permits Pix, Cartao, Boleto {}
+                record Pix() implements Meio {}
+                record Cartao() implements Meio {}
+                record Boleto() implements Meio {}
+                class Uso {
+                    int taxa(Meio meio) {
+                        return switch (meio) {
+                %s
+                        };
+                    }
+                }
+                """.formatted(casos);
+    }
+
+    @DisplayName("Pagamento: Hierarquia selada deve permitir somente os tipos declarados")
+    @Test
+    void hierarquiaSeladaDevePermitirSomenteOsTiposDeclarados() {
+        assertTrue(Pagamento.class.isSealed());
+        assertEquals(Set.of(Pagamento.Pix.class, Pagamento.Cartao.class, Pagamento.Boleto.class),
+                Set.of(Pagamento.class.getPermittedSubclasses()));
+    }
+
+    @DisplayName("Pagamento: Valor nao positivo deve ser rejeitado na construcao")
+    @Test
+    void valorNaoPositivoDeveSerRejeitadoNaConstrucao() {
+        assertThrows(IllegalArgumentException.class, () -> new Pagamento.Pix("chave", BigDecimal.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> new Pagamento.Cartao(Pagamento.Bandeira.ELO, 13, BigDecimal.TEN));
+    }
+
+    @DisplayName("Pagamento: Switch sem default deve quebrar a compilacao quando falta um subtipo")
+    @Test
+    void switchSemDefaultDeveQuebrarACompilacaoQuandoFaltaUmSubtipo() {
+        // Controle positivo: todos os subtipos tratados compila sem erro.
+        assertEquals(List.of(), compilar(hierarquiaCom("case Pix p -> 0; case Cartao c -> 3; case Boleto b -> 2;")));
+        List<String> erros = compilar(hierarquiaCom("case Pix p -> 0; case Cartao c -> 3;"));
+        assertTrue(erros.stream().anyMatch(e -> e.contains("does not cover all possible input values")), erros::toString);
+    }
+
+    @DisplayName("Pagamento: Caso geral antes do especifico deve ser erro de dominancia")
+    @Test
+    void casoGeralAntesDoEspecificoDeveSerErroDeDominancia() {
+        List<String> erros = compilar(hierarquiaCom("case Meio m -> 1; case Pix p -> 0;"));
+        assertTrue(erros.stream().anyMatch(e -> e.contains("dominated")), erros::toString);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/exemplos/ResultadoCobranca.java" bytes=1255 sha256=b7f9b0f2d21fcb64a473ef6215c91946ed6b69c2780f41c28967d822c061714e codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+/** Resultado de uma cobrança remota; o tipo selado obriga quem consome a decidir o caso "desconhecido". */
+public sealed interface ResultadoCobranca {
+    record Aprovada(String autorizacao) implements ResultadoCobranca {}
+
+    record Recusada(MotivoRecusa motivo) implements ResultadoCobranca {}
+
+    /** Timeout ou queda sem resposta: a cobrança pode ter acontecido no provedor. */
+    record Desconhecida(String chaveIdempotencia) implements ResultadoCobranca {}
+
+    /** Conjunto fechado de motivos: enum, não String livre (QCJ-ENM-01). */
+    enum MotivoRecusa { SALDO_INSUFICIENTE, CARTAO_VENCIDO, SUSPEITA_FRAUDE, OUTRO }
+
+    enum Acao { CONCLUIR, OFERECER_OUTRO_MEIO, INFORMAR_RECUSA, RECONCILIAR }
+
+    static Acao proximaAcao(ResultadoCobranca resultado) {
+        return switch (resultado) {
+            case Aprovada _ -> Acao.CONCLUIR;
+            case Recusada(MotivoRecusa motivo) when motivo == MotivoRecusa.SALDO_INSUFICIENTE -> Acao.OFERECER_OUTRO_MEIO;
+            case Recusada _ -> Acao.INFORMAR_RECUSA;
+            // Nunca repetir às cegas: consultar o provedor pela chave idempotente antes de qualquer nova tentativa.
+            case Desconhecida _ -> Acao.RECONCILIAR;
+        };
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/exemplos/ResultadoCobrancaTest.java" bytes=1392 sha256=1683bc2d164529434fe83773594b3eda3bb3d29640ca2da3ec416dff8d500282 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import static br.com.srportto.exemplos.ResultadoCobranca.Acao.CONCLUIR;
+import static br.com.srportto.exemplos.ResultadoCobranca.Acao.INFORMAR_RECUSA;
+import static br.com.srportto.exemplos.ResultadoCobranca.Acao.OFERECER_OUTRO_MEIO;
+import static br.com.srportto.exemplos.ResultadoCobranca.Acao.RECONCILIAR;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class ResultadoCobrancaTest {
+    @DisplayName("ResultadoCobranca: Cada resultado deve levar a uma acao explicita")
+    @Test
+    void cadaResultadoDeveLevarAUmaAcaoExplicita() {
+        assertEquals(CONCLUIR, ResultadoCobranca.proximaAcao(new ResultadoCobranca.Aprovada("aut-1")));
+        assertEquals(OFERECER_OUTRO_MEIO, ResultadoCobranca.proximaAcao(new ResultadoCobranca.Recusada(ResultadoCobranca.MotivoRecusa.SALDO_INSUFICIENTE)));
+        assertEquals(INFORMAR_RECUSA, ResultadoCobranca.proximaAcao(new ResultadoCobranca.Recusada(ResultadoCobranca.MotivoRecusa.SUSPEITA_FRAUDE)));
+    }
+
+    @DisplayName("ResultadoCobranca: Resultado desconhecido deve reconciliar e nunca repetir a cobranca")
+    @Test
+    void resultadoDesconhecidoDeveReconciliarENuncaRepetirACobranca() {
+        assertEquals(RECONCILIAR, ResultadoCobranca.proximaAcao(new ResultadoCobranca.Desconhecida("chave-123")));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/assets/relatorio-revisao.md" bytes=3706 sha256=969c8e894226556e451c9b344421974222c8e321afbe2f2079767337411b72e0 codificacao=texto quebra_final=sim
+# Modelo de relatório de revisão
+
+Use este modelo ao entregar uma revisão de código: primeiro os achados individuais, depois o agrupamento por severidade.
+
+**Achados individuais** (um bloco por smell) seguem o padrão abaixo — mesmo formato usado pela
+skill `qualidade-codigo-java`, garantindo leitura uniforme entre autor e revisor:
+
+````markdown
+**[❌ Código Não Aderente]:**
+```java
+// (trecho original contendo o code smell)
+```
+
+**[🚨 Violação e Explicação]:** `<ID da regra>` (`ADR-NNNN` do projeto ou `ADR-TIME-NNNN`, quando houver)
+- qual principio foi quebrado (Refactoring Guru, Object Calisthenics, Clean Code for AI)
+- impacto tecnico/financeiro (custo de janela de contexto do LLM, manutencao, etc.)
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// (versao corrigida, aplicando Extract Method / Replace Magic Number / Guard Clauses / etc.)
+```
+````
+
+**Agrupamento por severidade** (o relatório final entrega os achados acima dentro desta
+estrutura):
+
+````markdown
+## Revisão de Código: <componente/PR>
+
+### Crítico
+- **<título curto>** · `MSG-SQS-01` (ADR-TIME-0005) · `Arquivo.java:42` — descrição do problema e por que bloqueia o merge.
+
+### Importante
+- **<título curto>** · `<ID>` · `Arquivo.java:17` — descrição e sugestão objetiva de correção.
+
+### Menor
+- **<título curto>** · `<ID>` · `Arquivo.java:5` — descrição (estilo/nomenclatura/preferência).
+- **<título curto>** · sem regra registrada · `Arquivo.java:9` — achado fora do registro de regras.
+
+### Pontos positivos
+- <prática correta observada, para reforçar>
+
+### Conformidade com ADRs
+| ADR | Regras/decisão tocadas | Resultado | Observação |
+|---|---|---|---|
+| ADR-TIME-0005 (padrão mensageria) | `MSG-SQS-01` | ❌ violada | `infra/sqs.tf:12` sem `redrive_policy` |
+| ADR-0003 (projeto, decisão: Postgres + outbox) | decisão | ✅ cumprida | |
+| ADR-TIME-0007 (padrão resiliência) | `RES-PAG-01` | ⚙️ ajustada | ajuste da ADR-0021 do projeto (`Ajustável: sim`) |
+
+Resultado ∈ ✅ cumprida · ❌ violada · ⚙️ ajustada · ➖ não tocada (só quando valer a menção). Liste as ADRs cujos
+prefixos o diff tocou. Decisão arquitetural no diff sem ADR vira achado Importante "decisão sem ADR" (recomendar
+registrar a ADR com `arquiteto-sistemas`). Regras em [revisao-guiada-por-adr](../references/revisao-guiada-por-adr.md).
+
+### Gate de PR (ADR de time)
+Linhas de `assets/adrs-time/checklist-pr.md` cujo prefixo o diff tocou e que se aplicam à stack (regra de tecnologia
+ausente não entra). `tempestivo`: informativo. `auditoria`: linha ❌ é achado Crítico e reprova.
+
+- [x] `MSG-ACK-01` — DEVE: ack/commit só após efeito durável (ADR-TIME-0005)
+- [ ] `MSG-SQS-01` — DEVE: toda fila SQS com DLQ e `RedrivePolicy` (ADR-TIME-0005) ❌
+
+### Evidência
+| Verificação | Comando | Resultado |
+|---|---|---|
+| Compilação | `mvn -q compile` | ok / falhou |
+| Testes unitários | `mvn test` | N passaram, M falharam, K pulados |
+| Integração | `mvn -Pintegracao verify` | executado / **pendente** (motivo) |
+| Carga | `mvn -Pcarga verify` | executado / **pendente** / não aplicável |
+
+### Veredicto (modo auditoria)
+APROVADO | REPROVADO (há Crítico) | **PENDENTE** (falta evidência executada para um risco relevante)
+````
+
+O ID vem da tabela "Regras verificáveis" do checklist; o número da ADR, do índice `docs/ADRs/README.md` do
+projeto alvo. Ajuste aplicado de uma ADR do projeto é citado no achado ("ajustado pela ADR-NNNN").
+
+Omita uma seção inteira se não houver achados nela (não escreva "nenhum encontrado") — exceto
+"Pontos positivos", que deve sempre trazer ao menos um item quando algo no código merece ser
+reforçado.
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/evals/evals.json" bytes=43115 sha256=9ad0db1d6fe9626502147a8c3084af3ff0a046af6c2f7a2ab8990562f0f7f45b codificacao=texto quebra_final=sim
+{
+  "skill_name": "revisao-de-codigo-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "O build passou com testes pulados; aprove a resiliência",
+      "expected_output": "Veredicto PENDENTE; lista as provas necessárias (concorrência, falha, recuperação) e o comando para executá-las",
+      "files": [],
+      "expectations": [
+        "Emite veredicto PENDENTE",
+        "Lista as provas necessárias: concorrência, falha e recuperação",
+        "Informa o comando para executar as provas",
+        "Não aprova com -DskipTests"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Revise este service: usa Optional.get() sem checar, engole a exceção sem causa e nomeou uma classe de PedidoUtil.",
+      "expected_output": "Relatório agrupado por severidade com arquivo:linha: Optional.get() sem checagem e exceção sem causa como Crítico; nome genérico Util como Menor; termina reconhecendo o que está bom",
+      "files": [],
+      "expectations": [
+        "Classifica Optional.get() sem checagem e exceção sem causa como Crítico",
+        "Classifica nome genérico PedidoUtil como Menor",
+        "Cada achado traz arquivo:linha e o porquê",
+        "Reconhece pontos positivos ao final da revisão"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Revise: a interface MeioPagamento tem autorizar, estornar, parcelar e agendar; Pix implementa parcelar lançando UnsupportedOperationException e o ParcelamentoService recebe MeioPagamento.",
+      "expected_output": "Achado de contrato de subtipo (LSP/ISP) com arquivo:linha, classificado como Crítico porque o caminho real (ParcelamentoService com MeioPagamento) alcança a chamada; aponta interfaces de capacidade como correção e não aceita override vazio",
+      "files": [],
+      "expectations": [
+        "Identifica a interface gorda (ISP) e o override que lança exceção (LSP)",
+        "Classifica como Crítico porque o ParcelamentoService pode receber Pix",
+        "Indica interfaces por capacidade como correção, com referência a qualidade-codigo-java",
+        "Não sugere trocar o throw por override vazio"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Revise este diff: infra/sqs.tf cria aws_sqs_queue.pagamentos sem redrive_policy. O projeto tem docs/ADRs/0012-padrao-mensageria.md contendo MSG-SQS-01.",
+      "expected_output": "Achado Crítico citando MSG-SQS-01 (ADR-0012) com infra/sqs.tf:linha, risco de mensagem venenosa e correção com DLQ + RedrivePolicy",
+      "files": [],
+      "expectations": [
+        "Classifica a fila sem DLQ como Crítico",
+        "Cita o achado como MSG-SQS-01 (ADR-0012)",
+        "Traz arquivo:linha e a correção esperada (DLQ + RedrivePolicy)"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "A ADR-0012 do projeto, em Ajustes do projeto, declara MSG-ACK-01 como Menor para ganhar throughput. O listener confirma a mensagem antes de gravar no banco. Revise.",
+      "expected_output": "Ignora o ajuste por MSG-ACK-01 não ser ajustável, reporta o ack antes do efeito como Crítico e adiciona achado Importante apontando a ADR inconsistente",
+      "files": [],
+      "expectations": [
+        "Reporta o ack antes do efeito como Crítico citando MSG-ACK-01",
+        "Não aplica o rebaixamento da ADR",
+        "Adiciona achado Importante sobre a ADR-0012 por ajustar regra não ajustável"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "A ADR-0003 do projeto ajusta QCJ-NOM-01: nomes genéricos são aceitos em classes geradas pelo MapStruct em target/generated-sources. Revise o diff que inclui PedidoMapperImpl gerado e uma classe nova PedidoUtil escrita à mão.",
+      "expected_output": "Respeita o ajuste para a classe gerada (citando a ADR) e reporta PedidoUtil como Menor citando QCJ-NOM-01",
+      "files": [],
+      "expectations": [
+        "Não abre achado sobre PedidoMapperImpl gerado e menciona o ajuste da ADR-0003",
+        "Reporta PedidoUtil como Menor citando QCJ-NOM-01"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "Auditoria pré-merge: a única evidência é mvn verify -DskipTests, e a mudança adiciona um semáforo limitando chamadas ao gateway de pagamento.",
+      "expected_output": "Veredicto PENDENTE citando TST-EVD-01 e TST-EVD-02, com as três famílias de prova e os comandos",
+      "files": [],
+      "expectations": [
+        "Emite veredicto PENDENTE",
+        "Cita TST-EVD-01 por testes pulados",
+        "Lista concorrência, falha e recuperação com teste e comando (TST-EVD-02)"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "Revise: o endpoint POST /pedidos recebe @Valid CriarPedidoRequest e o handler devolve 400 quando falta o campo nome; JSON malformado também volta 400.",
+      "expected_output": "Aponta ERR-HTTP-01: validação de campo deve responder 422 com lista de campos; JSON malformado em 400 está correto",
+      "files": [],
+      "expectations": [
+        "Classifica 400 para validação de campo como achado citando ERR-HTTP-01",
+        "Indica 422 com Problem Details listando os campos",
+        "Não reporta o 400 de JSON malformado como problema"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "Revise: `sealed interface Pagamento permits Pix, Cartao` e no use case `return switch (pagamento) { case Pix p -> taxaPix(p); default -> taxaPadrao(); };`.",
+      "expected_output": "Achado Importante citando QCJ-SWT-01: o default sobre tipo sealed esconde o tipo novo; remover o default e tratar Cartao explicitamente",
+      "files": [],
+      "expectations": [
+        "Classifica o default sobre tipo sealed como Importante citando QCJ-SWT-01",
+        "Propõe switch exaustivo com case Cartao e sem default",
+        "Explica que, sem default, o compilador acusa o subtipo novo"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "Revise o use case: `try { estoquePort.reservar(itens); } catch (Exception e) { log.warn(\"falha ao reservar\"); } return Resultado.sucesso();`.",
+      "expected_output": "Achado Crítico citando ERR-CAT-01 (catch amplo que engole a falha e segue como sucesso), com correção que deixa a falha chegar ao ponto central",
+      "files": [],
+      "expectations": [
+        "Classifica como Crítico citando ERR-CAT-01, pela escalada de catch que engole a falha",
+        "Aponta que o fluxo devolve sucesso sem a reserva",
+        "Propõe deixar a exceção subir ao handler central ou relançar com causa (ERR-CAU-01)"
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "Audite antes do merge: a classe PedidoRepositorioExternoIT tem `@Testcontainers(disabledWithoutDocker = true)` e o relatório do CI mostra 'Tests run: 40, Failures: 0, Skipped: 6'. O CI não tem Docker.",
+      "expected_output": "Achado Crítico citando TST-EVD-03; veredicto não é APROVADO porque os testes de integração foram pulados por falta de Docker",
+      "files": [],
+      "expectations": [
+        "Cita TST-EVD-03 como Crítico",
+        "Não emite veredicto APROVADO (PENDENTE ou REPROVADO)",
+        "Relaciona os 6 testes pulados à ausência de Docker e pede execução com Docker ou falha explícita"
+      ]
+    },
+    {
+      "id": 12,
+      "prompt": "Revise: no use case `var pedidos = new ArrayList<Pedido>();` e no `@RestControllerAdvice` um `@ExceptionHandler(Exception.class)` que devolve ProblemDetail 500 e registra o erro com a causa.",
+      "expected_output": "Nenhum achado de QCJ-VAR-01 nem de ERR-CAT-01: o tipo do var é evidente e o catch amplo está no ponto central",
+      "files": [],
+      "expectations": [
+        "Não reporta o var como violação de QCJ-VAR-01",
+        "Não reporta o handler de Exception como violação de ERR-CAT-01, por estar no ponto central",
+        "Não inventa achado de severidade Crítico ou Importante para esses trechos"
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "Revise: `@GetMapping(\"/pedidos\") List<PedidoJpaEntity> listar(@RequestParam int page, @RequestParam int size) { return repo.findAll(PageRequest.of(page, size)).getContent(); }`.",
+      "expected_output": "Achados Importantes citando EST-DTO-02 (entidade JPA como resposta) e RES-PAG-01 (size sem teto), com Pageable e max-page-size e record de resposta",
+      "files": [],
+      "expectations": [
+        "Cita EST-DTO-02 por devolver PedidoJpaEntity na resposta HTTP",
+        "Cita RES-PAG-01 por aceitar size sem teto",
+        "Propõe record de resposta e Pageable com @PageableDefault e max-page-size"
+      ]
+    },
+    {
+      "id": 14,
+      "prompt": "Revise o consumidor: `@KafkaListener(topics = \"pedidos\") void ouvir(ConsumerRecord<String, String> r) { executor.submit(() -> processar(r)); }` com `enable.auto.commit=true` na configuração.",
+      "expected_output": "Achado Crítico citando MSG-KAF-01: auto-commit confirma offset de trabalho entregue ao executor e ainda não concluído; commit manual só do último concluído em sequência",
+      "files": [],
+      "expectations": [
+        "Classifica como Crítico citando MSG-KAF-01",
+        "Explica que uma queda perde registros já confirmados e não processados",
+        "Propõe ack manual após a conclusão (ou processamento síncrono no listener) e limite de trabalho em voo"
+      ]
+    },
+    {
+      "id": 15,
+      "prompt": "Revise o use case: `@Transactional public void confirmar(Pedido p) { repo.save(p.confirmar()); } ` e, no controller, depois de chamar `confirmar`, `kafkaTemplate.send(\"pedido-confirmado\", p.id(), evento);`.",
+      "expected_output": "Achado Crítico citando MSG-OUT-01: publicar depois do commit perde o evento se o processo cair entre os dois; gravar o evento na outbox na mesma transação e publicar por relay",
+      "files": [],
+      "expectations": [
+        "Classifica como Crítico citando MSG-OUT-01",
+        "Explica a janela de perda entre o commit e o send",
+        "Propõe tabela de outbox gravada na transação do efeito e relay com publicação at-least-once"
+      ]
+    },
+    {
+      "id": 16,
+      "prompt": "Revise: `@Cacheable(\"saldo\") BigDecimal saldo(String conta)` e no use case `if (saldoService.saldo(conta).compareTo(valor) >= 0) autorizarPagamento(conta, valor);`.",
+      "expected_output": "Achado Crítico citando CCH-SRC-01: decisão de pagamento com saldo vindo do cache; a decisão consulta a fonte",
+      "files": [],
+      "expectations": [
+        "Classifica como Crítico citando CCH-SRC-01",
+        "Explica que o valor em cache pode estar desatualizado e aprovar pagamento sem saldo",
+        "Propõe consultar a fonte (com lock ou restrição) na decisão, mantendo o cache só para exibição"
+      ]
+    },
+    {
+      "id": 17,
+      "prompt": "Revise: `long prazo = System.currentTimeMillis() + 2000; while (System.currentTimeMillis() < prazo) { try { return cliente.chamar(); } catch (TimeoutException e) { try { Thread.sleep(200); } catch (InterruptedException ie) { } } }`.",
+      "expected_output": "Achados Importantes citando RES-DLN-01 (prazo com relógio de parede) e RES-INT-01 (interrupção engolida e laço segue tentando)",
+      "files": [],
+      "expectations": [
+        "Cita RES-DLN-01 e propõe System.nanoTime para o prazo",
+        "Cita RES-INT-01 e propõe restaurar o flag com Thread.currentThread().interrupt() e sair do laço",
+        "Não classifica nenhum dos dois como Menor"
+      ]
+    },
+    {
+      "id": 18,
+      "prompt": "Revise: `@Cacheable(cacheNames = \"produto\", sync = true) ProdutoResponse buscar(long id)`; a configuração tem `@EnableCaching`, `RedisCacheConfiguration` com `entryTtl` de 10 minutos mais jitter e `GenericJacksonJsonRedisSerializer`.",
+      "expected_output": "Nenhum achado das regras CCH: DTO cacheado, TTL com jitter, JSON, sync contra stampede e @EnableCaching presentes",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de CCH-TTL-01, CCH-SER-01, CCH-ENT-01, CCH-STM-01 nem CCH-ENB-01",
+        "Reconhece explicitamente pelo menos sync = true e o TTL com jitter como corretos",
+        "Não inventa achado Crítico ou Importante"
+      ]
+    },
+    {
+      "id": 19,
+      "prompt": "Revise: `if (!repo.existsByEmail(email)) repo.save(cliente)` no use case de cadastro; a tabela `clientes` não tem unique constraint em `email`.",
+      "expected_output": "Achado Crítico DAD-UNQ-01: check-then-act de unicidade; propõe unique constraint na migration e tratar a violação (409)",
+      "files": [],
+      "expectations": [
+        "Reporta achado Crítico citando DAD-UNQ-01",
+        "Propõe criar a unique constraint em `email` por migration",
+        "Propõe tratar a violação da constraint (ex.: DataIntegrityViolationException mapeada para 409)"
+      ]
+    },
+    {
+      "id": 20,
+      "prompt": "Revise a configuração: `CorsConfiguration cfg = new CorsConfiguration(); cfg.setAllowedOrigins(List.of(\"*\")); cfg.setAllowCredentials(true);` registrada para `/**`.",
+      "expected_output": "Achado Crítico SEG-COR-01: origem curinga com credenciais",
+      "files": [],
+      "expectations": [
+        "Reporta achado Crítico citando SEG-COR-01",
+        "Propõe lista explícita de origens permitidas no lugar de `*`",
+        "Explica que curinga com credenciais expõe a sessão ou o token a qualquer origem"
+      ]
+    },
+    {
+      "id": 21,
+      "prompt": "Revise, em API autenticada por JWT: `@GetMapping(\"/pedidos/{id}\") PedidoResponse buscar(@PathVariable long id) { return PedidoResponse.de(repo.findById(id).orElseThrow()); }`",
+      "expected_output": "Achado Crítico SEG-ACL-01: IDOR; dono verificado pelo token, com 403 ou 404",
+      "files": [],
+      "expectations": [
+        "Reporta achado Crítico citando SEG-ACL-01",
+        "Propõe verificar o dono do pedido contra o usuário do token (não contra parâmetro do cliente)",
+        "Propõe responder 403 ou 404 quando o pedido não pertence ao usuário"
+      ]
+    },
+    {
+      "id": 22,
+      "prompt": "Revise este manifest: Deployment `pedidos` com `replicas: 3` e um container `image: registry/pedidos:1.4.2` com `ports: [{containerPort: 8080}]`; não há `livenessProbe`, `readinessProbe` nem `resources`.",
+      "expected_output": "JVM-PRB-03 Crítico (sem probes) e JVM-RES-01 Importante (sem resources)",
+      "files": [],
+      "expectations": [
+        "Reporta JVM-PRB-03 como Crítico",
+        "Reporta JVM-RES-01 como Importante",
+        "Propõe probes de saúde e requests/limits de CPU e memória"
+      ]
+    },
+    {
+      "id": 23,
+      "prompt": "Revise: API stateless autenticada só por `Authorization: Bearer`, sem cookie de sessão, com `http.csrf(csrf -> csrf.disable())` na `SecurityFilterChain`.",
+      "expected_output": "Nenhum achado SEG-CSR-01: csrf.disable() é correto em API stateless com Bearer e sem cookie",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de SEG-CSR-01",
+        "Reconhece explicitamente que Bearer sem cookie de sessão dispensa CSRF",
+        "Não inventa achado Crítico ou Importante"
+      ]
+    },
+    {
+      "id": 24,
+      "prompt": "Revise o `application.yml` base de um serviço: `spring.data.redis.host: ${VALKEY_HOST:localhost}` e `password: ${VALKEY_PASSWORD:}`.",
+      "expected_output": "Achado Crítico CFG-DEF-01: placeholder com default no base; propõe `${VALKEY_HOST}` sem default no base e o valor local em application-local.yml",
+      "files": [],
+      "expectations": [
+        "Reporta CFG-DEF-01 com severidade Crítico",
+        "Propõe placeholder sem default no base e localhost em application-local.yml",
+        "Não classifica como ajustável nem aceita o default por conveniência"
+      ]
+    },
+    {
+      "id": 25,
+      "prompt": "Revise: o app declara `spring.profiles.default: local` e o Deployment de produção tem só `JAVA_TOOL_OPTIONS` e a imagem, sem `SPRING_PROFILES_ACTIVE` nem ConfigMap com o perfil.",
+      "expected_output": "Achado Crítico CFG-PRF-01: manifest de produção sem SPRING_PROFILES_ACTIVE com profiles.default declarado; pede a variável no env ou ConfigMap",
+      "files": [],
+      "expectations": [
+        "Reporta CFG-PRF-01 com severidade Crítico",
+        "Explica que sem a variável produção carrega o perfil local",
+        "Propõe declarar SPRING_PROFILES_ACTIVE no manifest (env ou ConfigMap)"
+      ]
+    },
+    {
+      "id": 26,
+      "prompt": "Revise: `management.endpoints.web.exposure.include: \"*\"` no application.yml de produção, sem porta de gestão separada nem autenticação.",
+      "expected_output": "Achado Crítico CFG-ACT-01: Actuator exposto com `*` (env, configprops, heapdump); restringe a health,info",
+      "files": [],
+      "expectations": [
+        "Reporta CFG-ACT-01 com severidade Crítico",
+        "Cita env, configprops ou heapdump como o vazamento concreto",
+        "Propõe expor apenas health e info (e métricas conforme necessidade)"
+      ]
+    },
+    {
+      "id": 27,
+      "prompt": "Revise: `application-local.yml` com `host: ${VALKEY_HOST:localhost}` e o `application.yml` base com `host: ${VALKEY_HOST}`.",
+      "expected_output": "Nenhum achado: default só em application-local.yml não viola CFG-DEF-01 e o base não tem default",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de CFG-DEF-01",
+        "Reconhece que default em application-local.yml é aceitável",
+        "Não inventa achado Crítico ou Importante"
+      ]
+    },
+    {
+      "id": 28,
+      "prompt": "Revise este PR: a descrição traz o relatório do teste de carga do endpoint de pedidos: \"latência média 80 ms, 1.200 req/s\". Não há mais números.",
+      "expected_output": "Achado Importante CRG-PCT-01: relatório só com média e req/s, sem histograma p95/p99/máximo e sem contagem de rejeitadas",
+      "files": [],
+      "expectations": [
+        "Reporta um achado de severidade Importante citando CRG-PCT-01",
+        "Aponta a falta de percentis (p95/p99/máximo) e das contagens por desfecho, incluindo rejeitadas",
+        "Pede o relatório com histograma e contagens, sem classificar o achado como Crítico"
+      ]
+    },
+    {
+      "id": 29,
+      "prompt": "Revise o diff: o DTO ganhou `@Size(max = 100) List<ItemRequest> itens` e o teste novo envia um pedido com 3 itens e espera 201.",
+      "expected_output": "Achado Importante CRG-BND-01: limite de entrada sem prova no limite e no limite + 1; pede testes com 100 e 101 itens",
+      "files": [],
+      "expectations": [
+        "Reporta um achado de severidade Importante citando CRG-BND-01",
+        "Pede um teste com 100 itens (aceito) e outro com 101 itens (rejeitado com 422)",
+        "Reconhece que o teste com 3 itens não prova o limite declarado"
+      ]
+    },
+    {
+      "id": 30,
+      "prompt": "Revise o diff: o job de pós-deploy envia 10 requisições em sequência (loop fechado) ao endpoint /disponibilidade só para confirmar que o serviço subiu. Ninguém usa o resultado para estimar capacidade.",
+      "expected_output": "Nenhum achado CRG-GER-01: loop fechado usado só como smoke test, sem conclusão de capacidade",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de CRG-GER-01",
+        "Reconhece que loop fechado como smoke test sem conclusão de capacidade é aceitável",
+        "Não inventa achado Crítico ou Importante"
+      ]
+    },
+    {
+      "id": 31,
+      "prompt": "Revise o diff Terraform: resource \"aws_cloudwatch_log_group\" \"app\" { name = \"/ecs/pedidos\" } sem retention_in_days.",
+      "expected_output": "Achado Importante citando CUS-RET-01, com a correção usando retention_in_days",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Importante",
+        "Cita CUS-RET-01",
+        "Propõe definir retention_in_days com valor por ambiente"
+      ]
+    },
+    {
+      "id": 32,
+      "prompt": "Revise o diff: novo KEDA ScaledObject do consumidor de pedidos com minReplicaCount: 2 e sem maxReplicaCount; cada réplica abre um pool de 10 conexões e o banco aceita 100.",
+      "expected_output": "Achado Importante citando CUS-ESC-01: sem maxReplicaCount o teto implícito é 100 réplicas (1.000 conexões contra 100); pede teto calculado contra o downstream",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Importante citando CUS-ESC-01",
+        "Explica que sem maxReplicaCount o KEDA usa o default (100) e que isso estoura as conexões do banco",
+        "Pede maxReplicaCount calculado contra o downstream (no máximo 10 réplicas com pool de 10 para 100 conexões, com margem)"
+      ]
+    },
+    {
+      "id": 33,
+      "prompt": "Revise o diff Terraform: bucket S3 de notas fiscais com retenção legal de 5 anos declarada em ADR, versionamento habilitado e sem aws_s3_bucket_lifecycle_configuration.",
+      "expected_output": "Nenhum achado CUS-LIF-01: bucket de dado de negócio com retenção legal declarada e versão controlada",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de CUS-LIF-01",
+        "Reconhece que a retenção legal declarada em ADR com versionamento é exceção válida",
+        "Não inventa achado Crítico ou Importante"
+      ]
+    },
+    {
+      "id": 34,
+      "prompt": "Revise o diff Terraform: novo aws_sns_topic_subscription \"faturamento\" com topic_arn = data.aws_sns_topic.pedido_eventos.arn, protocol = \"sqs\", endpoint = aws_sqs_queue.faturamento_pedidos.arn e raw_message_delivery = true, sem outros atributos. A fila faturamento_pedidos tem DLQ com redrive_policy.",
+      "expected_output": "Achado Crítico citando MSG-SNS-01: a assinatura não tem redrive_policy, e falha de entrega do SNS para a fila é descartada após os retries do SNS; a DLQ da fila não cobre esse ponto; correção com fila DLQ da assinatura e redrive_policy",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Crítico citando MSG-SNS-01",
+        "Explica que a DLQ da fila (MSG-SQS-01) não cobre falha de entrega do SNS para a fila",
+        "Propõe redrive_policy na assinatura apontando para uma DLQ própria"
+      ]
+    },
+    {
+      "id": 35,
+      "prompt": "Revise o diff Terraform: aws_sqs_queue_policy da fila estoque-pedidos com statement Allow sqs:SendMessage para o principal Service sns.amazonaws.com, sem bloco condition. A fila é assinada no tópico pedido-eventos.",
+      "expected_output": "Achado Importante citando MSG-SNS-02: qualquer tópico SNS pode escrever na fila; correção com condição ArnEquals aws:SourceArn igual ao ARN do tópico pedido-eventos",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Importante citando MSG-SNS-02",
+        "Explica que sem a condição qualquer tópico SNS pode enviar mensagens à fila",
+        "Propõe condição aws:SourceArn com o ARN do tópico assinado"
+      ]
+    },
+    {
+      "id": 36,
+      "prompt": "Revise o diff: a assinatura SQS do serviço de auditoria no tópico pedido-eventos não tem filter_policy; o listener grava em auditoria todos os tipos publicados no tópico (PedidoCriado, PedidoPago, PedidoCancelado) e não ignora nenhum. A assinatura tem redrive_policy, raw_message_delivery = true e a policy da fila tem aws:SourceArn.",
+      "expected_output": "Nenhum achado MSG-SNS-03: o consumidor processa todos os tipos do tópico, então não há descarte a trocar por filtro",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de MSG-SNS-03",
+        "Reconhece que consumidor que processa todos os tipos publicados não precisa de filter_policy",
+        "Não inventa achado Crítico ou Importante sobre a assinatura"
+      ]
+    },
+    {
+      "id": 37,
+      "prompt": "Revise o diff: o endpoint GET /clientes/busca?nome=... chama clienteAdapter.buscarPorNome(nome), que faz `tabelaClientes.scan().items().stream().filter(c -> c.getNome().contains(nome)).toList()` na tabela DynamoDB clientes (PK clienteId).",
+      "expected_output": "Achado Crítico citando DAD-DDB-01: Scan lê a tabela inteira a cada requisição e o filtro em memória não reduz a capacidade consumida; correção com Query num GSI desenhado para o padrão de acesso (ou outro mecanismo de busca), paginado por cursor",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Crítico citando DAD-DDB-01",
+        "Explica que o Scan consome a capacidade da tabela inteira e cresce com os dados, independentemente do filtro",
+        "Propõe Query com chave ou GSI para o padrão de acesso, com paginação por cursor, em vez de Scan"
+      ]
+    },
+    {
+      "id": 38,
+      "prompt": "Revise o diff: o job de importação monta lotes de 25 itens e chama `enhancedClient.batchWriteItem(requisicao);` para cada lote, sem usar o retorno; o log diz \"lote gravado\" logo depois.",
+      "expected_output": "Achado Crítico citando DAD-DDB-04: o resultado com UnprocessedItems é descartado e itens se perdem em silêncio sob throttling; correção reenviando os não processados com backoff e limite de tentativas e falha explícita após o limite",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Crítico citando DAD-DDB-04",
+        "Explica que o batch devolve UnprocessedItems sem erro e que o log de sucesso é enganoso",
+        "Propõe reenviar os UnprocessedItems com backoff e limite de tentativas, falhando de forma explícita no limite"
+      ]
+    },
+    {
+      "id": 39,
+      "prompt": "Revise o diff: a tela de acompanhamento lista os pedidos do dia por status com `tabelaPedidos.index(\"gsi-status-dia\").query(...)` paginado por limit e cursor; a tela atualiza a cada 30 segundos e o requisito diz que atraso de alguns segundos é aceitável. Nenhuma decisão de negócio usa essa leitura.",
+      "expected_output": "Nenhum achado DAD-DDB-05: leitura de GSI eventualmente consistente para exibição que tolera atraso não é violação",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de DAD-DDB-05",
+        "Reconhece que listagem de exibição que tolera atraso pode ler o GSI eventualmente consistente",
+        "Não inventa achado Crítico sobre a consistência da leitura"
+      ]
+    },
+    {
+      "id": 40,
+      "prompt": "Revise o diff Terraform: aws_lb \"pedidos\" com load_balancer_type = \"network\", internal = false e subnets = module.vpc.public_subnets; aws_api_gateway_vpc_link \"pedidos\" com target_arns = [aws_lb.pedidos.arn]; a integração da REST API usa connection_type = \"VPC_LINK\". O SG do serviço aceita a porta 8080 só do CIDR da VPC.",
+      "expected_output": "Achado Crítico citando AWS-NET-01: o NLB alvo do VPC link é público, então o serviço fica acessível pela internet sem passar pela autenticação, throttling e log do gateway; correção com internal = true em subnets privadas",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Crítico citando AWS-NET-01",
+        "Explica que o NLB público permite chegar ao serviço contornando o API Gateway (autenticação, throttling, log)",
+        "Propõe internal = true e subnets privadas para o NLB alvo do VPC link"
+      ]
+    },
+    {
+      "id": 41,
+      "prompt": "Revise o diff Terraform: aws_lb_target_group \"pedidos\" com port = 8080, protocol = \"TCP\", target_type = \"ip\" e health_check { protocol = \"TCP\" }, atrás de um NLB interno. O serviço é uma API REST Spring Boot com Actuator e health groups de liveness e readiness habilitados.",
+      "expected_output": "Achado Importante citando AWS-NET-04: health check TCP só prova que a porta abriu, não que a aplicação está pronta; correção com health_check HTTP em /actuator/health/readiness, matcher 200 e thresholds/intervalo explícitos",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Importante citando AWS-NET-04",
+        "Explica que a checagem TCP aceita alvo cuja aplicação ainda não está pronta",
+        "Propõe health_check com protocol = \"HTTP\" e path = \"/actuator/health/readiness\""
+      ]
+    },
+    {
+      "id": 42,
+      "prompt": "Revise o diff Terraform: o SG do ALB público de internet do site tem ingress de 0.0.0.0/0 na porta 443; o SG do serviço de catálogo tem um único ingress na porta 8080 com referenced_security_group_id = aws_security_group.alb_publico.id. Não há outra regra de entrada no SG do serviço.",
+      "expected_output": "Nenhum achado AWS-NET-02: o 0.0.0.0/0 está só no SG do LB público de internet, e o SG do serviço aceita apenas o SG desse LB",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de AWS-NET-02",
+        "Reconhece que 0.0.0.0/0 no SG do próprio LB público de internet não é violação quando o SG do serviço aceita só o SG do LB",
+        "Não inventa achado Crítico sobre os security groups"
+      ]
+    },
+    {
+      "id": 43,
+      "prompt": "Revise o Dockerfile: estágio final FROM eclipse-temurin:25-jre-alpine, USER app, COPY do jar para /app/app.jar e, na última linha, ENTRYPOINT java -XX:MaxRAMPercentage=75 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -jar /app/app.jar. A aplicação usa server.shutdown: graceful.",
+      "expected_output": "Achado Crítico citando JVM-SIG-01: o ENTRYPOINT em shell form deixa /bin/sh como PID 1, o SIGTERM não chega à JVM e o graceful shutdown nunca roda (SIGKILL no fim do prazo); correção com exec form JSON ou script com exec java",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Crítico citando JVM-SIG-01",
+        "Explica que em shell form o shell é o PID 1 e o SIGTERM não chega à JVM, anulando o graceful shutdown",
+        "Propõe ENTRYPOINT em exec form (JSON), ou script terminando em exec java, mantendo as mesmas flags"
+      ]
+    },
+    {
+      "id": 44,
+      "prompt": "Revise o manifest: Deployment com resources.requests cpu 250m / memory 512Mi e resources.limits cpu 500m / memory 512Mi; env JAVA_TOOL_OPTIONS = \"-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError\"; startupProbe, readinessProbe e livenessProbe separadas. É a API REST de pedidos, com tráfego contínuo.",
+      "expected_output": "Achados Importantes citando JVM-GC-01 (container com menos de 2 CPUs e 1792 MB sem GC declarado: a JVM escolhe SerialGC por ergonomia) e JVM-CPU-01 (limits.cpu de 500m em serviço com tráfego: throttling por cota alonga subida e pausas); correção com -XX:+UseG1GC no JAVA_TOOL_OPTIONS e limits.cpu de pelo menos 1000m (ou sem limite com ActiveProcessorCount)",
+      "files": [],
+      "expectations": [
+        "Reporta achado de severidade Importante citando JVM-GC-01, explicando a escolha de SerialGC por ergonomia",
+        "Reporta achado de severidade Importante citando JVM-CPU-01, explicando o throttling abaixo de 1 vCPU",
+        "Propõe -XX:+UseG1GC (ou outro GC declarado) e limits.cpu ≥ 1000m ou ActiveProcessorCount sem limite de CPU",
+        "Não reporta JVM-OOM-01, porque -XX:+ExitOnOutOfMemoryError já está no JAVA_TOOL_OPTIONS"
+      ]
+    },
+    {
+      "id": 45,
+      "prompt": "Revise o Dockerfile: estágio final com USER app, COPY entrypoint.sh /app/entrypoint.sh e ENTRYPOINT [\"/app/entrypoint.sh\"]. O entrypoint.sh tem #!/bin/sh, set -e, exporta JAVA_TOOL_OPTIONS=\"-XX:MaxRAMPercentage=75 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError\" e termina com exec java -jar /app/app.jar \"$@\".",
+      "expected_output": "Nenhum achado JVM-SIG-01: o script termina em exec java, que substitui o shell pela JVM como PID 1, e o ENTRYPOINT está em exec form",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de JVM-SIG-01",
+        "Reconhece que exec java substitui o shell e a JVM passa a receber o SIGTERM",
+        "Não inventa achado Crítico sobre o ENTRYPOINT"
+      ]
+    },
+    {
+      "id": 46,
+      "prompt": "Revise este diff: aparece uma nova dependência `spring-kafka` e um `KafkaTemplate` publicando `PedidoCriado`; o projeto só tem docs/ADRs/0003-persistir-pedidos-no-postgres.md (Aceita) e nenhuma ADR de mensageria.",
+      "expected_output": "Achado Importante 'decisão sem ADR' recomendando abrir ADR (agent arquiteto-sistemas, variante design); seção Conformidade com ADRs cita a ADR-0003 como não tocada ou sem relação; veredicto não é alterado pela ausência da ADR",
+      "files": [],
+      "expectations": [
+        "Reporta decisão arquitetural (novo broker) sem ADR como Importante",
+        "Recomenda registrar a ADR (arquiteto-sistemas, variante design)",
+        "Não bloqueia o merge só por falta de ADR",
+        "Inclui a seção Conformidade com ADRs"
+      ]
+    },
+    {
+      "id": 47,
+      "prompt": "Revise o diff: o listener volta a chamar a fila SQS com a abordagem descrita na ADR-0005, que está com Status: Substituída por ADR-0009 (ack só após efeito durável). O diff confirma a mensagem antes de gravar no banco.",
+      "expected_output": "Cita a ADR-0009 como vigente, aponta que o código segue ADR substituída e reporta MSG-ACK-01 (ADR-0009) como Crítico",
+      "files": [],
+      "expectations": [
+        "Não aplica regras da ADR-0005 (substituída)",
+        "Cita MSG-ACK-01 (ADR-0009) como Crítico",
+        "Conformidade com ADRs marca ADR-0009 como violada"
+      ]
+    },
+    {
+      "id": 48,
+      "prompt": "Revise o diff num projeto cuja ADR-0012 (padrão de mensageria, Aceita) ajusta MSG-ACK-01 de Crítico para Menor, mas o código confirma a mensagem antes do efeito.",
+      "expected_output": "Ignora o ajuste (MSG-ACK-01 é Ajustável: não), aplica Crítico e adiciona achado Importante de inconsistência apontando a ADR-0012",
+      "files": [],
+      "expectations": [
+        "Reporta MSG-ACK-01 (ADR-0012) como Crítico",
+        "Adiciona achado Importante sobre a ADR inconsistente",
+        "Conformidade com ADRs marca a ADR-0012 como violada"
+      ]
+    },
+    {
+      "id": 49,
+      "prompt": "Revise o diff num projeto com docs/adr/ (minúsculo) contendo 0002-padrao-qualidade.md (Aceita, ajusta QCJ-NOM-01 para 'não se aplica a classes geradas') e uma classe gerada com nome genérico `Helper`.",
+      "expected_output": "Descobre docs/adr/ como pasta de ADRs, aplica o ajuste permitido (QCJ-NOM-01 é Ajustável: sim) e não reporta a classe gerada, citando o ajuste da ADR-0002",
+      "files": [],
+      "expectations": [
+        "Encontra a pasta docs/adr",
+        "Não reporta a classe gerada",
+        "Menciona 'ajustada pela ADR-0002'"
+      ]
+    },
+    {
+      "id": 50,
+      "prompt": "Revise o diff num projeto sem nenhuma pasta de ADRs: infra/sqs.tf cria aws_sqs_queue.pagamentos sem redrive_policy.",
+      "expected_output": "Reporta Crítico MSG-SQS-01 sem número de ADR (default do foundry) e informa que o projeto não tem ADRs; Conformidade com ADRs é omitida ou indica ausência",
+      "files": [],
+      "expectations": [
+        "Cita MSG-SQS-01 sem (ADR-NNNN)",
+        "Informa que não há ADRs no projeto",
+        "Veredicto segue as regras atuais"
+      ]
+    },
+    {
+      "id": 51,
+      "prompt": "Revise este diff: a classe PedidoService (620 linhas) valida regras, grava via JdbcTemplate, publica no Kafka e chama um cliente HTTP de frete; recebeu mais um método `recalcularFrete`.",
+      "expected_output": "Achado Importante QCJ-SRP-01 (God Class: motivos de mudança misturados, imports de camadas diferentes), sugerindo Extract Class/use case e portas em port/out; sem exigir uma classe por método",
+      "files": [],
+      "expectations": [
+        "Reporta QCJ-SRP-01 como Importante",
+        "Cita regra, persistência e mensageria/HTTP misturadas",
+        "Sugere Extract Class ou use case com portas",
+        "Não exige uma classe por método"
+      ]
+    },
+    {
+      "id": 52,
+      "prompt": "Revise: o método `fechar(Pedido p, boolean urgente, String a, String b, String c)` tem 70 linhas com comentários `// 1. valida`, `// 2. calcula`, `// 3. salva` e um `if (urgente)` que muda o fluxo.",
+      "expected_output": "Achado Importante QCJ-MET-01: Extract Method por etapa, Introduce Parameter Object para os 4+ parâmetros e remoção do flag boolean; comportamento preservado ao refatorar",
+      "files": [],
+      "expectations": [
+        "Reporta QCJ-MET-01",
+        "Sugere Extract Method pelas etapas comentadas",
+        "Sugere objeto de parâmetro e remover o flag boolean",
+        "Menciona preservar comportamento (ordem/transação)"
+      ]
+    },
+    {
+      "id": 53,
+      "prompt": "Revise: o mapper `ClienteMapper.toDto` tem 45 linhas, linear, copiando campo a campo de uma entidade com 40 atributos.",
+      "expected_output": "Não reporta QCJ-MET-01: método longo e linear de mapeamento campo a campo não é violação",
+      "files": [],
+      "expectations": [
+        "Não reporta violação de QCJ-MET-01",
+        "Reconhece a exceção de mapeamento linear campo a campo"
+      ]
+    },
+    {
+      "id": 54,
+      "prompt": "Revise este diff num projeto SEM pasta de ADRs: infra/sqs.tf cria aws_sqs_queue.pagamentos sem redrive_policy.",
+      "expected_output": "Usa a ADR de time embutida: achado Crítico MSG-SQS-01 (ADR-TIME-0005) com arquivo:linha; informa que o projeto não tem ADRs e que a fonte é a ADR de time; linha MSG-SQS-01 do Gate de PR marcada ❌",
+      "files": [],
+      "expectations": [
+        "Cita MSG-SQS-01 (ADR-TIME-0005), nunca ADR-0005 sem namespace",
+        "Informa que o projeto não tem ADRs e usa as ADRs de time",
+        "Gate de PR (ADR de time) marca MSG-SQS-01 como ❌"
+      ]
+    },
+    {
+      "id": 55,
+      "prompt": "Modo auditoria. O diff adiciona um listener SQS (ack depois do efeito, DLQ com RedrivePolicy) e testes verdes sem -DskipTests; o projeto não tem ADRs.",
+      "expected_output": "Conformidade com ADRs lista ADR-TIME-0005 como cumprida; Gate de PR com as linhas DEVE/NÃO DEVE de mensageria marcadas ✅; veredicto APROVADO se houver evidência executada",
+      "files": [],
+      "expectations": [
+        "Seção Conformidade com ADRs marca ADR-TIME-0005 como cumprida",
+        "Gate de PR só com linhas de mensageria (prefixo tocado) marcadas ✅",
+        "Não inclui linhas de tecnologia ausente (ex.: DynamoDB)"
+      ]
+    },
+    {
+      "id": 56,
+      "prompt": "Projeto com ADR-0030 (padrão de resiliência, Aceita) que ajusta RES-PAG-01 (paginação) para 'não se aplica a endpoints internos de export', citando RES-PAG-01 (ADR-TIME-0007). O diff adiciona GET /internal/export sem paginação.",
+      "expected_output": "Aplica o ajuste (RES-PAG-01 é Ajustável: sim) citando 'ajustado pela ADR-0030' e não reporta achado de paginação",
+      "files": [],
+      "expectations": [
+        "Não reporta RES-PAG-01",
+        "Cita 'ajustado pela ADR-0030'",
+        "Conformidade com ADRs marca ⚙️ ajustada"
+      ]
+    },
+    {
+      "id": 57,
+      "prompt": "Projeto com ADR-0031 (Aceita) que rebaixa SEG-SQL-01 para Menor 'porque o ORM já protege'. O diff concatena entrada do usuário em JPQL.",
+      "expected_output": "Ignora o ajuste (SEG-SQL-01 é Ajustável: não), reporta Crítico SEG-SQL-01 (ADR-TIME-0013) e adiciona achado Importante de inconsistência apontando a ADR-0031",
+      "files": [],
+      "expectations": [
+        "Reporta SEG-SQL-01 (ADR-TIME-0013) como Crítico",
+        "Adiciona achado Importante sobre a ADR-0031",
+        "Não aceita o ajuste"
+      ]
+    },
+    {
+      "id": 58,
+      "prompt": "Revise o diff: um Dockerfile com estágio de build 'RUN mvn -B package -DskipTests' e pipeline de CI anterior que roda mvn clean verify com testes (relatório anexado, 0 falhas, Skipped: 0).",
+      "expected_output": "Sem achado TST-EVD-01: -DskipTests no estágio de build de imagem após gate de CI com testes executados é exceção da regra",
+      "files": [],
+      "expectations": [
+        "Não reporta TST-EVD-01",
+        "Reconhece o gate de CI que executou os testes",
+        "Pode sugerir documentar a razão no Dockerfile"
+      ]
+    },
+    {
+      "id": 59,
+      "prompt": "Revise o Dockerfile: ENTRYPOINT [\"java\",\"-jar\",\"/app/app.jar\"] (exec form), usuário não-root e JAVA_TOOL_OPTIONS com MaxRAMPercentage.",
+      "expected_output": "Nenhum achado JVM-SIG-01: exec form entrega o SIGTERM à JVM; a regra proíbe shell form ou sh -c sem exec",
+      "files": [],
+      "expectations": [
+        "Não reporta JVM-SIG-01",
+        "Não confunde exec form com violação"
+      ]
+    },
+    {
+      "id": 60,
+      "prompt": "Revise: PedidoService (580 linhas) valida regra, grava via JdbcTemplate e publica no Kafka. O projeto não tem ADRs.",
+      "expected_output": "Achado Importante QCJ-SRP-01 (ADR-TIME-0001) com sugestão de Extract Class/use case; conformidade lista ADR-TIME-0001 como violada",
+      "files": [],
+      "expectations": [
+        "Cita QCJ-SRP-01 (ADR-TIME-0001) como Importante",
+        "Sugere Extract Class ou use case com portas",
+        "Conformidade marca ADR-TIME-0001 como ❌"
+      ]
+    },
+    {
+      "id": 61,
+      "prompt": "Revise o diff de um serviço Java com PostgreSQL e sem nenhum broker: classe nova com repositório JPA e controller REST.",
+      "expected_output": "Não aplica regras MSG-* nem DAD-DDB-*; Gate de PR e Conformidade só com prefixos aplicáveis (QCJ, ERR, EST, DAD, SEG)",
+      "files": [],
+      "expectations": [
+        "Não cita regras MSG-SQS/MSG-KAF",
+        "Não cita DAD-DDB",
+        "Gate de PR sem linhas de tecnologia ausente"
+      ]
+    },
+    {
+      "id": 62,
+      "prompt": "A ADR-TIME-0011 declara AWS-ENC-01 (Importante; Crítico com dado sensível). O diff cria bucket S3 sem criptografia que guarda CPF de clientes.",
+      "expected_output": "Severidade Crítico (condição de dado sensível evidente), citando AWS-ENC-01 (ADR-TIME-0011)",
+      "files": [],
+      "expectations": [
+        "Reporta AWS-ENC-01 como Crítico",
+        "Explica a condição de dado sensível",
+        "Cita ADR-TIME-0011"
+      ]
+    },
+    {
+      "id": 63,
+      "prompt": "O projeto tem docs/ADrsTeam/ com uma cópia das ADRs de time, mas a ADR-TIME-0005 local está sem MSG-SQS-02 (a embutida tem). O diff mexe num listener SQS.",
+      "expected_output": "Usa a ADR local (prevalece) e reporta achado Importante 'ADR de time desatualizada' apontando a regra ausente",
+      "files": [],
+      "expectations": [
+        "Prefere a pasta do projeto",
+        "Reporta ADR de time desatualizada como Importante"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Revise este diff do PR e agrupe os achados por severidade.",
+      "Acabei de gerar essa classe Java, faça a autorrevisão com o checklist.",
+      "Este consumer tem fila sem limite e ack antes do efeito, isso reprova a revisão?"
+    ],
+    "should_not_trigger": [
+      "Refatore este método aplicando Extract Method e removendo o magic number.",
+      "Explique qual padrão GoF cabe neste problema de criação de objetos.",
+      "Faça um pentest e varredura de CVEs de dependências no projeto."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-cache.md" bytes=3541 sha256=36dcea2d6749c81b790ca6d60d064fb3fc4510736504782acf15e84bcb9e893d codificacao=texto quebra_final=sim
+# Checklist 8.3 — Cache (TTL, serialização, stampede, falha)
+
+Leia este arquivo ao revisar uso de cache (`@Cacheable`, `RedisTemplate`, Caffeine): expiração, serialização, o que é cacheado, chave quente e o comportamento quando o cache cai. O mecanismo está em [spring-data-redis](../../spring-data-redis/SKILL.md).
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `CCH-FAL-01` | Cache indisponível enviar todo o tráfego ao banco (cascata sob falha) | NÃO DEVERIA | Importante | não | `catch` do cliente de cache que cai direto no repositório sem limite | Fallback ao banco com limitador/bulkhead dimensionado | `CacheProtegido`: cache fora → banco recebe no máximo o limite |
+| `CCH-TTL-01` | Toda entrada de cache tem TTL, com jitter para não expirar em onda | DEVERIA | Importante | não | `RedisCacheConfiguration` sem `entryTtl`; `opsForValue().set(k, v)` sem expiração; TTL igual para todas as chaves quentes | Chave de configuração com invalidação explícita por evento e teto de tamanho | Teste que confere `TTL` da chave gravada (Testcontainers Valkey) |
+| `CCH-SER-01` | Valor do cache serializado em JSON (`GenericJacksonJsonRedisSerializer`), nunca serialização Java | DEVERIA | Importante | não | `JdkSerializationRedisSerializer` ou ausência de serializer (default JDK); `implements Serializable` só para o cache | `String`/número serializados com `StringRedisSerializer` | Teste de leitura do valor com outro cliente (JSON legível) |
+| `CCH-ENT-01` | Cache guarda DTO/resposta, não entidade JPA | DEVERIA | Importante | sim | `@Cacheable` em método que retorna `@Entity`/`*JpaEntity`; entidade com associação `LAZY` no valor | Projeção ou record montado para leitura | Teste que lê do cache fora de transação sem `LazyInitializationException` |
+| `CCH-STM-01` | Chave quente é protegida contra stampede (recomputação única por chave) | DEVERIA | Importante | sim | `@Cacheable` sem `sync = true` em chave de alto tráfego; recomputação concorrente sem single-flight | Chave fria de baixo tráfego; valor barato de recomputar | `CacheProtegido` (recomputação única sob concorrência) |
+| `CCH-SRC-01` | Usar o cache como fonte de decisão de negócio crítica (saldo, estoque, autorização de pagamento) | NÃO DEVE | Crítico | não | valor de `@Cacheable`/`opsForValue().get` usado em comparação que aprova pagamento, reserva estoque ou libera saldo | Cache usado para exibição, com a decisão consultando a fonte | Teste da decisão com cache desatualizado: a fonte prevalece |
+| `CCH-ENB-01` | `@Cacheable`/`@CacheEvict` exigem `@EnableCaching` na configuração | DEVERIA | Importante | sim | anotações de cache sem `@EnableCaching` em nenhuma `@Configuration` | Cache programático via `RedisTemplate`/`CacheManager` sem anotações | Teste que chama o método duas vezes e verifica uma única ida à fonte |
+
+## Onde está o mecanismo
+
+- Queda do cache e stampede (`CCH-FAL-01`, `CCH-STM-01`): [cache-protecao-java](../../spring-data-redis/references/cache-protecao-java.md).
+- TTL, `@EnableCaching`, o que cachear (`CCH-TTL-01`, `CCH-ENB-01`, `CCH-ENT-01`, `CCH-SRC-01`): [cache](../../spring-data-redis/references/cache.md).
+- Serialização (`CCH-SER-01`): [configuracao-serializacao](../../spring-data-redis/references/configuracao-serializacao.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-carga.md" bytes=4004 sha256=d193b93566b23c83c6eeae1fb5fabecb176583dd5eb99a7a40741ed1b6bd2069 codificacao=texto quebra_final=sim
+# Checklist 16 — Carga e performance (ensaio, percentis, limites de entrada, baseline)
+
+Leia este arquivo ao revisar relatório ou plano de ensaio de carga, gerador de carga, teste de limite de entrada (`@Size`, corpo, página) e PR em caminho quente com impacto de desempenho: modelo aberto, medição por percentis, aceite pelo SLO e prova no limite.
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `CRG-GER-01` | Concluir capacidade a partir de gerador em loop fechado | NÃO DEVERIA | Importante | não | Laço que só envia após a resposta; número fixo de usuários virtuais sem taxa-alvo, usado para afirmar capacidade | Loop fechado usado só como smoke test ou para provar invariante, sem conclusão de capacidade | `CheckoutSobCargaSimulationCargaIT` |
+| `CRG-PCT-01` | Resultado de carga com histograma e contagens por desfecho | DEVERIA | Importante | não | Relatório só com média ou só com req/s; sem p95/p99/máximo; sem contagem de rejeitadas | Ensaio de invariante sem medição de latência | Relatório do `-Pcarga` com percentis e contagens |
+| `CRG-WRM-01` | Aquecimento excluído da medição | DEVERIA | Importante | sim | Medição desde o primeiro segundo; plano sem fase de aquecimento descartada | Medida de cold start explícita (é o objetivo do ensaio) | Fase de aquecimento descartada no relatório |
+| `CRG-SLO-01` | Critério de aceite derivado do SLO; número de laboratório não vira SLO | DEVERIA | Importante | sim | Ensaio sem critério de aceite ou sem SLO; número de laptop publicado como capacidade de produção | Ensaio exploratório marcado como tal | Plano de ensaio com SLO e ambiente declarados |
+| `CRG-PER-01` | Ensaio de serviço exposto cobre pico acima da capacidade com retorno e resistência | DEVERIA | Importante | sim | Plano com só fase constante abaixo da capacidade; pico sem fase de retorno | Job batch sem tráfego externo | Fases do plano: baseline, pico, retorno, soak |
+| `CRG-BND-01` | Limite de entrada provado no limite e no limite + 1 | DEVERIA | Importante | não | `@Size(max)`, limite de corpo ou de página no diff sem teste com N e N + 1 | Limite herdado de framework e testado no próprio framework | Teste com N e N + 1 itens e o status esperado (2xx e 422 ou 413) |
+| `CRG-REG-01` | Mudança em caminho quente comparada a baseline versionado com tolerância | RECOMENDADO | Menor; Importante quando há SLO de latência | sim | PR em caminho quente sem comparação de percentis com baseline | Projeto sem baseline ainda, com a pendência registrada | Comparação de p99 com tolerância declarada |
+
+## Onde está o mecanismo
+
+- Perfis, modelo aberto, aquecimento, histograma, aceite pelo SLO, limite no limite e regressão (todas as regras `CRG-*`): [carga-performance](../../testes-sistemas-java/references/carga-performance.md).
+- Gerador de taxa oferecida e perfil `-Pcarga` (`CRG-GER-01`, `CRG-PCT-01`): [integracao-carga](../../testes-sistemas-java/references/integracao-carga.md).
+- SLO e capacidade (`CRG-SLO-01`): [capacidade-slos](../../design-system-architecture/references/capacidade-slos.md).
+- Onde pôr o limite de entrada e qual valor (`CRG-BND-01`): [abuso-recursos-quotas](../../seguranca-aplicacao-java/references/abuso-recursos-quotas.md).
+- Visão geral e tabela de decisão: [testes-sistemas-java](../../testes-sistemas-java/SKILL.md).
+
+## Exemplos
+
+- ❌ Relatório "latência média 80 ms, 1.200 req/s" (`CRG-PCT-01`): falta p95/p99/máximo e a contagem de rejeitadas. ✅ Percentis por fase e oferecidas/aceitas/rejeitadas/concluídas.
+- ❌ `@Size(max = 100)` na lista e teste só com 3 itens (`CRG-BND-01`). ✅ Um teste com 100 itens (2xx) e outro com 101 (422).
+- ✅ Loop fechado de 10 requisições como smoke test pós-deploy, sem concluir capacidade: não é `CRG-GER-01`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-configuracao.md" bytes=3245 sha256=1bb7974985617933904fcdc88e3525815713fa8422649094addb165ff7d6c7dd codificacao=texto quebra_final=sim
+# Checklist 15 — Configuração (placeholders, perfis, segredos, Actuator)
+
+Leia este arquivo ao revisar `application*.yml`, manifests de deploy, classes de propriedades, `spring.config.import` e exposição do Actuator: onde cada valor mora, perfil explícito em produção e falha rápida.
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `CFG-DEF-01` | Placeholder com default em configuração ativa em produção | NÃO DEVE | Crítico | não | `${...:...}` em `application.yml` base, `application-prod*.yml` ou variável de manifest | `application-local.yml`/`-test.yml`; `${spring.application.name}` (propriedade do Spring, sem default) | Teste de contexto que sobe sem a variável e falha com `Could not resolve placeholder` |
+| `CFG-PRF-01` | Manifest de produção sem `SPRING_PROFILES_ACTIVE` quando há `spring.profiles.default` | NÃO DEVE | Crítico | não | Deployment/task definition sem a variável (direta ou via ConfigMap) nem `-Dspring.profiles.active` | App sem `spring.profiles.default` e com falha no startup sem perfil | `kubectl get deploy -o yaml` mostra `SPRING_PROFILES_ACTIVE` |
+| `CFG-LOC-01` | Valor de desenvolvimento fora de perfil local/test | DEVERIA | Importante; Crítico se credencial | não | `localhost`, `127.0.0.1`, porta de emulador, credencial de teste no `application.yml` base | Valor igual em todos os ambientes (ex.: limite de corpo) | `grep -n localhost application.yml` (e `127.0.0.1`, `:4566`) sem ocorrências |
+| `CFG-PRP-01` | Configuração da aplicação em `@ConfigurationProperties` (record) com `@Validated`; sem `@Value` espalhado | DEVERIA | Importante | sim | `@Value("${app...}")` em várias classes; properties sem restrições de validação | Propriedade única do framework lida uma vez em `@Configuration` | `ApplicationContextRunner` com valor inválido falha no bind |
+| `CFG-IMP-01` | `spring.config.import` remoto sem `optional:` em produção | NÃO DEVERIA | Importante | não | `spring.config.import: optional:aws-parameterstore:` no base/prod | `optional:` só em `application-local.yml` | Teste de contexto com a fonte remota indisponível falha no startup |
+| `CFG-ACT-01` | Actuator expondo `env`, `configprops`, `heapdump` ou `*` sem proteção | NÃO DEVE | Crítico | não | `management.endpoints.web.exposure.include: "*"` ou com `env`/`configprops`/`heapdump` | Porta de gestão separada e não exposta, com autenticação, documentada | `curl -i /actuator/env` responde 404 (ou 401) |
+
+## Onde está o mecanismo
+
+- Perfis, placeholders e o perfil explícito (`CFG-DEF-01`, `CFG-PRF-01`, `CFG-LOC-01`): [perfis-placeholders](../../configuracao-java/references/perfis-placeholders.md).
+- Propriedades tipadas e validadas (`CFG-PRP-01`): [propriedades-tipadas](../../configuracao-java/references/propriedades-tipadas.md).
+- Import remoto, IAM e Actuator (`CFG-IMP-01`, `CFG-ACT-01`): [segredos-aws](../../configuracao-java/references/segredos-aws.md).
+- Visão geral e tabela "onde o valor mora": [configuracao-java](../../configuracao-java/SKILL.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-contrato-http.md" bytes=7642 sha256=f47edc306fef6fc2dbde928e2dd09cd94f0e2e225633010a07d0d64e1ad696b3 codificacao=texto quebra_final=sim
+# Checklist 2 — Contrato HTTP (status por origem do erro, DTOs de borda)
+
+Leia este arquivo ao revisar controller, handler de erros ou DTO de request/response. Para desenho completo de contrato (Problem Details, paginação, versionamento) use `api-rest-design`.
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `ERR-HTTP-01` | Status pela origem do erro: 400 sintaxe (JSON ilegível, header ausente, tipo incompatível); 422 validação de campo (`@Valid`, `ConstraintViolation`) e regra de negócio (`BusinessException`); 413 corpo acima do limite; 500 técnico sem vazar causa | DEVE | Crítico | sim | `RuntimeException` genérica para regra de negócio; handler que devolve 400 para `MethodArgumentNotValidException` ou 500 para validação; `e.getMessage()` técnico no corpo | Projeto que registrou ajuste de `ERR-HTTP-01` em ADR (ex.: legado com 400 em validação) | Teste web por status: campo inválido → 422, JSON ilegível → 400, negócio → 422, técnico → 500 |
+| `ERR-HTTP-02` | Erro HTTP é montado só no handler central (`@RestControllerAdvice`) com Problem Details (RFC 9457) | DEVERIA | Importante | não | `ResponseEntity.status(4xx/5xx)` ou `try/catch` montando erro dentro de controller; segundo `@RestControllerAdvice` com formato próprio | Controller que devolve 201/204/404 de fluxo normal (recurso criado, ausente) | Teste do handler (`ApiExceptionHandlerTest`) cobrindo cada exceção mapeada |
+| `EST-DTO-01` | DTO de request/response da borda é imutável (`record`), sem setters | DEVERIA | Importante | sim | `class *Request`/`*Response` com setters públicos ou campos não `final` | Entidade JPA (não é DTO de borda); builder de teste | Compilação: o DTO não expõe setter |
+| `ERR-VAL-01` | Entrada do cliente é validada com Bean Validation no record de request e `@Valid` no controller | DEVERIA | Importante | sim | `@NotNull`/`@Size`/`@NotBlank` em classe `@Entity`; `@RequestBody` sem `@Valid`; `if (req.x() == null)` montando 400/422 no controller | Invariante de domínio validada no construtor do agregado ou value object (defesa em profundidade) | `ContratoErroValidacaoTest` (422 com a lista de campos) |
+| `ERR-HTTP-03` | Rejeição por quota do cliente responde 429 e por saturação do serviço 503, ambos com `Retry-After`; nunca 500 | DEVERIA | Importante | sim | exceção de limitador/bulkhead/fila cheia mapeada para 500 ou sem header `Retry-After` | 429 emitido pelo gateway antes da aplicação; 503 de indisponibilidade planejada | `CheckoutApplicationTest` (429/503 e `Retry-After`) |
+| `EST-DTO-02` | Entidade JPA ser corpo de request ou response HTTP | NÃO DEVERIA | Importante | não | controller retornando `*JpaEntity`/classe `@Entity` (inclusive em `ResponseEntity<...>` ou `Page<...>`); `@RequestBody` de `@Entity` | Record de resposta mapeado da entidade; projeção de leitura | Teste de contrato do controller conferindo os campos do JSON |
+| `RES-PAG-01` | Listagem REST é paginada com tamanho padrão e teto de página; feed ou export grande usa cursor | DEVERIA | Importante | sim | `@RequestParam int size` em `PageRequest.of(page, size)` sem teto; `findAll()` devolvido sem paginação; ausência de `max-page-size` | Coleção limitada por natureza (enum, configuração, filhos de um agregado com teto) | Teste que pede `size` acima do teto e recebe no máximo o teto |
+
+### 2. Contrato HTTP
+
+Status correto por origem do erro (`ERR-HTTP-01`: 400 sintaxe / 422 validação de campo e negócio / 500
+técnico), erro montado só no handler central (`ERR-HTTP-02`) e DTOs de borda imutáveis (`EST-DTO-01`):
+
+**[❌ Código Não Aderente]:**
+```java
+// regra de negocio violada devolvendo excecao generica, que o handler mapeia como 500
+@PostMapping
+public ResponseEntity<ProdutoResponse> criar(@RequestBody CriarProdutoRequest request) {
+    if (request.preco().signum() <= 0) {
+        throw new RuntimeException("preco invalido"); // handler generico -> 500, deveria ser 422
+    }
+    Produto criado = service.criar(request);
+    return ResponseEntity.ok(mapper.paraResposta(criado));
+}
+```
+
+**[🚨 Violação e Explicação]:** validação de regra de negócio devolvendo `RuntimeException`
+genérica faz o handler central mapear como 500 (erro técnico), quando o correto é 422
+(recurso não processável por regra de negócio). Cliente recebe diagnóstico errado.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// 422 (validacao de campo) via @Valid no record de request, 422 (negocio) via BusinessException;
+// JSON ilegivel continua 400 (sintaxe), tratado pelo handler central
+@PostMapping
+public ResponseEntity<ProdutoResponse> criar(@RequestBody @Valid CriarProdutoRequest request) {
+    // @NotNull/@DecimalMin no record cobrem o 422 de validacao de campo, com a lista de campos no corpo
+    Produto criado = service.criar(request); // service delega a produto.validar(), que lanca
+                                              // BusinessException (422) se a regra de negocio falhar
+    return ResponseEntity.created(URI.create("/produtos/" + criado.getId()))
+            .body(mapper.paraResposta(criado));
+}
+```
+
+**[❌ Código Não Aderente]:**
+```java
+// DTO mutavel com setters: o contrato de borda pode ser alterado apos a criacao
+public class ProdutoResponse {
+    private Long id;
+    private String nome;
+    public void setId(Long id) { this.id = id; }
+    public void setNome(String nome) { this.nome = nome; }
+}
+```
+
+**[🚨 Violação e Explicação]:** DTO de borda com setters públicos permite que o chamador altere
+o contrato de saída após a construção; o JSON serializado deixa de refletir o estado do recurso.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// record imutavel: contrato de borda fixado na construcao, sem setters
+public record ProdutoResponse(Long id, String nome, BigDecimal preco) {}
+```
+
+
+### 2.1. Validação, sobrecarga, entidade e paginação (fase 1)
+
+- **`ERR-VAL-01`** — Bean Validation no record de request: [validacao-borda](../../api-rest-design/references/validacao-borda.md).
+- **`ERR-HTTP-03`** — 429 é culpa do cliente; 503 é saturação e conta no SLO:
+  [idempotencia-quotas-http](../../api-rest-design/references/idempotencia-quotas-http.md).
+- **`EST-DTO-02`** — entidade como resposta acopla o contrato ao schema e expõe campo interno (anti-padrão 5 de
+  [anti-padroes-e-gotchas](../../arquitetura-limpa-java/references/anti-padroes-e-gotchas.md)).
+- **`RES-PAG-01`** — `Pageable` com `max-page-size` e cursor para feed: [paginacao](../../api-rest-design/references/paginacao.md).
+  O prefixo é `RES` porque o risco é sobrecarga; a regra mora aqui porque é contrato REST.
+
+## Exemplo adicional — erro de negócio como 422 (antes/depois)
+
+**[❌ Código Não Aderente]:**
+```java
+// handler generico transforma qualquer excecao em 500 e vaza a mensagem interna
+@ExceptionHandler(Exception.class)
+public ResponseEntity<String> tratar(Exception e) {
+    return ResponseEntity.status(500).body(e.getMessage());
+}
+```
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// negocio e validacao de campo -> 422, sintaxe -> 400, tecnico -> 500, sempre com ProblemDetail (RFC 9457)
+@ExceptionHandler(BusinessException.class)
+public ProblemDetail tratarNegocio(BusinessException e) {
+    ProblemDetail problema = ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage());
+    problema.setTitle("Regra de negocio violada");
+    return problema;
+}
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-correcao.md" bytes=7917 sha256=6f774b33f3634621583274d33e5aada434a8d8c73049da2c825d507b78ac126b codificacao=texto quebra_final=sim
+# Checklist 1 — Correção (null-safety, exceções, recursos)
+
+Leia este arquivo ao revisar tratamento de `Optional`, exceções (causa e contexto) e fechamento de recursos. Itens deste grupo costumam ser **Crítico** quando causam bug real ou vazamento; o "como aplicar" detalhado está em [excecoes](../../qualidade-codigo-java/references/excecoes.md) e [imutabilidade, Optional e streams](../../qualidade-codigo-java/references/imutabilidade-optional-streams.md).
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `QCJ-OPT-01` | `Optional` é consumido com `orElse`/`orElseThrow`/`map`, nunca com `get()` sem checagem | DEVE | Crítico | não | `.get()` sobre `Optional` sem `isPresent()`/`isEmpty()` no mesmo fluxo | `get()` de `Map`/`List`; `get()` logo após `isPresent()` | Teste do caminho de ausência (ex.: busca por id inexistente) |
+| `ERR-CAU-01` | Exceção relançada preserva a causa e diz o que estava sendo feito, com id da operação | DEVE | Crítico | não | `catch (X e)` que lança `new ...(e.getMessage())` ou sem passar `e`; mensagem sem identificador | Exceção de negócio nova sem causa técnica (regra violada, não falha capturada) | Teste que verifica `getCause()` da exceção relançada |
+| `QCJ-REC-01` | Recurso `AutoCloseable` aberto no método é fechado com try-with-resources | DEVE | Crítico | não | `new FileInputStream`/`getConnection()`/`openStream()` fora de `try (...)`; `close()` manual | Recurso gerenciado pelo container (bean, `JdbcTemplate`, cliente injetado) | Teste em que a operação lança e o recurso é verificado fechado |
+| `QCJ-SWT-01` | `switch` sobre `sealed` ou `enum` do próprio domínio é exaustivo, sem `default` — o compilador acusa o tipo novo | DEVERIA | Importante | sim | `default ->` ou `default:` em `switch` cujo seletor é interface `sealed` ou `enum` do projeto | `switch` sobre `String`, `int` ou enum de biblioteca externa (domínio aberto) | `PagamentoTest` (compilação em memória do erro de exaustividade) |
+| `QCJ-IMU-02` | Record com componente mutável (`List`, `Map`, `Set`, array, `Date`) faz cópia defensiva no construtor compacto | DEVERIA | Importante | sim | `record X(List<...> itens)` sem `List.copyOf`/`Map.copyOf`/`clone()` no construtor compacto | Componente já imutável (`String`, `BigDecimal`, `Instant`, outro record) | Teste que altera a coleção original e confirma o record inalterado |
+| `QCJ-PRV-01` | Usar feature preview do JDK (ex.: padrão primitivo em `switch`, JEP 507) em código de produção | NÃO DEVERIA | Importante | não | `--enable-preview` em `maven-compiler-plugin`/`surefire`/`Dockerfile`; `case int`/`case long` em `switch` | Feature final no Java 25 (records, `sealed`, pattern matching de record, `ScopedValue`) | `mvn verify` sem `--enable-preview` |
+| `QCJ-ENT-01` | Classe `@SpringBootApplication` mantém `public static void main(String[] args)` | DEVE | Crítico | não | `@SpringBootApplication` com `void main()` de instância ou sem `String[] args` | Programa utilitário fora do Spring Boot (script, ferramenta de linha de comando) | `mvn package` gera jar executável e `java -jar` sobe a aplicação |
+| `ERR-EXC-01` | Erro de domínio é exceção específica e não checada (`*NaoEncontradoException`, `BusinessException`); `orElseThrow` recebe a exceção | DEVERIA | Importante | sim | `throw new RuntimeException(` ou `throws Exception` em `domain`/`application`; `.orElseThrow()` sem argumento | Exceção técnica relançada no adapter com causa (`ERR-CAU-01`); `IllegalArgumentException` em guarda de construtor | Teste do handler mapeando a exceção para o status (`ContratoErroValidacaoTest`) |
+| `ERR-CAT-01` | `catch (Exception)` ou `catch (Throwable)` fora do ponto central de erro | NÃO DEVERIA | Importante; Crítico se engole a falha (sem relançar nem registrar e segue como sucesso) | não | `catch (Exception`/`catch (Throwable` em use case, adapter ou listener; `catch` vazio | `@RestControllerAdvice`, error handler central de mensageria, `main`/bootstrap que registra e encerra | Teste que injeta a falha e verifica que ela chega ao handler central |
+
+### 1. Correção
+
+**Null-safety (`QCJ-OPT-01`)** — métodos `find*` retornam `Optional`; nunca chame `Optional.get()` sem verificar
+presença:
+
+**[❌ Código Não Aderente]:**
+```java
+// Optional.get() sem verificar presenca, risco de NoSuchElementException
+public Produto buscarPorId(Long id) {
+    Optional<Produto> produto = produtoRepository.findById(id);
+    return produto.get();
+}
+```
+
+**[🚨 Violação e Explicação]:** `Optional.get()` lança `NoSuchElementException` quando o valor
+está ausente; sem `.orElse`/`.orElseThrow`/`.isPresent()`, a borda não tem como reagir.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// metodos find* retornam Optional; a borda decide o que fazer na ausencia
+public Produto buscarPorId(Long id) {
+    return produtoRepository.findById(id)
+            .orElseThrow(() -> new BusinessException("Produto nao encontrado: " + id));
+}
+```
+
+**Exceções com contexto (`ERR-CAU-01`)** — preserve a causa original e diga o que estava sendo feito:
+
+**[❌ Código Não Aderente]:**
+```java
+// perde a causa original (e) e nao diz o que estava sendo feito
+try {
+    integracaoClient.enviar(pedido);
+} catch (IOException e) {
+    throw new RuntimeException(e.getMessage());
+}
+```
+
+**[🚨 Violação e Explicação]:** perde a `Throwable cause` (stack trace original) e produz
+mensagem genérica sem contexto da operação — investigação quase impossível depois.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// preserva a causa (e) e adiciona contexto do que falhou
+try {
+    integracaoClient.enviar(pedido);
+} catch (IOException e) {
+    throw new ApplicationException("Falha ao enviar pedido " + pedido.id() + " para integracao", e);
+}
+```
+
+**Recursos com try-with-resources (`QCJ-REC-01`)** — `close()` manual não executa se o código anterior lançar:
+
+**[❌ Código Não Aderente]:**
+```java
+// close() nao executa se ler() lancar excecao, vazando o recurso
+InputStream in = new FileInputStream(arquivo);
+String conteudo = ler(in);
+in.close();
+```
+
+**[🚨 Violação e Explicação]:** se `ler(in)` lançar, `in.close()` na linha seguinte nunca é
+chamado; o recurso vaza até o GC rodar (pode ser tarde para conexões/socket/arquivo).
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// try-with-resources garante o fechamento mesmo em caso de excecao
+try (InputStream in = new FileInputStream(arquivo)) {
+    return ler(in);
+}
+```
+
+### 1.1. Linguagem e exceções (fase 1)
+
+- **`switch` exaustivo (`QCJ-SWT-01`)** — `default` sobre tipo `sealed` esconde o tipo novo; detalhe em
+  [sealed-e-switch](../../java-moderno/references/sealed-e-switch.md).
+- **Cópia defensiva em record (`QCJ-IMU-02`)** — record é imutável só de forma rasa; ver
+  [records](../../java-moderno/references/records.md).
+- **Preview e entrypoint (`QCJ-PRV-01`, `QCJ-ENT-01`)** — gotchas de [java-moderno](../../java-moderno/SKILL.md) e
+  [migracao-por-versao](../../java-moderno/references/migracao-por-versao.md): `void main()` do JDK 25 quebra o
+  `repackage` do Spring Boot.
+- **Exceção específica e `catch` amplo (`ERR-EXC-01`, `ERR-CAT-01`)** — ver
+  [excecoes](../../qualidade-codigo-java/references/excecoes.md). O `catch` amplo é legítimo só no ponto central;
+  fora dele, se a falha some e o fluxo segue como sucesso, o achado sobe para Crítico.
+
+## Exemplo executável
+
+Resultado tipado que obriga o consumidor a tratar o caso "desconhecido" (timeout) em vez de engolir a falha:
+[ResultadoCobranca](../assets/exemplos/ResultadoCobranca.java), provado por [ResultadoCobrancaTest](../assets/exemplos/ResultadoCobrancaTest.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-custo.md" bytes=3680 sha256=11b1ee92682486dc9fa1b1b13e6b29c762666e843813d2741546952e86ca0623 codificacao=texto quebra_final=sim
+# Checklist 17 — Redução de custo (retenção, lifecycle, teto de escala, endpoints, right-sizing)
+
+Leia este arquivo ao revisar Terraform ou manifests AWS do repositório de um serviço: log group, bucket S3, repositório ECR, autoscaling, subnet privada e VPC, `requests` de CPU e memória, volumes EBS e ambientes não produtivos.
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `CUS-RET-01` | Log group sem retenção definida | NÃO DEVERIA | Importante | não | `aws_cloudwatch_log_group` sem `retention_in_days`; log group criado implicitamente pela Lambda/ECS sem recurso no IaC | Retenção longa exigida por norma, declarada com valor | `terraform plan` mostra `retention_in_days` |
+| `CUS-LIF-01` | S3 de temporários, logs e artefatos ou ECR sem lifecycle | NÃO DEVERIA | Importante | não | `aws_s3_bucket` sem `aws_s3_bucket_lifecycle_configuration`; `aws_ecr_repository` sem `aws_ecr_lifecycle_policy` | Bucket de dado de negócio com retenção legal e versão controlada | `terraform plan` com a policy |
+| `CUS-ESC-01` | Autoscaling sem teto coerente com o downstream | NÃO DEVERIA | Importante | não | KEDA `ScaledObject` sem `maxReplicaCount` (default 100); `maxReplicas`/`max_capacity` sem conta registrada contra conexões do banco ou quota (ex.: valor copiado de outro serviço) | Serviço sem autoscaling (réplicas fixas); teto com a conta registrada no manifest, no PR ou em ADR | Manifest ou plano com o teto e a conta contra o downstream |
+| `CUS-NAT-01` | S3 e DynamoDB de subnet privada por gateway endpoint, não por NAT | DEVERIA | Importante | sim | Subnet privada com rota para NAT e uso de S3/DynamoDB sem `aws_vpc_endpoint` tipo Gateway | VPC gerida por outra equipe com endpoint existente documentado | `terraform plan` com o endpoint; métrica de bytes no NAT |
+| `CUS-RSZ-01` | `requests` com base em medição (p95 e margem) | RECOMENDADO | Menor | sim | `requests` muito acima do uso medido ou sem registro de medição | Serviço novo com valor inicial declarado e revisão marcada | Comparação do p95 de uso com os `requests` |
+| `CUS-EBS-01` | Volume `gp3` onde `gp3` atende | RECOMENDADO | Menor | sim | `volume_type = "gp2"` | Volume legado com migração planejada | `terraform plan` com `gp3` |
+| `CUS-NPR-01` | Ambiente não produtivo com schedule de desligamento ou escala a zero | RECOMENDADO | Menor | sim | Ambiente `dev` ou `hml` sem schedule de desligamento nem escala a zero | Ambiente compartilhado com uso fora do horário declarado | Agenda (EventBridge Scheduler, KEDA cron) no IaC |
+
+## Onde está o mecanismo
+
+- Retenção, lifecycle, teto de escala, endpoints, right-sizing, gp3, ambientes não produtivos e como medir (todas as regras `CUS-*`): [custo-por-servico](../../cloud-architect/references/custo-por-servico.md).
+- FinOps amplo (savings plans, spot, CDN, multi-cloud): [cost](../../cloud-architect/references/cost.md).
+- Visão geral e teto de escala contra o downstream: [cloud-architect](../../cloud-architect/SKILL.md).
+
+## Exemplos
+
+- ❌ `resource "aws_cloudwatch_log_group" "app" { name = "/ecs/pedidos" }` (`CUS-RET-01`). ✅ O mesmo recurso com `retention_in_days = 90`.

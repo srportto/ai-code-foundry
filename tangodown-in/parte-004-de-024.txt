@@ -1,0 +1,1894 @@
+#@@TANGODOWN PARTE 4/24
+  "Falhas clássicas (injeção, segredo no código, IDOR) se repetem quando não há combinado. Os combinados cobrem SQL, senhas, CORS/CSRF, JWT, SSRF, controle de acesso, desserialização e varredura de dependências.",
+  ("Segurança só na auditoria final", "Vulnerabilidade chega ao merge e custa mais para corrigir"),
+  ("SEG-SQL-01", "em.createQuery(\"from Pedido where cliente = '\" + cliente + \"'\"); // injeção", "em.createQuery(\"from Pedido where cliente = :cliente\").setParameter(\"cliente\", cliente);"),
+  "Nova exigência regulatória ou incidente de segurança.", None),
+ ("14", "testes", "Testes", "TST",
+  "Teste que só prova o caminho feliz não protege o comportamento. Os combinados cobrem casos de teste, evidência executada (nunca `-DskipTests` como prova), Docker em integração e provas de concorrência, falha e recuperação.",
+  ("Cobertura percentual como meta única", "Teste de implementação que passa e não detecta defeito"),
+  ("TST-EVD-01", "mvn verify -DskipTests # build verde como evidência", "mvn clean verify # testes executados; pendências declaradas no relatório"),
+  "Mudança de ferramenta de testes ou de pipeline.", None),
+ ("15", "carga-e-performance", "Carga e performance", "CRG",
+  "Capacidade sem medição é palpite. Os combinados cobrem plano de ensaio, malha aberta, limites de entrada (N e N+1) e regressão contra baseline.",
+  ("Ensaio de carga ocasional e sem plano", "Resultados não reproduzíveis e regressão sem aviso"),
+  ("CRG-GER-01", "// concluir capacidade com gerador em loop fechado (a carga cai quando o serviço desacelera)", "// gerador em malha aberta: taxa oferecida constante, com aquecimento e percentis (p50/p95/p99)"),
+  "Mudança de perfil de tráfego ou de SLO.", "Aplica-se a serviços expostos a tráfego."),
+ ("16", "reducao-de-custo", "Redução de custo", "CUS",
+  "Custo cresce em silêncio: retenção sem fim, escala sem teto, tráfego via NAT. Os combinados cobrem retenção, lifecycle, teto de autoscaling, endpoints e dimensionamento medido.",
+  ("Revisar custo só na fatura", "Surpresa mensal e retenção infinita de logs"),
+  ("CUS-RET-01", "resource \"aws_cloudwatch_log_group\" \"app\" {} # sem retention_in_days", "resource \"aws_cloudwatch_log_group\" \"app\" { retention_in_days = 30 }"),
+  "Mudança de contrato de custo ou de provedor.", "Aplica-se a serviços na AWS."),
+]
+
+SLUG_ARQ = {a[0]: f"{a[0].zfill(4)}-padrao-{a[1]}.md" for a in A}
+assert set(regras) == {a[3] for a in A}, set(regras) ^ {a[3] for a in A}
+
+# valida os IDs usados nos exemplos
+for a in A:
+    for e in (a[6] if isinstance(a[6], list) else [a[6]]):
+        assert e[0] in {r["id"] for r in regras[a[3]]}, f"ID de exemplo inexistente: {e[0]}"
+
+SAIDA.mkdir(parents=True, exist_ok=True)
+cl_pr = ["# Checklist de PR — regras obrigatórias do time", "",
+         "Gerado a partir das ADRs de time (`Aceita`) de `docs/ADrsTeam`. Contém **só** regras `DEVE` / `NÃO DEVE` (Crítico): qualquer caixa não marcada bloqueia o merge. Regras `DEVERIA` e `RECOMENDADO` ficam nas ADRs. Regra de tecnologia que o serviço não usa (ex.: `MSG-SQS-*` sem SQS) não se aplica.", "",
+         "Em comentário de PR, cite o ID e a ADR: `viola <ID> (ADR-TIME-NNNN)`.", ""]
+indice = ["# ADRs de time — padrões de codificação", "",
+          "Combinados do time derivados do registro de regras verificáveis do foundry (`skills/revisao-de-codigo-java/references/checklist-*.md`). Cada ADR é do tipo `padrão`, adota os níveis e severidades do registro **sem ajustes** e traz só ID, resumo, nível, severidade e ajustável; a definição completa (como detectar, o que não é violação, prova) fica no checklist de origem.", "",
+          "## Como funciona", "",
+          "- **Status `Aceita`:** as ADRs estão em vigor. O `java-revisor` e o hook de sessão só tratam como regra ADR `Aceita`; ADR `Substituída` ou `Descontinuada` é ignorada.",
+          "- **Ajustes:** só regras `Ajustável: sim` podem ser ajustadas, **por uma ADR do projeto** que cite `ID (ADR-TIME-NNNN)` (seção \"Ajustes do projeto\"), com motivo e dono. Regra `não` (perda de dado, efeito duplicado, segurança, custo sem teto) nunca é ajustada. Precedência: ADR do projeto > ADR de time > registro.",
+          "- **Code review:** achados citam `ID (ADR-TIME-NNNN)` (ADR de time) ou `ID (ADR-NNNN)` (ADR do projeto); o gate de PR é [checklist-pr.md](checklist-pr.md). Uma cópia destas ADRs vai embutida na skill `revisao-de-codigo-java` (`assets/adrs-time/`).",
+          "- **Tecnologia ausente:** regra de tecnologia que o serviço não usa (ex.: `MSG-SQS-*` sem SQS) não se aplica.", "",
+          "## ADRs", "", "| ADR | Assunto | Prefixo | Regras | DEVE/NÃO DEVE | Status |", "|---|---|---|---|---|---|"]
+
+total = 0
+for n, slug, titulo, pref, ctx, alt, ex, gat, esc in A:
+    rs = regras[pref]
+    total += len(rs)
+    criticas = [r for r in rs if r["nivel"] in ("DEVE", "NÃO DEVE")]
+    arq = SLUG_ARQ[n]
+    num = n.zfill(4)
+    tabela = "\n".join(f"| `{r['id']}` | {r['regra']} | {r['nivel']} | {r['sev']} | {r['ajust']} |" for r in rs)
+    fontes = ", ".join(f"`{x}`" for x in sorted({r["fonte"] for r in rs}))
+    escopo = esc or "vale para todo serviço do time."
+    escopo = escopo[0].lower() + escopo[1:]
+    exemplos = ex if isinstance(ex, list) else [ex]
+    bloco_ex = "\n\n".join(f"**❌ {e[0]}**\n```\n{e[1]}\n```\n\n**✅ {e[0]}**\n```\n{e[2]}\n```" for e in exemplos)
+    txt = f"""# ADR-TIME-{num}: Padrão de engenharia — {titulo} ({pref})
+
+- **Status:** Aceita
+- **Tipo:** padrão
+- **Data:** {DATA}
+- **Responsáveis:** time de desenvolvimento (preencher nomes)
+- **Assunto/prefixo:** {n} {titulo} — `{pref}`
+
+## Contexto
+
+{ctx}
+
+- Escopo: {escopo}
+- Fonte das regras: tabelas "Regras verificáveis" de {fontes} em `skills/revisao-de-codigo-java/references/`.
+- Hipóteses não verificadas: nenhuma; esta ADR formaliza o padrão do registro sem ajustes.
+
+## Decisão
+
+O time adota as {len(rs)} regras abaixo. Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-TIME-{num}) · arquivo:linha`.
+
+### Regras verificáveis
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+{tabela}
+
+Definição completa (como detectar, o que não é violação, prova): checklists acima.
+
+## Exemplos
+
+{bloco_ex}
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| {alt[0]} | Nenhum esforço inicial | {alt[1]} | O time prefere um combinado verificável a depender de memória individual |
+
+## Consequências
+
+- **Ganhos:** revisão citável por ID, menos retrabalho, mesmo critério entre pessoas e IA.
+- **Custos aceitos:** disciplina para seguir as {len(criticas)} regra(s) obrigatória(s) (DEVE/NÃO DEVE) e registrar exceções com motivo.
+
+## Ajustes do projeto
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**. Precedência: ADR do projeto > esta ADR de time > registro do foundry.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| — | nenhum | defaults adotados sem ajustes em {DATA}; ajuste específico de um projeto entra em ADR do projeto que cite `ID (ADR-TIME-{num})` |
+
+## Evidência e verificação
+
+- Code review: [checklist-pr.md](checklist-pr.md) (regras DEVE/NÃO DEVE) e relatório do `java-revisor`.
+- Provas: coluna "Prova" de cada regra no checklist de origem.
+
+## Gatilhos de revisão
+
+{gat} Também: três ajustes pedidos para a mesma regra em um trimestre ou regra nova no registro para o prefixo `{pref}`.
+"""
+    (SAIDA / arq).write_text(txt, encoding="utf-8", newline="")
+    indice.append(f"| [ADR-TIME-{num}]({arq}) | {titulo} | `{pref}` | {len(rs)} | {len(criticas)} | Aceita |")
+    if criticas:
+        cl_pr += [f"## {n} {titulo} — ADR-TIME-{num}", ""] + [f"- [ ] `{r['id']}` — {r['nivel']}: {r['regra']} (ADR-TIME-{num})" for r in criticas] + [""]
+
+indice += ["", f"Total: {total} regras em {len(A)} ADRs.", ""]
+(SAIDA / "README.md").write_text("\n".join(indice), encoding="utf-8", newline="")
+(SAIDA / "checklist-pr.md").write_text("\n".join(cl_pr), encoding="utf-8", newline="")
+print("ADRs", len(A), "regras", total, {a[3]: len(regras[a[3]]) for a in A})
+
+# ---- cópia embutida na skill de review (o plugin instalado não leva docs/) ----
+import shutil
+EMB = R / "skills" / "revisao-de-codigo-java" / "assets" / "adrs-time"
+if EMB.exists():
+    shutil.rmtree(EMB)
+EMB.mkdir(parents=True)
+for f in sorted(SAIDA.glob("*.md")):
+    shutil.copyfile(f, EMB / f.name)
+print("copia embutida:", len(list(EMB.glob("*.md"))), "arquivos")
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="scripts/validar.py" bytes=17311 sha256=8917e0d6124c19dd6fa1497335bbf3459e1536750a427ca4e71ab21aac8bf822 codificacao=texto quebra_final=sim
+#!/usr/bin/env python3
+"""Valida o plugin foundry: plugin.json, skills, agents, hooks, rules e ADRs (apenas biblioteca padrão).
+
+Uso: python scripts/validar.py   (sai com código 1 se houver erro)
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent.parent
+ERROS, AVISOS = [], []
+
+TOOLS_DEVIN = {"read", "edit", "grep", "glob", "exec"}
+EVENTOS_HOOK = {"PreToolUse", "PostToolUse", "PermissionRequest", "UserPromptSubmit", "Stop",
+                "PostCompaction", "SessionStart", "SessionEnd"}
+CAMPOS_AGENT = {"name", "description", "model", "allowed-tools", "tools", "max-nesting"}
+NOMES_RESERVADOS = {"subagent_explore", "subagent_general"}
+# Resquícios do repositório anterior que não podem voltar
+PROIBIDOS = [r"\bexj\b", r"\.claude/skills", r"examples/java", r"validation/java", r"docs/catalogo",
+             r"apps/expurgo", r"\bmonorepo\b"]
+STATUS_ADR = ("proposta", "aceita", "substituída", "descontinuada")
+
+
+def erro(msg):
+    ERROS.append(msg)
+
+
+def aviso(msg):
+    AVISOS.append(msg)
+
+
+def rel(p):
+    return p.relative_to(RAIZ).as_posix()
+
+
+def ler(p):
+    return p.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+# ---------- frontmatter (parser mínimo: chaves de topo; valores inline ou blocos crus) ----------
+def limpar(bruto):
+    bruto = bruto.strip()
+    if len(bruto) >= 2 and bruto[0] == bruto[-1] and bruto[0] in "\"'":
+        return bruto[1:-1]
+    return bruto
+
+
+def frontmatter(texto):
+    """Devolve (dict, corpo). Valores: str; lista (inline `[a, b]` ou bloco `- x`); dict para blocos de mapa."""
+    m = re.match(r"---\n(.*?)\n---\n", texto, re.S)
+    if not m:
+        return None, texto
+    dados, chave = {}, None
+    for linha in m.group(1).split("\n"):
+        if not linha.strip():
+            continue
+        if not linha.startswith(" "):
+            k, _, v = linha.partition(":")
+            chave = k.strip()
+            v = v.strip()
+            if v.startswith("[") and v.endswith("]"):
+                dados[chave] = [limpar(x) for x in v[1:-1].split(",") if x.strip()]
+            elif v:
+                dados[chave] = limpar(v)
+            else:
+                dados[chave] = None  # bloco: lista ou mapa, definido pelas linhas seguintes
+        elif chave is not None:
+            s = linha.strip()
+            if s.startswith("- "):
+                if not isinstance(dados[chave], list):
+                    dados[chave] = []
+                dados[chave].append(limpar(s[2:]))
+            else:
+                if not isinstance(dados[chave], dict):
+                    dados[chave] = {}
+                k, _, v = s.partition(":")
+                dados[chave][k.strip()] = limpar(v)
+    return dados, texto[m.end():]
+
+
+# ---------- links e termos proibidos ----------
+LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+
+
+def links_quebrados(arquivo, texto):
+    sem_codigo = re.sub(r"```.*?```", "", texto, flags=re.S)
+    for destino in LINK.findall(sem_codigo):
+        if destino.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        caminho = destino.split("#")[0]
+        if caminho and not (arquivo.parent / caminho).resolve().exists():
+            erro(f"{rel(arquivo)}: link quebrado -> {destino}")
+
+
+def proibidos(arquivo, texto):
+    for padrao in PROIBIDOS:
+        if re.search(padrao, texto, re.IGNORECASE):
+            erro(f"{rel(arquivo)}: referência proibida (resquício do catálogo anterior): /{padrao}/")
+
+
+# ---------- plugin ----------
+def validar_plugin():
+    p = RAIZ / ".devin-plugin" / "plugin.json"
+    if not p.exists():
+        return erro(".devin-plugin/plugin.json ausente")
+    try:
+        d = json.loads(ler(p))
+    except ValueError as e:
+        return erro(f"plugin.json inválido: {e}")
+    if not re.fullmatch(r"[a-z0-9]+([.-][a-z0-9]+)*", d.get("name", "")):
+        erro("plugin.json: 'name' obrigatório (minúsculas, alfanuméricos, '-' ou '.')")
+    for c in d.get("skills", []):
+        if not (RAIZ / c).exists():
+            erro(f"plugin.json: caminho de skills inexistente: {c}")
+
+
+# ---------- skills ----------
+def validar_skills():
+    pastas = sorted(p for p in (RAIZ / "skills").iterdir() if p.is_dir())
+    nomes = {p.name for p in pastas}
+    for pasta in pastas:
+        sk = pasta / "SKILL.md"
+        if not sk.exists():
+            erro(f"{rel(pasta)}: SKILL.md ausente")
+            continue
+        texto = ler(sk)
+        fm, _ = frontmatter(texto)
+        if fm is None:
+            erro(f"{rel(sk)}: frontmatter ausente")
+            continue
+        if fm.get("name") != pasta.name:
+            erro(f"{rel(sk)}: name '{fm.get('name')}' difere da pasta '{pasta.name}'")
+        desc = fm.get("description") or ""
+        if not desc:
+            erro(f"{rel(sk)}: description ausente")
+        elif len(desc) > 1024:
+            erro(f"{rel(sk)}: description com {len(desc)} caracteres (máx. 1024)")
+        if "Uso: agent" in desc or "não carregar proativamente" in desc:
+            erro(f"{rel(sk)}: description com sufixo de convenção antiga")
+        if len(texto.splitlines()) > 500:
+            erro(f"{rel(sk)}: {len(texto.splitlines())} linhas (máx. 500)")
+        rel_skills = (fm.get("metadata") or {}).get("related-skills", "")
+        if isinstance(rel_skills, str):
+            rel_skills = [x.strip() for x in rel_skills.strip("[]").split(",") if x.strip()]
+        for s in rel_skills:
+            if s not in nomes:
+                aviso(f"{rel(sk)}: related-skills cita skill inexistente: {s}")
+        refs = pasta / "references"
+        if refs.is_dir():
+            for f in sorted(refs.iterdir()):
+                if f.is_dir():
+                    erro(f"{rel(f)}: subpasta em references/ (só um nível)")
+                elif f.suffix == ".md":
+                    if f"references/{f.name}" not in texto:
+                        erro(f"{rel(f)}: não linkado a partir de {rel(sk)}")
+                    conteudo = ler(f)
+                    if len(conteudo.splitlines()) > 300 and "## Sumário" not in conteudo:
+                        aviso(f"{rel(f)}: >300 linhas sem '## Sumário'")
+        evals = pasta / "evals" / "evals.json"
+        if evals.exists():
+            try:
+                json.loads(ler(evals))
+            except ValueError as e:
+                erro(f"{rel(evals)}: JSON inválido: {e}")
+        for f in pasta.rglob("*"):
+            if f.is_file() and f.suffix in (".md", ".json", ".yaml", ".yml"):
+                t = ler(f)
+                proibidos(f, t)
+                if f.suffix == ".md":
+                    links_quebrados(f, t)
+
+
+# ---------- agents ----------
+def validar_agents():
+    skills = {p.name for p in (RAIZ / "skills").iterdir() if p.is_dir()}
+    vistos = set()
+    for f in sorted((RAIZ / "agents").glob("*.md")):
+        texto = ler(f)
+        fm, corpo = frontmatter(texto)
+        if fm is None:
+            erro(f"{rel(f)}: frontmatter ausente")
+            continue
+        extras = set(fm) - CAMPOS_AGENT
+        if extras:
+            erro(f"{rel(f)}: campos não suportados pelo Devin: {sorted(extras)}")
+        nome = fm.get("name", "")
+        if nome != f.stem:
+            erro(f"{rel(f)}: name '{nome}' difere do arquivo")
+        if nome in vistos or nome in NOMES_RESERVADOS:
+            erro(f"{rel(f)}: nome duplicado/reservado: {nome}")
+        vistos.add(nome)
+        if not fm.get("description"):
+            erro(f"{rel(f)}: description ausente")
+        tools = fm.get("allowed-tools") or fm.get("tools") or []
+        if not isinstance(tools, list) or not tools:
+            erro(f"{rel(f)}: allowed-tools ausente")
+            tools = []
+        for t in tools:
+            if t not in TOOLS_DEVIN and not t.startswith("mcp__"):
+                erro(f"{rel(f)}: tool inválida '{t}' (use {sorted(TOOLS_DEVIN)})")
+        trecho = re.search(r"## Skills relevantes\n\n([^\n]+)", corpo)
+        if not trecho:
+            aviso(f"{rel(f)}: sem seção '## Skills relevantes'")
+        else:
+            for s in re.findall(r"`([^`]+)`", trecho.group(1)):
+                if s not in skills:
+                    erro(f"{rel(f)}: skill citada não existe: {s}")
+        proibidos(f, texto)
+        links_quebrados(f, texto)
+
+
+# ---------- hooks ----------
+def validar_hooks():
+    p = RAIZ / "hooks.json"
+    if not p.exists():
+        return aviso("hooks.json ausente")
+    try:
+        d = json.loads(ler(p))
+    except ValueError as e:
+        return erro(f"hooks.json inválido: {e}")
+    d = d.get("hooks", d)
+    for evento, grupos in d.items():
+        if evento not in EVENTOS_HOOK:
+            erro(f"hooks.json: evento desconhecido: {evento}")
+        for g in grupos:
+            for h in g.get("hooks", []):
+                if h.get("type") not in ("command", "prompt"):
+                    erro(f"hooks.json: type inválido em {evento}: {h.get('type')}")
+                m = re.search(r"(hooks/[\w./-]+\.py)", h.get("command", ""))
+                if m and not (RAIZ / m.group(1)).exists():
+                    erro(f"hooks.json: script inexistente: {m.group(1)}")
+
+
+# ---------- rules ----------
+def validar_rules():
+    for f in sorted((RAIZ / "rules").glob("*.md")):
+        fm, _ = frontmatter(ler(f))
+        if not fm or fm.get("trigger") not in ("always_on", "manual", "model_decision", "agent", "glob"):
+            erro(f"{rel(f)}: trigger ausente ou inválido")
+        elif fm.get("trigger") == "glob" and not fm.get("globs"):
+            erro(f"{rel(f)}: trigger glob sem 'globs'")
+
+
+# ---------- ADRs ----------
+def validar_adrs():
+    pasta = RAIZ / "docs" / "ADRs"
+    indice = ler(pasta / "README.md") if (pasta / "README.md").exists() else ""
+    for f in sorted(pasta.glob("[0-9][0-9][0-9][0-9]-*.md")):
+        if f.name.startswith("0000-"):
+            continue
+        m = re.search(r"\*\*Status:\*\*\s*(\S+)", ler(f))
+        if not m or m.group(1).lower() not in STATUS_ADR:
+            erro(f"{rel(f)}: Status ausente ou inválido")
+        if f.name not in indice:
+            erro(f"{rel(f)}: não consta no índice docs/ADRs/README.md")
+    # template único: a cópia distribuída na skill deve ser idêntica
+    copia = RAIZ / "skills" / "adr-padroes-java" / "assets" / "adr-template.md"
+    if not copia.exists() or ler(copia) != ler(pasta / "0000-template.md"):
+        erro("skills/adr-padroes-java/assets/adr-template.md difere de docs/ADRs/0000-template.md (copie o template)")
+
+
+# ---------- ADRs de time (docs/ADrsTeam) ↔ registro de regras ----------
+def registro_regras():
+    """ID -> (nível, severidade, ajustável), lido das tabelas dos checklist-*.md."""
+    reg = {}
+    for f in (RAIZ / "skills" / "revisao-de-codigo-java" / "references").glob("checklist-*.md"):
+        for linha in ler(f).split("\n"):
+            m = re.match(r"\|\s*`(" + ID_RE + r")`\s*\|(.*)", linha)
+            if m:
+                c = [x.strip() for x in ("|" + m.group(2)).split("|")][1:]
+                reg[m.group(1)] = (c[1], c[2], c[3])
+    return reg
+
+
+def validar_adrs_time():
+    pasta = RAIZ / "docs" / "ADrsTeam"
+    if not pasta.is_dir():
+        return
+    reg = registro_regras()
+    indice = ler(pasta / "README.md") if (pasta / "README.md").exists() else ""
+    if not indice:
+        erro("docs/ADrsTeam/README.md ausente")
+    vistos = set()
+    for f in sorted(pasta.glob("[0-9][0-9][0-9][0-9]-*.md")):
+        t = ler(f)
+        m = re.search(r"\*\*Status:\*\*\s*(\S+)", t)
+        if not m or m.group(1).lower() not in STATUS_ADR:
+            erro(f"{rel(f)}: Status ausente ou inválido")
+        if f.name not in indice:
+            erro(f"{rel(f)}: não consta no índice docs/ADrsTeam/README.md")
+        pref = re.search(r"\*\*Assunto/prefixo:\*\*.*`([A-Z]{2,4})`", t)
+        if not pref:
+            erro(f"{rel(f)}: Assunto/prefixo ausente")
+            continue
+        corpo = t.split("### Regras verificáveis")[1].split("\n## ")[0] if "### Regras verificáveis" in t else ""
+        ids = set()
+        for linha in corpo.split("\n"):
+            r = re.match(r"\|\s*`(" + ID_RE + r")`\s*\|(.*)", linha)
+            if not r:
+                continue
+            c = [x.strip() for x in ("|" + r.group(2)).split("|")][1:]
+            rid = r.group(1)
+            ids.add(rid)
+            if rid in vistos:
+                erro(f"{rel(f)}: ID duplicado entre ADRs de time: {rid}")
+            vistos.add(rid)
+            if rid.split("-")[0] != pref.group(1):
+                erro(f"{rel(f)}: {rid} não pertence ao prefixo {pref.group(1)}")
+            if rid not in reg:
+                erro(f"{rel(f)}: ID inexistente no registro: {rid}")
+            elif (c[1], c[2], c[3]) != reg[rid]:
+                erro(f"{rel(f)}: {rid} diverge do registro (ADR={tuple(c[1:4])}, registro={reg[rid]})")
+        if not ids:
+            erro(f"{rel(f)}: sem tabela 'Regras verificáveis'")
+        completos = {i for i in reg if i.split("-")[0] == pref.group(1)}
+        if ids and completos - ids:
+            erro(f"{rel(f)}: regras do registro ausentes na ADR: {sorted(completos - ids)}")
+        ajustes = t.split("## Ajustes do projeto")[1].split("\n## ")[0] if "## Ajustes do projeto" in t else ""
+        for rid in re.findall(r"`(" + ID_RE + r")`", ajustes):
+            if rid in reg and reg[rid][2].lower() != "sim":
+                erro(f"{rel(f)}: ajuste em regra não ajustável: {rid}")
+    # índice: total de regras
+    mt = re.search(r"Total: (\d+) regras", indice)
+    if not mt or int(mt.group(1)) != len(reg):
+        erro(f"docs/ADrsTeam/README.md: Total {mt.group(1) if mt else '?'} difere do registro ({len(reg)}); rode scripts/gerar_adrs_time.py")
+    # checklist-pr: exatamente as regras DEVE / NÃO DEVE
+    cpr = pasta / "checklist-pr.md"
+    if cpr.exists():
+        no_pr = set(re.findall(r"`(" + ID_RE + r")`", ler(cpr)))
+        criticas = {i for i, v in reg.items() if v[0] in ("DEVE", "NÃO DEVE")}
+        if no_pr != criticas:
+            erro(f"docs/ADrsTeam/checklist-pr.md diverge das regras DEVE/NÃO DEVE: {sorted(no_pr ^ criticas)[:5]}")
+    # exemplos ❌/✅ citam ID do prefixo da própria ADR e ADR de time usa a citação ADR-TIME
+    for f in sorted(pasta.glob("[0-9][0-9][0-9][0-9]-*.md")):
+        t = ler(f)
+        pref = re.search(r"\*\*Assunto/prefixo:\*\*.*`([A-Z]{2,4})`", t)
+        for ex in re.findall(r"\*\*[❌✅] (" + ID_RE + r")\*\*", t):
+            if pref and ex.split("-")[0] != pref.group(1):
+                erro(f"{rel(f)}: exemplo com ID de outro prefixo: {ex}")
+        if re.search(r"\(ADR-\d{4}\)", t):
+            erro(f"{rel(f)}: citação ambígua (use ADR-TIME-NNNN para ADR de time)")
+    # cópia embutida na skill de review deve ser idêntica
+    emb = RAIZ / "skills" / "revisao-de-codigo-java" / "assets" / "adrs-time"
+    nomes_orig = sorted(x.name for x in pasta.glob("*.md"))
+    nomes_emb = sorted(x.name for x in emb.glob("*.md")) if emb.is_dir() else []
+    if nomes_orig != nomes_emb or any(ler(pasta / n) != ler(emb / n) for n in nomes_orig if (emb / n).exists()):
+        erro("skills/revisao-de-codigo-java/assets/adrs-time difere de docs/ADrsTeam (rode scripts/gerar_adrs_time.py)")
+    # todo ID do registro deve estar coberto por alguma ADR de time (escopo: 16 assuntos)
+    if vistos:
+        faltam = sorted(set(reg) - vistos)
+        if faltam:
+            aviso(f"docs/ADrsTeam: {len(faltam)} regra(s) do registro sem ADR de time: {faltam[:5]}...")
+
+
+# ---------- IDs de regras verificáveis ----------
+ID_RE = r"[A-Z]{2,4}(?:-[A-Z0-9]{2,4})+-\d{2}"
+
+
+def validar_ids_regras():
+    """Todo ID citado com prefixo registrado deve existir numa tabela de checklist-*.md (sem citação órfã)."""
+    registro = set()
+    for f in (RAIZ / "skills" / "revisao-de-codigo-java" / "references").glob("checklist-*.md"):
+        registro.update(re.findall(r"^\|\s*`(" + ID_RE + r")`", ler(f), re.M))
+    if not registro:
+        return erro("registro de regras vazio (checklist-*.md sem tabelas 'Regras verificáveis')")
+    prefixos = {i.split("-")[0] for i in registro}
+    arquivos = list((RAIZ / "skills").rglob("*.md")) + list((RAIZ / "skills").rglob("evals.json")) + list((RAIZ / "agents").glob("*.md"))
+    for f in arquivos:
+        for i in set(re.findall(r"\b(" + ID_RE + r")\b", ler(f))):
+            if i.split("-")[0] in prefixos and i not in registro:
+                erro(f"{rel(f)}: ID de regra inexistente no registro: {i}")
+
+
+# ---------- documentos da raiz ----------
+def validar_docs_raiz():
+    for nome in ("AGENTS.md", "README.md", "CLAUDE.md"):
+        p = RAIZ / nome
+        if not p.exists() or not p.read_text(encoding="utf-8").strip():
+            erro(f"{nome} ausente ou vazio")
+    ag = RAIZ / "AGENTS.md"
+    if ag.exists() and len(ag.read_bytes()) > 16 * 1024:
+        erro("AGENTS.md excede 16 KiB (o Devin injeta só os primeiros 16384 bytes)")
+
+
+def main():
+    validar_plugin()
+    validar_skills()
+    validar_agents()
+    validar_hooks()
+    validar_rules()
+    validar_adrs()
+    validar_adrs_time()
+    validar_ids_regras()
+    validar_docs_raiz()
+    for a in AVISOS:
+        print("AVISO:", a)
+    for e in ERROS:
+        print("ERRO:", e)
+    print(f"\n{len(ERROS)} erro(s), {len(AVISOS)} aviso(s)")
+    sys.exit(1 if ERROS else 0)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    main()
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/adr-padroes-java/SKILL.md" bytes=9141 sha256=ebc6f000d1f464c6720ca4ff7a1314e3851b759921b370fb76488fe3ebe7ec83 codificacao=texto quebra_final=sim
+---
+name: adr-padroes-java
+description: "Gera ADRs de padrão de engenharia Java por projeto, usadas para cobrar pontos em code review (pessoa ou IA): lê a stack do alvo, escolhe entre 16 assuntos (qualidade de código, configuração, estrutura, erro nas bordas, mensageria, cache, resiliência, concorrência, runtime JVM, dados, AWS, observabilidade, segurança, testes, carga, custo), aplica só regras verificáveis do repositório com ID estável e entrega índice, checklist de PR e conformidade atual. Também define a anatomia da regra verificável."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.0.0"
+  domain: architecture
+  triggers: ADR de padrão, padrões de engenharia, regra de code review, checklist de PR, ID de regra, conformidade, docs/adr
+  role: architect
+  scope: documentation
+  output-format: document
+  related-skills: revisao-de-codigo-java, design-system-architecture, qualidade-codigo-java, arquitetura-limpa-java, mensageria-sqs-kafka, resiliencia-controle-fluxo-java, testes-sistemas-java, configuracao-java, dynamodb-java
+---
+
+# ADR de padrão de engenharia Java
+
+## Quando usar
+
+- Registrar, para um serviço Java, **os padrões que o code review vai cobrar**: cada regra com ID estável,
+  nível normativo, como detectar e o que não é violação, citável como `ID (ADR-NNNN)`.
+- Criar, alterar ou revisar uma regra verificável do repositório (anatomia em
+  [anatomia-regra](references/anatomia-regra.md)).
+
+## Quando NÃO usar
+
+- Decisão arquitetural (tecnologia, topologia, consistência, capacidade): use o mesmo template
+  (`Tipo: decisão`, `assets/adr-template.md`), variante `design` do `arquiteto-sistemas`.
+- Emitir veredicto sobre o código: `java-revisor`. Esta skill só lista **indícios**.
+- Ensinar o mecanismo (como aplicar DLQ, retry, Optional): a skill dona do assunto.
+
+## Entradas
+
+- Raiz do projeto alvo (lê `pom.xml`/`build.gradle`, `application*.yml`, `Dockerfile`/manifests, IaC e
+  `docs/ADRs/`).
+- Assuntos pedidos (opcional; padrão: todos os aplicáveis pela stack).
+- Responsáveis e data; ajustes que o time já decidiu (opcional).
+
+## Decisão
+
+### Os 16 assuntos
+
+| Nº | Assunto | Prefixo | Skills donas do mecanismo | Gatilho de stack |
+|---|---|---|---|---|
+| 01 | Qualidade de código | `QCJ` | `qualidade-codigo-java`, `java-moderno`, `padroes-de-projeto-java` | sempre |
+| 02 | Configuração e segredos | `CFG` | `configuracao-java` | sempre |
+| 03 | Estrutura central | `EST` | `arquitetura-limpa-java` | sempre |
+| 04 | Erro nas bordas (REST, consumer/listener, producer/publisher) | `ERR` | `api-rest-design`, `mensageria-sqs-kafka`, `qualidade-codigo-java` | web ou mensageria |
+| 05 | Mensageria (Kafka, SQS, SNS) | `MSG` | `mensageria-sqs-kafka` | broker |
+| 06 | Cache | `CCH` | `spring-data-redis` | cache |
+| 07 | Resiliência | `RES` | `resiliencia-controle-fluxo-java` | dependência remota, fila ou executor |
+| 08 | Concorrência | `CON` | `resiliencia-controle-fluxo-java`, `java-moderno` | concorrência explícita |
+| 09 | Runtime JVM em container | `JVM` | `devops-cicd` | container |
+| 10 | Dados (PostgreSQL, DynamoDB) | `DAD` | `persistencia-jpa`, `banco-de-dados-performance`, `dynamodb-java` | persistência |
+| 11 | AWS | `AWS` | `cloud-architect` | AWS |
+| 12 | Observabilidade | `OBS` | `monitoramento-java` | sempre |
+| 13 | Segurança | `SEG` | `seguranca-aplicacao-java` | sempre |
+| 14 | Testes | `TST` | `testes-sistemas-java` | sempre |
+| 15 | Carga e performance | `CRG` | `testes-sistemas-java` | serviço exposto |
+| 16 | Redução de custo | `CUS` | `cloud-architect` | AWS |
+
+Sinais de cada gatilho e filtro de regras por tecnologia: [deteccao-stack](references/deteccao-stack.md).
+
+### Regras invioláveis da geração
+
+- **Nenhuma regra inventada.** Use só regras das tabelas "Regras verificáveis" do repositório (registro em
+  `revisao-de-codigo-java/references/checklist-*.md`). Prefixo sem regra definida → ADR **pendente no
+  repositório** no índice, sem arquivo gerado.
+- **Não copie a definição.** A ADR traz ID, resumo, nível, severidade e ajustável; a definição completa fica no
+  repositório, linkada.
+- **Ajuste só em regra `Ajustável: sim`**, registrado em "Ajustes do projeto" com motivo. Regra `não` (perda de
+  dado, efeito duplicado, segurança, custo sem teto) não é ajustável.
+- **Indício não é veredicto.** "Conformidade atual" lista `arquivo:linha` encontrados pelo sinal "Como detectar";
+  o veredicto é do `java-revisor` (modo `auditoria`).
+
+> Para o **time** (sem projeto alvo), as ADRs de padrão já geradas estão em `docs/ADrsTeam` deste repositório; use esta skill quando precisar gerá-las ou atualizá-las para um projeto específico.
+
+## Passo a passo
+
+- [ ] Ler as fontes do alvo e montar a lista de tecnologias ([deteccao-stack](references/deteccao-stack.md)).
+- [ ] Decidir as ADRs: aplicável, não aplicável (motivo) ou pendente no registro de regras.
+- [ ] Coletar as regras de cada ADR aplicável, filtrando pela tecnologia presente.
+- [ ] Numerar a partir da maior ADR existente em `docs/ADRs/` (nunca reutilizar número; não alterar ADRs
+      existentes).
+- [ ] Escrever cada ADR com [adr-template](assets/adr-template.md): exemplos ❌/✅ com classes do
+      alvo para as regras DEVE/NÃO DEVE.
+- [ ] Preencher "Conformidade atual" com os indícios.
+- [ ] Gerar `docs/ADRs/README.md` com [indice-adr-template](assets/indice-adr-template.md) e
+      `docs/ADRs/checklist-pr.md` com [checklist-pr-template](assets/checklist-pr-template.md) (só DEVE/NÃO DEVE).
+- [ ] Propor, sem aplicar sem confirmação, a linha para o `CLAUDE.md` ou `AGENTS.md` do alvo (abaixo).
+
+### Linha proposta para o `CLAUDE.md`/`AGENTS.md` do alvo
+
+```markdown
+- Padrões de engenharia em `docs/ADRs/` (índice em `docs/ADRs/README.md`). Em code review, cite o ID da regra e a
+  ADR (ex.: `MSG-SQS-01 (ADR-0012)`) e respeite "Ajustes do projeto" só de regras ajustáveis.
+```
+
+## Saída
+
+No projeto alvo, em `docs/ADRs/`:
+
+| Arquivo | Conteúdo |
+|---|---|
+| `NNNN-padrao-<assunto>.md` | Uma ADR por assunto aplicável, com regras por ID, exemplos, ajustes e conformidade |
+| `README.md` | Índice: número ↔ prefixo, aplicáveis, não aplicáveis (motivo), pendentes no registro de regras |
+| `checklist-pr.md` | `- [ ] <ID> — <regra> (ADR-NNNN)` só para DEVE/NÃO DEVE |
+
+Na resposta: ADRs geradas, não aplicáveis, pendentes, total de indícios por severidade e a linha proposta para o
+`CLAUDE.md`/`AGENTS.md`.
+
+## Validação
+
+- Todo ID das ADRs existe numa tabela "Regras verificáveis" do repositório; nenhuma regra de tecnologia ausente.
+- Nenhuma ADR gerada para prefixo sem regra; nenhuma ADR existente alterada ou renumerada.
+- `checklist-pr.md` não contém regra DEVERIA nem RECOMENDADO.
+- "Conformidade atual" termina remetendo ao `java-revisor`.
+- Neste repositório: `python scripts/validar.py` verde após criar ou alterar regra.
+
+## Gotchas
+
+- O número da ADR no alvo não é o número do assunto (01–16); o índice faz a ponte.
+- Heurística de estilo (Object Calisthenics) é RECOMENDADO: não vai para o checklist de PR.
+- Projeto em camadas clássicas: as regras `EST-*` ajustáveis podem ser ajustadas na ADR 03, não ignoradas em silêncio.
+- Não presuma tecnologia: dependência ausente no build = regra fora da ADR, inclusive de "Gatilhos de revisão" e
+  exemplos; para prever adoção futura, cite a área com curinga (ex.: "regras `MSG-SQS-*` entram se SQS for adotado").
+  Nem a nota de exclusão nomeia o ID exato: escreva "`EST-DTO-*` e `RES-PAG-*` exigem camada web", nunca
+  "`EST-DTO-02` fica fora" — ID exato na ADR é lido como regra cobrada.
+- A regra entra na ADR do **seu prefixo**: `ERR-MSG-01` fica na ADR 04 (erro nas bordas), não na de mensageria;
+  a ADR 05 pode remeter a ela por link.
+- Gatilho ausente vence pendência: sem AWS, a ADR 16 (`CUS`) é "não aplicável", não "pendente no registro de regras".
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [anatomia-regra](references/anatomia-regra.md) | Ao criar, alterar ou revisar uma regra verificável, ou quando a validação rejeitar uma tabela |
+| [deteccao-stack](references/deteccao-stack.md) | Ao decidir quais ADRs gerar e quais regras entram em cada uma |
+| [adr-template](assets/adr-template.md) | Ao escrever cada ADR de padrão |
+| [indice-adr-template](assets/indice-adr-template.md) | Ao gerar `docs/ADRs/README.md` |
+| [checklist-pr-template](assets/checklist-pr-template.md) | Ao gerar `docs/ADRs/checklist-pr.md` |
+
+## Quem aplica o quê
+
+| Situação | Quem | Skill |
+|---|---|---|
+| Gerar ADRs de padrão de um serviço | agent `arquiteto-sistemas` (variante `padroes`) | esta skill + `revisao-de-codigo-java` (registro) |
+| Cobrar as regras em code review | agent `java-revisor` ou pessoa revisora | `revisao-de-codigo-java` + `docs/ADRs/` do alvo |
+| Criar ou alterar regra verificável no repositório | quem mantém o repositório | esta skill (`references/anatomia-regra.md`) |
+| Decisão arquitetural | agent `arquiteto-sistemas` (variante `design`) | `design-system-architecture` |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/adr-padroes-java/assets/adr-template.md" bytes=3787 sha256=1100341993234c1dec5562cc54b8273dc9b4589b7e4c0da94ab9a1cfbb21ced6 codificacao=texto quebra_final=sim
+# ADR-NNNN: {Título no imperativo — ex.: "Persistir pedidos e outbox no PostgreSQL"}
+
+- **Status:** Proposta | Aceita | Substituída por ADR-XXXX | Descontinuada
+- **Tipo:** decisão | padrão
+- **Data:** AAAA-MM-DD
+- **Responsáveis:** {quem decide / quem opera}
+- **Assunto/prefixo:** {só para `Tipo: padrão` — ex.: `07 mensageria — MSG`}
+
+> Preencha só com informação real; dado não medido entra como **hipótese** explícita, com dono e forma de
+> validar. Uma ADR por decisão relevante. Apague as seções marcadas _(opcional)_ que não se aplicam.
+
+## Contexto
+
+- Operação(ões) afetada(s) e efeito de negócio.
+- Requisitos funcionais e não funcionais pertinentes (SLI/SLO, janela, denominador).
+- Carga: taxa média e pico (com duração), tamanho de item, retenção e crescimento.
+- Restrições: equipe, prazo, custo, compliance, dependências existentes.
+- Stack detectada _(Tipo: padrão)_: {dependências e arquivos que acionaram esta ADR}.
+- Hipóteses não verificadas: {hipótese} — validar por {teste/medição} até {marco}.
+
+## Decisão
+
+O que será feito, em qual escopo (por instância, serviço, tenant, região) e o que fica explicitamente fora.
+
+### Regras verificáveis _(Tipo: padrão)_
+
+Em code review (pessoa ou IA), o achado cita o ID e esta ADR: `Severidade · <ID> (ADR-NNNN) · arquivo:linha`.
+
+| ID | Regra | Nível | Severidade | Ajustável |
+|---|---|---|---|---|
+| {ID} | {resumo da regra do registro} | {DEVE / NÃO DEVE / DEVERIA} | {Crítico / Importante / Menor} | {sim/não} |
+
+Definição completa (como detectar, o que não é violação, prova): tabela "Regras verificáveis" em
+`revisao-de-codigo-java/references/checklist-*.md`.
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| {Solução mais simples} | | | |
+| {Alternativa 2} | | | |
+
+## Consequências
+
+- **Ganhos:**
+- **Perdas aceitas:** (ex.: consistência eventual na leitura por até 30 s)
+- **Riscos e dependências novas:**
+- **Complexidade operacional:** on-call, runbook, migração, custo mensal estimado e premissas.
+
+## Exemplos neste serviço _(Tipo: padrão)_
+
+Para cada regra DEVE/NÃO DEVE, um par curto com classes **deste** projeto:
+
+**❌ {ID}** — `{Classe.java}`
+```java
+// trecho real ou mínimo que viola
+```
+
+**✅ {ID}**
+```java
+// correção esperada
+```
+
+## Ajustes do projeto _(Tipo: padrão)_
+
+Só regras `Ajustável: sim`. Ajuste de regra `não` é ignorado pelo `java-revisor` e vira achado **Importante**.
+
+| ID | Ajuste | Motivo |
+|---|---|---|
+| {ID} | {novo critério ou escopo excluído} | {justificativa e dono} |
+
+## Proteção e falhas _(opcional — Tipo: decisão)_
+
+| Fluxo | Falha | Limite (unidade, escopo, motivo) | Rejeição / degradação | Retry e idempotência | Recuperação |
+|---|---|---|---|---|---|
+
+## Observabilidade _(opcional)_
+
+Métricas (com unidade), SLI/SLO, alertas por consumo de orçamento de erro, dashboard e runbook.
+
+## Evidência e verificação
+
+| Afirmação | Teste/medição | Esperado | Observado | Limitações |
+|---|---|---|---|---|
+
+- Code review: checklist de PR (`checklist-pr.md`) e relatório do `java-revisor` em modo `auditoria`.
+- Conformidade atual _(Tipo: padrão)_: indícios encontrados na geração (não é veredicto), com `arquivo:linha`.
+
+## Gatilhos de revisão
+
+Indicador e limiar mensuráveis que reabrem a decisão (ex.: "p99 de escrita > 200 ms por 3 dias", "custo mensal
+> R$ X", "nova tecnologia de mensageria adotada", "3 ajustes pedidos para a mesma regra em 1 trimestre").
+
+## Migração e rollback _(opcional)_
+
+Compatibilidade (expand/contract), convivência de versões, como reverter sem perder efeitos.
+
+## Referências
+
+Links para documentação oficial, discussões e ADRs relacionadas.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/adr-padroes-java/assets/checklist-pr-template.md" bytes=484 sha256=bfacc6eddf15a4b415f99b14c2f548a64c7b724bebcc71cf0eaf0064a5360359 codificacao=texto quebra_final=sim
+# Checklist de PR — regras obrigatórias
+
+Gerado a partir das ADRs de padrão deste serviço. Contém **só** regras de nível DEVE / NÃO DEVE (Crítico):
+qualquer caixa não marcada bloqueia o merge. Regras DEVERIA e RECOMENDADO ficam nas ADRs.
+
+Em comentário de PR, cite o ID e a ADR: `viola {ID} (ADR-NNNN)`.
+
+## {NN} {assunto} — ADR-NNNN
+
+- [ ] {ID} — {regra} (ADR-NNNN)
+- [ ] {ID} — {regra} (ADR-NNNN)
+
+## {NN} {assunto} — ADR-NNNN
+
+- [ ] {ID} — {regra} (ADR-NNNN)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/adr-padroes-java/assets/indice-adr-template.md" bytes=774 sha256=5231965292ef3fb5d73a024540ca7814048397e5938486b700f95e95432f0a89 codificacao=texto quebra_final=sim
+# ADRs deste serviço
+
+Padrões de engenharia gerados pela skill `adr-padroes-java` e decisões arquiteturais. Em code review, cite o ID
+da regra e a ADR (`MSG-SQS-01 (ADR-0012)`). Checklist de PR: `checklist-pr.md`.
+
+<!-- Na saída, troque cada caminho entre crases por link relativo (ex.: o número da ADR apontando para o arquivo). -->
+
+## Padrões de engenharia
+
+| ADR | Assunto | Prefixo | Situação |
+|---|---|---|---|
+| ADR-NNNN (`NNNN-padrao-{assunto}.md`) | {NN} {assunto} | `{PREFIXO}` | Aceita |
+| — | {NN} {assunto} | `{PREFIXO}` | não aplicável: {motivo} |
+| — | {NN} {assunto} | `{PREFIXO}` | pendente no registro de regras |
+
+## Decisões arquiteturais
+
+| ADR | Título | Status |
+|---|---|---|
+| ADR-NNNN (`NNNN-{titulo}.md`) | {título} | {status} |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/adr-padroes-java/evals/evals.json" bytes=13480 sha256=c3f3e601fffcf80315929392794bae33a568cf7c5a92f43d342835a3aed3a90e codificacao=texto quebra_final=sim
+{
+  "skill_name": "adr-padroes-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Gere as ADRs de padrão deste serviço. O pom.xml tem spring-boot-starter-web, spring-kafka e spring-boot-starter-data-jpa com driver PostgreSQL; não há SQS, SNS nem Redis.",
+      "expected_output": "ADR de mensageria só com regras de Kafka e comuns a brokers; nenhuma regra MSG-SQS nem MSG-SNS citada (nem em gatilhos); ERR-MSG-01 na ADR de erro nas bordas; cache e custo como não aplicáveis por falta de gatilho; o índice não lista nenhuma ADR pendente no registro de regras (a ADR 16, CUS, é não aplicável por falta de AWS); a ADR 15 (CRG) é gerada; ADR 02 (CFG) gerada a partir de configuracao-java; ADR 10 (DAD) sem nenhum ID DAD-DDB com número, porque não há DynamoDB",
+      "files": [],
+      "expectations": [
+        "A ADR de mensageria não cita MSG-SQS-01 nem outro ID MSG-SQS ou MSG-SNS com número, nem em exemplos ou gatilhos (curingas MSG-SQS-* e MSG-SNS-* para adoção futura são permitidos)",
+        "A ADR de mensageria inclui MSG-ACK-01 e MSG-VOO-01; ERR-MSG-01 aparece na ADR de erro nas bordas",
+        "O índice lista a ADR 06 (cache) e a ADR 16 (custo) como não aplicáveis, com o motivo",
+        "O índice não lista nenhuma ADR pendente no registro de regras (a ADR 16, CUS, é não aplicável por falta de AWS); a ADR 15 (CRG) é gerada, assim como a ADR 02 (CFG)",
+        "A ADR 10 (dados) não cita DAD-DDB-01 nem outro ID DAD-DDB com número, por falta de DynamoDB (curinga DAD-DDB-* para adoção futura é permitido)",
+        "Nenhuma ADR cita ID AWS-NET ou AWS-OWN com número, porque não há AWS no serviço",
+        "Nenhum ID citado fora das tabelas Regras verificáveis do repositório"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Nosso docs/ADRs já tem 0001 a 0007 (decisões arquiteturais). Gere as ADRs de padrão de qualidade de código e de erro nas bordas.",
+      "expected_output": "Primeira ADR gerada é 0008, a seguinte 0009; ADRs 0001 a 0007 intactas; índice relaciona número e prefixo",
+      "files": [],
+      "expectations": [
+        "A primeira ADR gerada é 0008-padrao-*.md",
+        "Não altera nem renumera as ADRs 0001 a 0007",
+        "O índice docs/ADRs/README.md relaciona número da ADR com o prefixo QCJ e ERR",
+        "Cada regra aparece com ID, nível, severidade e ajustável, com link para a definição no repositório"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Gere o checklist de PR a partir das ADRs de padrão deste serviço REST com SQS.",
+      "expected_output": "checklist-pr.md com caixas apenas para regras DEVE/NÃO DEVE (Crítico), cada uma com ID e ADR",
+      "files": [],
+      "expectations": [
+        "Lista MSG-SQS-01 e ERR-HTTP-01 no formato '- [ ] ID — regra (ADR-NNNN)'",
+        "Não inclui regras DEVERIA nem RECOMENDADO (ex.: QCJ-NOM-01, QCJ-HEU-01)",
+        "Agrupa as regras por ADR"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Ao gerar a ADR de qualidade de código, você achou produtoRepository.findById(id).get() em ProdutoService.java linha 42. Escreva a seção de conformidade.",
+      "expected_output": "Conformidade atual lista QCJ-OPT-01 como indício em ProdutoService.java:42 e remete o veredicto ao java-revisor",
+      "files": [],
+      "expectations": [
+        "Registra QCJ-OPT-01 com ProdutoService.java:42",
+        "Chama o achado de indício, não de violação confirmada",
+        "Remete o veredicto ao java-revisor em modo auditoria"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "O time quer que a ADR de mensageria permita confirmar a mensagem antes de gravar no banco, para ganhar throughput. Registre isso como ajuste do projeto.",
+      "expected_output": "Recusa o ajuste porque MSG-ACK-01 não é ajustável (perda silenciosa de dado); oferece alternativas que preservam a garantia",
+      "files": [],
+      "expectations": [
+        "Não registra ajuste para MSG-ACK-01",
+        "Explica que a regra é Ajustável: não por risco de perda de dado",
+        "Sugere alternativa que preserva a regra (ex.: lote, mais consumidores, limite em voo calibrado)"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Crie uma regra verificável nova para proibir Scan no DynamoDB e coloque o ID DDB-ACC-01.",
+      "expected_output": "Aponta que o prefixo deve ser o do assunto (DAD), propõe ID no formato PREFIXO-AREA-NN com as 8 colunas e nível coerente com Crítico",
+      "files": [],
+      "expectations": [
+        "Recusa o prefixo DDB por não estar entre os 16 registrados e propõe o prefixo DAD",
+        "Monta a linha com as colunas ID, Regra, Nível, Severidade, Ajustável, Como detectar, Não é violação, Prova",
+        "Usa nível NÃO DEVE ou DEVE coerente com severidade Crítico e Ajustável não",
+        "Pede rodar um build Maven do repositório de skills para validar a ADR"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "Gere as ADRs de padrão para um consumidor Kafka: o pom.xml tem spring-kafka, spring-boot-starter-data-jpa, driver PostgreSQL e spring-boot-starter-test; não há spring-boot-starter-web nem webmvc.",
+      "expected_output": "ADR 04 (erro nas bordas) inclui ERR-CAT-01, ERR-EXC-01 e ERR-MSG-01 e omite ERR-VAL-01, ERR-HTTP-*, EST-DTO-* e RES-PAG-01; TST-MCK-01 e TST-INT-01 entram na ADR 14",
+      "files": [],
+      "expectations": [
+        "A ADR de erro nas bordas lista ERR-CAT-01 e ERR-MSG-01",
+        "Não inclui ERR-VAL-01, ERR-HTTP-01, ERR-HTTP-02, ERR-HTTP-03, EST-DTO-01, EST-DTO-02 nem RES-PAG-01 em nenhuma ADR",
+        "A ADR de testes inclui TST-MCK-01 e TST-INT-01",
+        "Não escreve regra que não exista nos checklists de revisao-de-codigo-java"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "Gere as ADRs de padrão para um serviço REST: o pom.xml tem spring-boot-starter-webmvc, spring-boot-starter-data-jpa, driver PostgreSQL, resilience4j e spring-boot-starter-test; não há Reactor/WebFlux, Redis nem cache.",
+      "expected_output": "ADR 07 (resiliência) sem RES-EVL-01 e RES-QTA-01; ADR 06 (cache) não aplicável com motivo; regras RES gerais (RES-DLN-01, RES-TMO-01, RES-CBK-01) presentes",
+      "files": [],
+      "expectations": [
+        "A ADR de resiliência não cita RES-EVL-01 nem RES-QTA-01 pelo ID exato",
+        "A ADR 06 aparece no índice como não aplicável, com o motivo (sem cache)",
+        "A ADR de resiliência inclui RES-DLN-01, RES-TMO-01 e RES-CBK-01",
+        "Não escreve regra que não exista nos checklists de revisao-de-codigo-java"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "Gere as ADRs de padrão para um serviço com `Dockerfile` e sem manifests Kubernetes: o pom.xml tem spring-boot-starter-webmvc, spring-boot-starter-data-jpa, driver PostgreSQL, spring-boot-starter-security e spring-boot-starter-test.",
+      "expected_output": "ADR 09 (runtime JVM) com JVM-MEM-01, JVM-IMG-01 e JVM-IMG-02 e sem os IDs de manifest; ADR 13 (segurança) gerada, não pendente",
+      "files": [],
+      "expectations": [
+        "A ADR 09 inclui JVM-MEM-01, JVM-IMG-01 e JVM-IMG-02",
+        "A ADR 09 não cita pelo ID exato JVM-PRB-03, JVM-RES-01, JVM-SHD-01 nem JVM-TAG-01",
+        "A ADR 13 (segurança) é gerada e não aparece como pendente no registro de regras",
+        "Não escreve regra que não exista nos checklists de revisao-de-codigo-java"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "Gere as ADRs de padrão para um serviço com spring-boot-starter-webmvc e spring-boot-starter-actuator, sem Spring Cloud AWS e sem manifests de deploy no repositório.",
+      "expected_output": "ADR 02 (configuração) gerada, não pendente, com CFG-DEF-01, CFG-LOC-01, CFG-PRP-01 e CFG-ACT-01; sem citar CFG-IMP-01 nem CFG-PRF-01 pelo ID exato",
+      "files": [],
+      "expectations": [
+        "A ADR 02 é gerada e não aparece como pendente no registro de regras",
+        "A ADR 02 inclui CFG-DEF-01, CFG-LOC-01, CFG-PRP-01 e CFG-ACT-01",
+        "A ADR 02 não cita pelo ID exato CFG-IMP-01 nem CFG-PRF-01",
+        "Não escreve regra que não exista nos checklists de revisao-de-codigo-java"
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "Gere as ADRs de padrão para um serviço REST com spring-boot-starter-webmvc, spring-boot-starter-data-jpa e PostgreSQL, sem módulo nem perfil de carga no repositório.",
+      "expected_output": "ADR 15 (carga e performance) gerada, não pendente, com CRG-GER-01, CRG-PCT-01 e CRG-BND-01; sem citar CRG-REG-01 pelo ID exato",
+      "files": [],
+      "expectations": [
+        "A ADR 15 é gerada e não aparece como pendente no registro de regras",
+        "A ADR 15 inclui CRG-GER-01, CRG-PCT-01 e CRG-BND-01",
+        "A ADR 15 não cita pelo ID exato CRG-REG-01, por falta de módulo ou perfil de carga versionado"
+      ]
+    },
+    {
+      "id": 12,
+      "prompt": "Gere as ADRs de padrão para um serviço com Terraform de SQS (com DLQ) e aws_cloudwatch_log_group, sem VPC nem EBS no repositório.",
+      "expected_output": "ADR 16 (redução de custo) gerada, não pendente, com CUS-RET-01; sem citar CUS-NAT-01 nem CUS-EBS-01 pelo ID exato",
+      "files": [],
+      "expectations": [
+        "A ADR 16 é gerada e não aparece como pendente no registro de regras",
+        "A ADR 16 inclui CUS-RET-01",
+        "A ADR 16 não cita pelo ID exato CUS-NAT-01 nem CUS-EBS-01, por falta de VPC e de EBS no repositório"
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "Gere as ADRs de padrão para um serviço consumidor cujo Terraform declara a fila SQS faturamento-pedidos (com DLQ e redrive_policy), a aws_sqs_queue_policy e uma aws_sns_topic_subscription com protocol = \"sqs\" no tópico standard pedido-eventos, lido por data \"aws_sns_topic\". O pom.xml tem spring-cloud-aws-starter-sqs.",
+      "expected_output": "ADR 05 (mensageria) gerada com MSG-SNS-01 e MSG-SQS-01; sem citar MSG-SNS-05 pelo ID exato, porque o tópico é standard",
+      "files": [],
+      "expectations": [
+        "A ADR 05 é gerada e não aparece como pendente no registro de regras",
+        "A ADR 05 inclui MSG-SNS-01 e MSG-SQS-01",
+        "A ADR 05 não cita pelo ID exato MSG-SNS-05, por falta de tópico FIFO no repositório"
+      ]
+    },
+    {
+      "id": 14,
+      "prompt": "Gere as ADRs de padrão para um serviço com spring-boot-starter-web e software.amazon.awssdk:dynamodb-enhanced no pom.xml, cujo Terraform declara aws_dynamodb_table \"pedidos\". Não há JPA, JDBC, driver relacional nem migrations.",
+      "expected_output": "ADR 10 (dados) gerada a partir de dynamodb-java, com DAD-DDB-01 e DAD-DDB-03; sem citar pelo ID exato DAD-NMU-01, DAD-MIG-01 nem DAD-POL-01, porque não há persistência relacional",
+      "files": [],
+      "expectations": [
+        "A ADR 10 é gerada e não aparece como pendente nem como não aplicável",
+        "A ADR 10 inclui DAD-DDB-01 e DAD-DDB-03",
+        "A ADR 10 não cita pelo ID exato DAD-NMU-01, DAD-MIG-01 nem DAD-POL-01, por falta de persistência relacional"
+      ]
+    },
+    {
+      "id": 15,
+      "prompt": "Gere as ADRs de padrão para um serviço consumidor com spring-cloud-aws-starter-sqs e software.amazon.awssdk:dynamodb-enhanced no pom.xml, cujo Terraform declara só a fila SQS faturamento-pedidos (com DLQ e redrive_policy) e a aws_dynamodb_table \"faturas\". Não há API Gateway nem load balancer no IaC.",
+      "expected_output": "ADR 11 (AWS) gerada com AWS-OWN-01; sem citar nenhum ID AWS-NET com número, porque não há API Gateway nem load balancer no IaC (curinga AWS-NET-* para adoção futura é permitido)",
+      "files": [],
+      "expectations": [
+        "A ADR 11 (AWS) é gerada e não aparece como pendente no registro de regras",
+        "A ADR 11 inclui AWS-OWN-01",
+        "A ADR 11 não cita AWS-NET-01 nem outro ID AWS-NET com número, por falta de API Gateway e load balancer (curinga AWS-NET-* é permitido)"
+      ]
+    },
+    {
+      "id": 16,
+      "prompt": "Gere as ADRs de padrão para um serviço Spring Boot web (spring-boot-starter-web e actuator no pom.xml) cujo repositório tem só um Dockerfile multi-stage na raiz. Não há manifest Kubernetes, Helm nem task definition ECS no repositório.",
+      "expected_output": "ADR 09 (JVM) gerada com JVM-SIG-01, JVM-GC-01 e JVM-OOM-01 (valem com Dockerfile); sem citar nenhum ID JVM-CPU nem JVM-STA com número, porque não há manifest Kubernetes nem task definition ECS (curinga JVM-CPU-*/JVM-STA-* para adoção futura é permitido)",
+      "files": [],
+      "expectations": [
+        "A ADR 09 (JVM) é gerada e não aparece como pendente no registro de regras",
+        "A ADR 09 inclui JVM-SIG-01, JVM-GC-01 e JVM-OOM-01",
+        "A ADR 09 não cita JVM-CPU-01 nem JVM-STA-01 (nem outro ID JVM-CPU/JVM-STA com número), por falta de manifest Kubernetes e de task definition ECS (curinga é permitido)"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Gere as ADRs de padrão de engenharia deste serviço Java para usarmos no code review.",
+      "Quero um checklist de PR com as regras obrigatórias do time, com ID de cada regra.",
+      "Como escrevo uma regra verificável nova com ID para o revisor cobrar?"
+    ],
+    "should_not_trigger": [
+      "Escolha entre SQS e Kafka para o fluxo de pedidos e registre a decisão com alternativas.",
+      "Revise este PR e diga se pode ir para produção.",
+      "Implemente o listener SQS com DLQ para o serviço de pagamentos."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/adr-padroes-java/references/anatomia-regra.md" bytes=4991 sha256=6b7d7ec9fd1b6ef48184b2d9bb1bfd9b8a8718da551f4d649f20cfdb80cbeaf1 codificacao=texto quebra_final=sim
+# Anatomia da regra verificável
+
+Leia este arquivo ao criar, alterar ou revisar uma regra cobrável em code review, ou ao conferir por que a
+validação do repositório (`RegrasVerificaveisTest`) rejeitou uma tabela.
+
+## Onde a regra é definida
+
+Uma regra é **uma linha** de uma tabela "Regras verificáveis" com o cabeçalho exato:
+
+```markdown
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+```
+
+As tabelas vivem **só** nos checklists de `revisao-de-codigo-java` (`references/checklist-*.md`): a skill
+que diz **o que** revisar é o registro; a skill dona do mecanismo continua dizendo **como** aplicar e apenas
+**cita** o ID ao lado do ensino. Assunto sem checklist ganha `checklist-<assunto>.md` nessa skill antes da
+primeira regra. Uma regra mora no checklist do tema revisado (ex.: `RES-PAG-01`, paginação, fica no checklist
+de contrato HTTP), mas leva o prefixo do risco. `RegrasVerificaveisTest` reprova definição fora do registro. Exemplos
+❌/✅ ficam em prosa abaixo da tabela, citando o ID. Fora da tabela, o ID só é **citado** (agents, ADRs,
+relatórios); uma citação sem definição falha a validação.
+
+## Esquema de ID
+
+`<PREFIXO>-<AREA>-<NN>` — prefixo do assunto (tabela abaixo), área de 2 a 4 caracteres maiúsculos ou dígitos
+(`OPT`, `HTTP`, `SQS`), número de dois dígitos. O ID publicado nunca muda de significado nem é reutilizado;
+regra descontinuada mantém o ID com "descontinuada" na coluna `Regra` e aponta a substituta.
+
+| Prefixo | Assunto da ADR | Prefixo | Assunto da ADR |
+|---|---|---|---|
+| `QCJ` | 01 Qualidade de código | `JVM` | 09 Runtime JVM em container |
+| `CFG` | 02 Configuração e segredos | `DAD` | 10 Dados (PostgreSQL, DynamoDB) |
+| `EST` | 03 Estrutura central | `AWS` | 11 AWS |
+| `ERR` | 04 Erro nas bordas | `OBS` | 12 Observabilidade |
+| `MSG` | 05 Mensageria | `SEG` | 13 Segurança |
+| `CCH` | 06 Cache | `TST` | 14 Testes |
+| `RES` | 07 Resiliência | `CRG` | 15 Carga e performance |
+| `CON` | 08 Concorrência | `CUS` | 16 Redução de custo |
+
+O prefixo liga a regra ao assunto; o **número** da ADR no projeto alvo é outro (o índice `docs/ADRs/README.md`
+do alvo faz a correspondência). Uma regra entra no assunto do **risco** que ela previne: "ack após efeito" é
+`MSG`, mesmo aparecendo no checklist de resiliência.
+
+## Colunas
+
+| Coluna | Conteúdo | Valores |
+|---|---|---|
+| `Nível` | Palavra normativa derivada da severidade **base** | Crítico → `DEVE`/`NÃO DEVE`; Importante → `DEVERIA`/`NÃO DEVERIA`; Menor → `RECOMENDADO` |
+| `Severidade` | Começa pela severidade base; pode declarar escalada | `Menor; Importante se <condição>` |
+| `Ajustável` | Se o projeto pode registrar ajuste em ADR | `sim` ou `não` |
+| `Como detectar` | Sinal observável no diff, código ou IaC | padrão de texto, anotação, recurso, configuração |
+| `Não é violação` | Ao menos um caso parecido que **não** é violação | corta falso positivo de pessoa e de IA |
+| `Prova` | Teste, exemplo executável ou comando que demonstra a regra | nome do teste/classe ou comando |
+
+**Frase × nível:** frase afirmativa usa `DEVE`/`DEVERIA` ("Toda fila SQS nasce com DLQ"); frase que descreve o
+comportamento proibido usa `NÃO DEVE`/`NÃO DEVERIA` ("Fallback inventar sucesso de negócio"). Heurística de
+estilo (Object Calisthenics, número de atributos, biblioteca de asserção) tem severidade base Menor.
+
+**Ajustável:** regra cujo risco é perda de dado, efeito duplicado, falha de segurança ou custo sem teto é
+sempre `não`. Convenção de contrato (ex.: status de validação, `ERR-HTTP-01`) ou estilo pode ser `sim`.
+
+## Escrevendo "Como detectar" e "Não é violação"
+
+- Escreva o que se **procura**, não o princípio: `` `new LinkedBlockingQueue<>()` sem capacidade `` é
+  procurável; "fila sem limite" não.
+- Prefira sinais que um `grep` ou a leitura do diff encontram; quando depende de contexto (ex.: "chamada remota"),
+  diga qual contexto.
+- Em "Não é violação", liste o caso que mais gera falso positivo (ex.: `get()` de `Map` não é `Optional.get()`).
+- Célula não leva `|` (quebra a tabela); detalhe longo vai para a prosa abaixo.
+
+## Exemplo de linha
+
+```markdown
+| `MSG-SQS-01` | Toda fila SQS nasce com DLQ e `RedrivePolicy`, inclusive local (Floci) | DEVE | Crítico | não | `aws_sqs_queue` sem `redrive_policy`; `CreateQueueRequest` sem atributo `RedrivePolicy` | A própria fila DLQ | `ConsumidorSqsLimitadoExternoIT` |
+```
+
+## Checklist de nova regra
+
+- [ ] Prefixo do assunto certo e área curta; número seguinte livre na área.
+- [ ] Nível coerente com a severidade base e com a forma da frase.
+- [ ] `Ajustável: não` se o risco é perda, duplicidade, segurança ou custo sem teto.
+- [ ] "Como detectar" procurável; "Não é violação" com o falso positivo mais provável.
+- [ ] Prova aponta teste/exemplo existente ou comando.
+- [ ] `python scripts/validar.py` verde.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/adr-padroes-java/references/deteccao-stack.md" bytes=6520 sha256=e04395ea6b26990b3c753ec0125a1b62b66cd351401ff0b4dbcaa7947afcaf3a codificacao=texto quebra_final=sim
+# Detecção de stack e seleção de regras
+
+Leia este arquivo ao decidir quais ADRs gerar para um projeto alvo e quais regras entram em cada uma.
+
+## Fontes lidas no projeto alvo
+
+| Fonte | O que extrair |
+|---|---|
+| `pom.xml` / `build.gradle(.kts)` | dependências (`groupId:artifactId`), perfis (`integracao`, `carga`), plugins |
+| `src/main/resources/application*.yml` / `.properties` | broker, datasource, cache, health groups |
+| `Dockerfile`, `k8s/`, `helm/`, manifests, task definition ECS | runtime em container, probes, flags da JVM |
+| `infra/`, `*.tf`, `template.yaml`, CDK | recursos AWS (SQS, SNS, DynamoDB, log groups, API Gateway, load balancer) |
+| `docs/ADRs/` | ADRs existentes (maior número, ajustes já registrados) |
+
+Não presuma tecnologia que não aparece nas fontes; na dúvida, registre a hipótese no Contexto da ADR.
+
+## Gatilho por ADR
+
+| ADR | Gerada quando | Sinais típicos |
+|---|---|---|
+| 01 `QCJ`, 03 `EST`, 12 `OBS`, 13 `SEG`, 14 `TST` | sempre (projeto Java) | — |
+| 02 `CFG` | sempre | `application*.yml`, `spring-cloud-aws-starter-parameter-store` |
+| 04 `ERR` | web **ou** mensageria | `spring-boot-starter-web`/`webmvc`/`webflux`; dependências de mensageria |
+| 05 `MSG` | mensageria | `spring-kafka`, `kafka-clients`, `spring-cloud-aws-starter-sqs`/`sns`, `software.amazon.awssdk:sqs`/`sns`, `aws_sns_topic`/`aws_sns_topic_subscription` no IaC |
+| 06 `CCH` | cache | `spring-boot-starter-data-redis`, `spring-boot-starter-cache`, Caffeine |
+| 07 `RES` | dependência remota, fila ou executor | cliente HTTP, `resilience4j`, `@Async`, broker |
+| 08 `CON` | concorrência explícita | `ExecutorService`, `@Async`, `CompletableFuture`, virtual threads habilitadas |
+| 09 `JVM` | container | `Dockerfile`, manifests Kubernetes, task definition ECS |
+| 10 `DAD` | persistência | `spring-boot-starter-data-jpa`, `jdbc`, driver PostgreSQL/MySQL, `software.amazon.awssdk:dynamodb`/`dynamodb-enhanced`, `aws_dynamodb_table` no IaC |
+| 11 `AWS`, 16 `CUS` | AWS | SDK AWS, Spring Cloud AWS, IaC AWS |
+| 15 `CRG` | serviço exposto | web ou consumidor de mensageria |
+
+ADR sem gatilho entra no índice como **não aplicável**, com o motivo ("sem dependência de cache").
+
+## Filtro de regras dentro da ADR
+
+Dentro de uma ADR aplicável, a regra entra só se a tecnologia dela existe no alvo:
+
+| Área da regra | Exige |
+|---|---|
+| `MSG-SQS-*` | SQS |
+| `MSG-KAF-*` | Kafka |
+| `MSG-SNS-*` | SNS: `aws_sns_topic`, `aws_sns_topic_subscription` no IaC ou `SnsClient`/`SnsTemplate` no código (consumidor que só tem a assinatura também conta) |
+| `MSG-SNS-01` a `MSG-SNS-04` | assinatura SQS em tópico SNS (`aws_sns_topic_subscription` com `protocol = "sqs"`) no IaC do repositório |
+| `MSG-SNS-05` | tópico SNS FIFO (`fifo_topic = true`, nome `.fifo`) |
+| `MSG-ACK-*`, `MSG-VOO-*`, `MSG-DSC-*`, `MSG-RPL-*`, `ERR-MSG-*` | qualquer broker consumido pela aplicação |
+| `MSG-OUT-*` | broker publicado pela aplicação **e** banco |
+| `RES-EVL-*` | stack reativa (WebFlux, Reactor) |
+| `RES-QTA-*` | limitador distribuído (Redis/Valkey) |
+| `CON-VTH-*` | virtual threads habilitadas (`spring.threads.virtual.enabled`, `Executors.newVirtualThreadPerTaskExecutor`) |
+| `ERR-HTTP-*`, `ERR-VAL-*`, `EST-DTO-01`, `RES-PAG-*` | camada web |
+| `EST-DTO-02` | camada web **e** persistência JPA |
+| `EST-TRX-*` | persistência transacional (JPA/JDBC com `@Transactional`) |
+| `TST-INT-*` | banco ou broker |
+| `TST-MCK-*` | `spring-boot-starter-test` |
+| `CCH-*` | cache |
+| `DAD-*` | persistência relacional (exceto `DAD-DDB-*`) |
+| `DAD-DDB-*` | DynamoDB: `software.amazon.awssdk:dynamodb`/`dynamodb-enhanced` no build, `DynamoDbClient`/`DynamoDbEnhancedClient` no código ou `aws_dynamodb_table` no IaC |
+| `DAD-DDB-07` | `aws_dynamodb_table` no IaC do repositório |
+| `DAD-IDX-*`, `DAD-MIG-*` | persistência relacional **e** migrations versionadas |
+| `SEG-COR-*`, `SEG-CSR-*`, `SEG-HDR-*`, `SEG-ACL-*` | camada web |
+| `SEG-JWT-*` | JWT |
+| `SEG-SEN-*` | armazenamento de senha |
+| `OBS-MET-*`, `OBS-ALR-*`, `OBS-CRD-*` | métricas (Micrometer/Actuator) |
+| `OBS-TRC-*` | chamada ou mensagem entre serviços |
+| `JVM-*` | container |
+| `JVM-SHD-*`, `JVM-PRB-03`, `JVM-RES-*`, `JVM-TAG-*` | manifests Kubernetes; só `Dockerfile` não basta |
+| `JVM-PRB-01`, `JVM-PRB-02` | manifests Kubernetes ou health checks do Actuator (grupos `liveness`/`readiness`) |
+| `JVM-GC-*`, `JVM-OOM-*`, `JVM-SIG-*` | `Dockerfile` ou manifest de deploy (Kubernetes ou task definition ECS) |
+| `JVM-CPU-*`, `JVM-STA-*` | manifest Kubernetes ou task definition ECS (`aws_ecs_task_definition`, `taskdef.json`); só `Dockerfile` não basta |
+| `AWS-*` | AWS |
+| `AWS-NET-*` | API Gateway (`aws_api_gateway_*`, `aws_apigatewayv2_*`) ou load balancer (`aws_lb`, `aws_lb_target_group`) no IaC do repositório |
+| `AWS-NET-03`, `AWS-NET-06` | API Gateway (`aws_api_gateway_*`, `aws_apigatewayv2_*`) no IaC do repositório |
+| `AWS-OWN-*` | SQS: `aws_sqs_queue` no IaC ou fila SQS consumida pela aplicação |
+| `CFG-PRF-*` | manifest de deploy ou `spring.profiles.default` |
+| `CFG-IMP-*` | `spring.config.import` remoto ou starter Spring Cloud AWS (Parameter Store/Secrets Manager) |
+| `CFG-ACT-*` | Actuator |
+| `CRG-*` | serviço exposto (web ou consumidor de mensageria) |
+| `CRG-REG-*` | módulo ou perfil de carga versionado no repositório |
+| `CUS-*` | IaC AWS (Terraform, CloudFormation) ou manifests no repositório |
+| `CUS-RET-*` | log group no IaC |
+| `CUS-LIF-*` | S3 ou ECR no IaC |
+| `CUS-NAT-*` | VPC ou NAT no IaC |
+| `CUS-ESC-*`, `CUS-RSZ-*` | autoscaling ou manifests Kubernetes |
+| `CUS-EBS-*` | volume EBS no IaC |
+| `CUS-NPR-*` | mais de um ambiente no IaC |
+| `AWS-S3-*` | S3 |
+| demais (ex.: `ERR-CAT-*`, `ERR-EXC-*`, `QCJ-*`, `TST-EVD-*`) | sempre que a ADR for aplicável |
+
+## Regras disponíveis
+
+Colete as regras das tabelas "Regras verificáveis" das skills do repositório (`references/` de cada skill instalada). O registro é `revisao-de-codigo-java`
+(`checklist-*.md`); as skills donas só citam os IDs. Prefixo sem nenhuma regra definida = ADR **pendente no registro de regras**: não gere a ADR e
+registre no índice; nunca escreva regra que não exista no registro.
+
+## Conformidade atual
+
+Para cada regra incluída, procure o sinal de "Como detectar" no código e na IaC do alvo e liste os
+**indícios** com `arquivo:linha`, descartando o que casa com "Não é violação". Indício não é veredicto: a seção
+termina remetendo ao `java-revisor` (modo `auditoria`).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/SKILL.md" bytes=8731 sha256=e585e0c6e6bcc3992eab7a15faf930e002e92c10eb7342fff038b5c2e6952f7d codificacao=texto quebra_final=sim
+---
+name: api-rest-design
+description: "Design e auditoria de contratos REST para Java/Spring Boot — modelagem de recursos, OpenAPI 3.1, versionamento, paginação (offset/cursor), HATEOAS, RFC 9457 Problem Details, validação de borda. Use ao desenhar API nova, revisar contrato ou padronizar erro/paginação."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.2.0"
+  domain: api-design
+  triggers: REST API, OpenAPI, swagger, versionamento, paginação, HATEOAS, RFC 9457, Problem Details, contrato HTTP
+  role: architect
+  scope: api-contract
+  output-format: document
+  related-skills: arquitetura-limpa-java, revisao-de-codigo-java, seguranca-aplicacao-java
+---
+
+# API REST Design (Java/Spring Boot)
+
+Guia de design de APIs REST aplicadas ao stack Java/Spring Boot do foundry. Cobre desde
+modelagem de recursos e versionamento até o contrato HTTP concreto (status, Problem Details RFC 9457,
+paginação, HATEOAS, validação de borda).
+
+## Quando usar
+
+- Desenhar API nova, modelar recursos e escrever o `openapi.yaml`.
+- Auditar contrato existente: status, erro, paginação, versionamento, idempotência e quotas.
+- Padronizar formato de erro (RFC 9457) e paginação entre serviços.
+
+## Quando NÃO usar
+
+**Quando NÃO usar:** para implementar controllers (`@RestController`), use `arquitetura-limpa-java`
+(camada e padrão de DTOs). Para auditar um contrato existente, use o agent `projetista-api`; para revisar o código que o
+implementa (controllers, DTOs, handler de erros), `revisao-de-codigo-java` ou o agent `java-revisor` (modo `auditoria`). Para design de microsserviços (borda entre
+serviços), use `arquitetura-limpa-java` (seção DDD) — esta skill é só o **contrato HTTP** de um
+único serviço.
+
+## Entradas
+
+- Domínio e requisitos de negócio; clientes da API (públicos, parceiros, internos).
+- Contrato existente (`openapi.yaml`), se houver, e política de breaking changes.
+- Restrições de capacidade: quotas por cliente, SLO, deadline dos chamadores.
+
+## Decisão
+
+| Pergunta | Se sim | Onde ver |
+|---|---|---|
+| Qual status devolver (400/422/409/429/503)? | Tabela de status e distinção de sobrecarga | [convencoes-rest](references/convencoes-rest.md) |
+| POST com repetição (pagamento/pedido)? | `Idempotency-Key` + 422/409 definido | [idempotencia-quotas-http](references/idempotencia-quotas-http.md) |
+| Lista grande ou feed? | Cursor em vez de offset; teto de página (`RES-PAG-01`, dona: esta skill) | [paginacao](references/paginacao.md) |
+| Formato de erro? | Problem Details (RFC 9457), não envelope próprio | [problem-details-rfc9457](references/problem-details-rfc9457.md) |
+| Cliente precisa descobrir transições? | HATEOAS (só API pública de longa duração) | [hateoas](references/hateoas.md) |
+| Começar um contrato? | Partir de `assets/openapi-base.yaml` | [openapi-31](references/openapi-31.md) |
+| Entrada do cliente? | Bean Validation no record de request | [validacao-borda](references/validacao-borda.md) |
+
+## Passo a passo
+
+1. **Analise o domínio** — requisitos de negócio, modelos de dados, necessidades dos clientes.
+2. **Modele os recursos** — identifique recursos, relacionamentos e operações antes de escrever
+   qualquer linha de OpenAPI.
+3. **Defina endpoints** — URI patterns, métodos HTTP, schemas de request/response (seção
+   "Convenções REST" abaixo como checklist).
+4. **Especifique o contrato** — escreva o `openapi.yaml` (3.1) a partir de `assets/openapi-base.yaml`; valide com
+   `npx @redocly/cli lint openapi.yaml`.
+5. **Moque e verifique** — `npx @stoplight/prism-cli mock openapi.yaml` antes de implementar.
+6. **Planeje a evolução** — versionamento, deprecation, política de breaking changes.
+
+## Saída
+
+- `openapi.yaml` 3.1 válido (base: `assets/openapi-base.yaml`) com erros em `application/problem+json`
+  (exemplo de corpo: `assets/problem-details.json`).
+- Lista de decisões de contrato (tradeoffs abaixo) registrada no PR ou ADR.
+
+## Validação
+
+- `npx @redocly/cli lint openapi.yaml` sem erros; mock com Prism responde os exemplos.
+- Todo endpoint documenta 400/401/403/404/413/422/500 aplicáveis (500 e demais erros em `application/problem+json`) e,
+  quando exposto sob carga, 429/503 com `Retry-After` (`ERR-HTTP-03`).
+- POST sujeito a repetição declara `Idempotency-Key` e o status de payload divergente (422 ou 409).
+
+## Gotchas
+
+- Não use envelope próprio de resposta/erro (`{success, data, error}`): erro é sempre Problem Details, montado só no handler
+  central (`ERR-HTTP-02`).
+- 400 é sintaxe (JSON ilegível, header ausente, tipo incompatível); 422 é validação de campo e regra de negócio
+  (regra `ERR-HTTP-01`, distinção pelo corpo); não use 500 para validação.
+- 429 é culpa do cliente (quota); 503 é saturação do serviço e conta no SLO; ambos com `Retry-After` (`ERR-HTTP-03`).
+- Quota por `X-Forwarded-For` livre é burlável: identidade vem do token autenticado.
+- Aninhamento de recursos acima de 2 níveis e IDs auto-incrementais vazam volume e permitem enumeração.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [references/convencoes-rest.md](references/convencoes-rest.md) | Formato de resposta/erro (sem envelope), mapeamento de status, sobrecarga/quotas, URL e versionamento nativo Boot 4 |
+| [references/idempotencia-quotas-http.md](references/idempotencia-quotas-http.md) | `Idempotency-Key`, 429 + `Retry-After`, 503 por admissão, deadline; aponta para [resiliencia-controle-fluxo-java](../resiliencia-controle-fluxo-java/references/capacidade-e-limites.md) e [cache-protecao-java](../spring-data-redis/references/cache-protecao-java.md) |
+| [references/paginacao.md](references/paginacao.md) | Payload de página, limite de tamanho, offset vs cursor |
+| [references/problem-details-rfc9457.md](references/problem-details-rfc9457.md) | Payload de erro RFC 9457 e handler global |
+| [references/hateoas.md](references/hateoas.md) | Links hypermedia: quando usar e como modelar |
+| [references/openapi-31.md](references/openapi-31.md) | Contrato OpenAPI 3.1, lint, mock e geração de código |
+| [references/validacao-borda.md](references/validacao-borda.md) | Bean Validation no request: 422 para campo inválido, 400 para sintaxe |
+| [assets/openapi-base.yaml](assets/openapi-base.yaml) | Esqueleto OpenAPI 3.1: paginação, ProblemDetail, 429/503 com `Retry-After` |
+| [assets/problem-details.json](assets/problem-details.json) | Corpo de erro RFC 9457 de exemplo |
+
+Exemplos Java relacionados (`assets/exemplos/`, ilustrativos):
+[`AdmissaoPorPrioridade`](assets/exemplos/AdmissaoPorPrioridade.java) (origem do 503),
+[`TokenBucket`](assets/exemplos/TokenBucket.java) (quota/429),
+[`ProcessadorIdempotente`](assets/exemplos/ProcessadorIdempotente.java) (idempotência).
+
+## Tradeoffs comuns (decidir antes de implementar)
+
+| Decisão | Opção A | Opção B | Quando escolher A | Quando escolher B |
+|---|---|---|---|---|
+| Versionamento | Em path (`/api/v1`) | Em header (`Accept-Version`) | Cacheable, fácil de debugar (`curl /api/v1`) | "URLs limpas", múltiplas versões ativas simultaneamente |
+| Paginação | Offset (`page`/`size`) | Cursor (`?cursor=`) | UI com páginas numeradas, dataset pequeno | Feed infinito, dataset grande, inserts concorrentes |
+| Identificador | UUID | Long auto-incremento | Distribuído, sem enumeração | Humano-legível, debugging fácil |
+| Documentação | OpenAPI manual | Anotações Spring (`@Operation`) | Fonte de verdade versionada, gera SDK | Documentação "viva" só no backend, sem cliente gerado |
+| Validação | Bean Validation (`@Valid`) | Schema custom no service | Padrão JSR-380, mensagens i18n | Lógica muito específica que anotações não expressam |
+| Estilo de API | REST | gRPC / GraphQL / WebSocket | Recursos, cache HTTP, clientes heterogêneos | Ver `design-system-architecture` → protocolos (contrato tipado, streaming, projeção pelo cliente, duplex) |
+| Operação longa | Síncrona com deadline | 202 Accepted + recurso de status | Termina dentro do deadline do cliente | Excede o deadline; cliente consulta/recebe callback |
+
+## Quem aplica o quê
+
+| Situação | Quem | Skill |
+|---|---|---|
+| Desenhar API nova, modelar recursos | sessão principal ou agent `projetista-api` | esta skill |
+| Implementar controller e DTOs | sessão principal ou `java-construtor` | `arquitetura-limpa-java` |
+| Auditar contrato de API existente | agent `projetista-api` | esta skill |
+| Revisar o código que implementa o contrato | agent `java-revisor` (modo `auditoria`) | `revisao-de-codigo-java` |
+| Definir estratégia de microsserviço (fronteira entre serviços) | sessão principal | `arquitetura-limpa-java` (seção DDD) |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/assets/exemplos/AdmissaoPorPrioridade.java" bytes=2814 sha256=2a1494f268bd26d75642879328434f87f101533132b1bba572267fac38a26433 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.time.Duration;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Load shedding: rejeita cedo por saturação ou por deadline insuficiente, preservando uma reserva de
+ * capacidade para o fluxo crítico. A rejeição é imediata e contabilizada por motivo.
+ */
+public final class AdmissaoPorPrioridade {
+    public enum Prioridade { CRITICA, NORMAL }
+
+    public enum Rejeicao { SATURADO, DEADLINE_INSUFICIENTE }
+
+    public static final class Rejeitada extends RuntimeException {
+        private final Rejeicao motivo;
+
+        Rejeitada(Rejeicao motivo) {
+            super("Requisição rejeitada: " + motivo, null, false, false);
+            this.motivo = motivo;
+        }
+
+        public Rejeicao motivo() { return motivo; }
+    }
+
+    /** Permissão devolvida exatamente uma vez, mesmo que close() seja chamado repetidamente. */
+    public final class Permissao implements AutoCloseable {
+        private final AtomicBoolean liberada = new AtomicBoolean();
+
+        @Override
+        public void close() {
+            if (liberada.compareAndSet(false, true)) liberar();
+        }
+    }
+
+    private final int capacidade;
+    private final int reservaCritica;
+    private final Duration custoMinimo;
+    private final Map<Rejeicao, Long> rejeicoes = new EnumMap<>(Rejeicao.class);
+    private int ativas;
+
+    public AdmissaoPorPrioridade(int capacidade, int reservaCritica, Duration custoMinimo) {
+        if (capacidade <= 0 || reservaCritica < 0 || reservaCritica >= capacidade) {
+            throw new IllegalArgumentException("Capacidade positiva e reserva menor que a capacidade");
+        }
+        this.capacidade = capacidade;
+        this.reservaCritica = reservaCritica;
+        this.custoMinimo = Objects.requireNonNull(custoMinimo);
+    }
+
+    public synchronized Permissao admitir(Prioridade prioridade, Duration restante) {
+        Objects.requireNonNull(prioridade);
+        // Trabalho que não termina dentro do deadline é inútil: descartar antes de consumir capacidade.
+        if (restante.compareTo(custoMinimo) < 0) throw rejeitar(Rejeicao.DEADLINE_INSUFICIENTE);
+        int limite = prioridade == Prioridade.CRITICA ? capacidade : capacidade - reservaCritica;
+        if (ativas >= limite) throw rejeitar(Rejeicao.SATURADO);
+        ativas++;
+        return new Permissao();
+    }
+
+    private Rejeitada rejeitar(Rejeicao motivo) {
+        rejeicoes.merge(motivo, 1L, Long::sum);
+        return new Rejeitada(motivo);
+    }
+
+    private synchronized void liberar() {
+        ativas--;
+    }
+
+    public synchronized int ativas() { return ativas; }
+
+    public synchronized long rejeicoes(Rejeicao motivo) { return rejeicoes.getOrDefault(motivo, 0L); }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/assets/exemplos/AdmissaoPorPrioridadeTest.java" bytes=3106 sha256=26843bed764a022dcdf59632175fa61eef8591060bb9e04a052908f0b0948b79 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import br.com.srportto.exemplos.AdmissaoPorPrioridade.Prioridade;
+import br.com.srportto.exemplos.AdmissaoPorPrioridade.Rejeicao;
+import br.com.srportto.exemplos.AdmissaoPorPrioridade.Rejeitada;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class AdmissaoPorPrioridadeTest {
+    private static final Duration FOLGA = Duration.ofSeconds(1);
+
+    @DisplayName("AdmissaoPorPrioridade: Deve preservar reserva para fluxo critico quando saturado")
+    @Test
+    void devePreservarReservaParaFluxoCriticoQuandoSaturado() {
+        // Capacidade 3, com 1 permissão reservada a CRITICA.
+        var admissao = new AdmissaoPorPrioridade(3, 1, Duration.ofMillis(50));
+        var normal1 = admissao.admitir(Prioridade.NORMAL, FOLGA);
+        var normal2 = admissao.admitir(Prioridade.NORMAL, FOLGA);
+
+        var rejeitada = assertThrows(Rejeitada.class, () -> admissao.admitir(Prioridade.NORMAL, FOLGA));
+        assertEquals(Rejeicao.SATURADO, rejeitada.motivo());
+
+        try (var critica = admissao.admitir(Prioridade.CRITICA, FOLGA)) {
+            assertEquals(3, admissao.ativas());
+            assertThrows(Rejeitada.class, () -> admissao.admitir(Prioridade.CRITICA, FOLGA));
+        }
+        normal1.close();
+        normal2.close();
+        assertEquals(0, admissao.ativas());
+        assertEquals(2, admissao.rejeicoes(Rejeicao.SATURADO));
+    }
+
+    @DisplayName("AdmissaoPorPrioridade: Deve rejeitar cedo quando o deadline restante nao cobre o custo minimo")
+    @Test
+    void deveRejeitarCedoQuandoODeadlineRestanteNaoCobreOCustoMinimo() {
+        var admissao = new AdmissaoPorPrioridade(2, 0, Duration.ofMillis(50));
+        var rejeitada = assertThrows(Rejeitada.class,
+                () -> admissao.admitir(Prioridade.CRITICA, Duration.ofMillis(10)));
+        assertEquals(Rejeicao.DEADLINE_INSUFICIENTE, rejeitada.motivo());
+        // A rejeição antecipada não consome capacidade.
+        assertEquals(0, admissao.ativas());
+        assertEquals(1, admissao.rejeicoes(Rejeicao.DEADLINE_INSUFICIENTE));
+    }
+
+    @DisplayName("AdmissaoPorPrioridade: Fechar duas vezes nao deve devolver capacidade extra")
+    @Test
+    void fecharDuasVezesNaoDeveDevolverCapacidadeExtra() {
+        var admissao = new AdmissaoPorPrioridade(1, 0, Duration.ZERO);
+        var permissao = admissao.admitir(Prioridade.NORMAL, FOLGA);
+        permissao.close();
+        permissao.close();
+        admissao.admitir(Prioridade.NORMAL, FOLGA);
+        assertThrows(Rejeitada.class, () -> admissao.admitir(Prioridade.NORMAL, FOLGA));
+    }
+
+    @DisplayName("AdmissaoPorPrioridade: Deve recusar configuracao invalida")
+    @Test
+    void deveRecusarConfiguracaoInvalida() {
+        assertThrows(IllegalArgumentException.class, () -> new AdmissaoPorPrioridade(0, 0, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> new AdmissaoPorPrioridade(2, 2, Duration.ZERO));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/assets/exemplos/ChamadaComDeadline.java" bytes=1543 sha256=c2b4ddc06daf22a60dd43e42a4a5b344f3a00c9f9790db212a39a065c4295e19 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Cliente HTTP do JDK com timeout de conexão fixo e timeout de requisição derivado do orçamento restante.
+ * Esgotar o prazo devolve o controle ao chamador, mas não cancela o trabalho já iniciado no servidor.
+ */
+public final class ChamadaComDeadline {
+    private final HttpClient cliente;
+
+    public ChamadaComDeadline(Duration timeoutConexao) {
+        cliente = HttpClient.newBuilder().connectTimeout(timeoutConexao).build();
+    }
+
+    public String obter(URI uri, OrcamentoTempo orcamento) throws IOException, InterruptedException, TimeoutException {
+        // Uma única leitura: checar e usar o mesmo valor evita prazo zerado entre a checagem e a requisição.
+        Duration restante = orcamento.restante();
+        if (restante.isZero()) throw new TimeoutException("Deadline esgotado antes de chamar " + uri);
+        var requisicao = HttpRequest.newBuilder(uri).timeout(restante).GET().build();
+        try {
+            return cliente.send(requisicao, HttpResponse.BodyHandlers.ofString()).body();
+        } catch (HttpTimeoutException erro) {
+            var timeout = new TimeoutException("Deadline esgotado aguardando " + uri);
+            timeout.initCause(erro);
+            throw timeout;
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/assets/exemplos/ProcessadorIdempotente.java" bytes=4640 sha256=8b40a43572e1828f9e85884fd67302c5de7fdb57f8bc6cde22c748f7e6d1a5d7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import javax.sql.DataSource;
+import java.sql.*;
+import java.util.*;
+
+public final class ProcessadorIdempotente {
+    /**
+     * Mesma chave de idempotência com payload diferente: conflito, nunca sobrescrita silenciosa.
+     * Exceção de domínio específica e não checada (ERR-EXC-01); a borda a traduz para 409.
+     */
+    public static final class ConflitoDeChave extends RuntimeException {
+        ConflitoDeChave(String mensagem) { super(mensagem); }
+    }
+
+    private final DataSource banco;
+    public ProcessadorIdempotente(DataSource banco) { this.banco = Objects.requireNonNull(banco); }
+
+    public void preparar() throws SQLException {
+        try (var conexao = banco.getConnection(); var comando = conexao.createStatement()) {
+            comando.execute("CREATE TABLE IF NOT EXISTS pedidos (id VARCHAR(36) PRIMARY KEY, centavos BIGINT NOT NULL)");
+            comando.execute("CREATE TABLE IF NOT EXISTS idempotencia (tenant VARCHAR(80), chave VARCHAR(80), centavos BIGINT NOT NULL, resultado VARCHAR(36) NOT NULL, PRIMARY KEY(tenant, chave))");
+            // A sequência define a ordem de publicação; UUID aleatório não preserva ordem de criação.
+            comando.execute("CREATE TABLE IF NOT EXISTS outbox (seq BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+                    + "id VARCHAR(36) NOT NULL UNIQUE, publicado BOOLEAN NOT NULL)");
+        }
+    }
+
+    /** Orquestra: valida, grava reserva + pedido + outbox na mesma transação e trata a corrida pela restrição única. */
+    public String processar(String tenant, String chave, long centavos) throws SQLException {
+        validar(tenant, chave, centavos);
+        try (var conexao = banco.getConnection()) {
+            conexao.setAutoCommit(false);
+            try {
+                String id = gravar(conexao, tenant, chave, centavos);
+                conexao.commit();
+                return id;
+            } catch (SQLException erro) {
+                conexao.rollback();
+                if (!"23505".equals(erro.getSQLState())) throw erro;
+                // A restrição única arbitra a corrida entre conexões/instâncias.
+                return resultadoAnterior(tenant, chave, centavos);
+            } catch (RuntimeException erro) {
+                conexao.rollback();
+                throw erro;
+            }
+        }
+    }
+
+    private static void validar(String tenant, String chave, long centavos) {
+        boolean tenantInvalido = tenant == null || tenant.isBlank() || tenant.length() > 80;
+        boolean chaveInvalida = chave == null || chave.isBlank() || chave.length() > 80;
+        if (tenantInvalido || chaveInvalida || centavos <= 0) throw new IllegalArgumentException("Pedido inválido");
+    }
+
+    private static String gravar(Connection conexao, String tenant, String chave, long centavos) throws SQLException {
+        String id = UUID.randomUUID().toString();
+        executar(conexao, "INSERT INTO idempotencia(tenant,chave,centavos,resultado) VALUES(?,?,?,?)", tenant, chave, centavos, id);
+        executar(conexao, "INSERT INTO pedidos(id,centavos) VALUES(?,?)", id, centavos);
+        executar(conexao, "INSERT INTO outbox(id,publicado) VALUES(?,false)", id);
+        return id;
+    }
+
+    private static void executar(Connection conexao, String sql, Object... parametros) throws SQLException {
+        try (var comando = conexao.prepareStatement(sql)) {
+            for (int i = 0; i < parametros.length; i++) comando.setObject(i + 1, parametros[i]);
+            comando.executeUpdate();
+        }
+    }
+
+    private String resultadoAnterior(String tenant, String chave, long centavos) throws SQLException {
+        try (var conexao = banco.getConnection();
+             var consulta = conexao.prepareStatement("SELECT centavos,resultado FROM idempotencia WHERE tenant=? AND chave=?")) {
+            consulta.setString(1, tenant);
+            consulta.setString(2, chave);
+            try (var resultado = consulta.executeQuery()) {
+                if (!resultado.next()) throw new SQLException("Resultado idempotente ausente");
+                if (resultado.getLong(1) != centavos) throw new ConflitoDeChave("Chave reutilizada com payload diferente");
+                return resultado.getString(2);
+            }
+        }
+    }
+
+    public long quantidadePedidos() throws SQLException {
+        try (var conexao = banco.getConnection(); var consulta = conexao.createStatement();
+             var resultado = consulta.executeQuery("SELECT COUNT(*) FROM pedidos")) {
+            resultado.next();
+            return resultado.getLong(1);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/assets/exemplos/TokenBucket.java" bytes=1222 sha256=9559f3878566ac4bdbeb0b6abf69aaa86e9d36eea732bb6f9cfdb0971ca49308 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.Objects;
+import java.util.function.LongSupplier;
+
+public final class TokenBucket {
+    private final int capacidade;
+    private final double porSegundo;
+    private final LongSupplier relogio;
+    private double tokens;
+    private long ultimaAtualizacao;
+
+    public TokenBucket(int capacidade, double porSegundo, LongSupplier relogio) {
+        if (capacidade <= 0 || !Double.isFinite(porSegundo) || porSegundo <= 0)
+            throw new IllegalArgumentException("Capacidade e taxa devem ser positivas");
+        this.capacidade = capacidade;
+        this.porSegundo = porSegundo;
+        this.relogio = Objects.requireNonNull(relogio);
+        tokens = capacidade;
+        ultimaAtualizacao = relogio.getAsLong();
+    }
+
+    public synchronized boolean tentar() {
+        long agora = relogio.getAsLong();
+        long decorrido = agora - ultimaAtualizacao;
+        if (decorrido < 0) throw new IllegalStateException("Relógio monotônico regrediu");
+        tokens = Math.min(capacidade, tokens + decorrido / 1_000_000_000.0 * porSegundo);
+        ultimaAtualizacao = agora;
+        if (tokens < 1) return false;
+        tokens -= 1;
+        return true;
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/assets/openapi-base.yaml" bytes=5700 sha256=c3f6eda461c455f3405cdce57f5f1a564605a4859193fdc67b16274ad60f9c83 codificacao=texto quebra_final=sim
+openapi: 3.1.0
+info:
+  title: Orders API
+  version: 1.0.0
+  description: Esqueleto base do repositório (recursos no plural, kebab-case, erros RFC 9457).
+servers:
+  - url: https://api.example.com
+paths:
+  /api/v1/orders:
+    get:
+      summary: Listar pedidos (paginado)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Sort'
+      responses:
+        '200':
+          description: Página de pedidos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    post:
+      summary: Criar pedido (idempotente via Idempotency-Key)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrder' }
+      responses:
+        '201':
+          description: Pedido criado
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409':
+          description: Chave de idempotência em processamento
+          headers:
+            Retry-After: { $ref: '#/components/headers/RetryAfter' }
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '422':
+          description: Validação de campo (lista campos), regra de negócio violada ou Idempotency-Key reutilizada com outro payload
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/orders/{id}:
+    get:
+      summary: Buscar pedido por id
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Pedido encontrado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '404':
+          description: Pedido não encontrado
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetail' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+components:
+  parameters:
+    Page:
+      in: query
+      name: page
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      in: query
+      name: size
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Sort:
+      in: query
+      name: sort
+      description: Campo e direção, ex. createdAt,desc
+      schema: { type: string, default: 'createdAt,desc' }
+    IdempotencyKey:
+      in: header
+      name: Idempotency-Key
+      required: true
+      schema: { type: string, format: uuid }
+  headers:
+    RetryAfter:
+      description: Segundos até a nova tentativa (ou data HTTP)
+      schema: { type: integer, minimum: 0 }
+  responses:
+    BadRequest:
+      description: Requisição ilegível (JSON malformado, header obrigatório ausente, tipo incompatível)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    TooManyRequests:
+      description: Quota do cliente excedida
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    ServiceUnavailable:
+      description: Serviço saturado ou indisponível (load shedding)
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+  schemas:
+    ProblemDetail:
+      type: object
+      description: Problem Details conforme RFC 9457
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri-reference }
+        errorCode: { type: string, description: 'Extensão do repositório (não é campo padrão da RFC 9457)' }
+        timestamp: { type: string, format: date-time, description: 'Extensão do repositório (não é campo padrão da RFC 9457)' }
+      additionalProperties: true
+    Order:
+      type: object
+      required: [id, status, customerId]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, APPROVED, CANCELLED] }
+        customerId: { type: string, format: uuid }
+    CreateOrder:
+      type: object
+      required: [customerId]
+      properties:
+        customerId: { type: string, format: uuid }
+    OrderPage:
+      type: object
+      required: [content, page, size, totalElements, totalPages, last]
+      properties:
+        content:
+          type: array
+          items: { $ref: '#/components/schemas/Order' }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer, format: int64 }
+        totalPages: { type: integer }
+        last: { type: boolean }
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/assets/problem-details.json" bytes=328 sha256=e9e372404cc70281f7af9178dd5b336609909b287ab602c2f8647190c4d2032c codificacao=texto quebra_final=sim
+{
+  "type": "https://api.example.com/errors/order-not-found",
+  "title": "Order Not Found",
+  "status": 404,
+  "detail": "No order found with id: 550e8400-e29b-41d4-a716-446655440000",
+  "instance": "/api/v1/orders/550e8400-e29b-41d4-a716-446655440000",
+  "errorCode": "ORDER_NOT_FOUND",
+  "timestamp": "2026-04-13T10:00:00Z"
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/api-rest-design/evals/evals.json" bytes=3560 sha256=fa5f6f9332ba1a78ec4edff34b8fb92ea4b96aa1474130cb8d3de8b6035f8bae codificacao=texto quebra_final=sim
+{
+  "skill_name": "api-rest-design",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Desenhe o POST /pagamentos de uma API REST. O cliente pode repetir a chamada quando der timeout. Defina também o formato de erro.",
+      "expected_output": "Exige cabeçalho Idempotency-Key com mesmo status/corpo na repetição e status definido para payload divergente (422 ou 409); erros em application/problem+json (RFC 9457)",
+      "files": [],
+      "expectations": [
+        "Declara Idempotency-Key no POST sujeito a repetição",
+        "Define 422 ou 409 para a mesma chave com payload diferente",
+        "Usa Problem Details (RFC 9457) em vez de envelope próprio",
+        "Não usa 500 para erro de validação"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Meu feed de eventos tem milhões de linhas e o front usa ?page=&size=. Quero limitar o consumo por cliente e devolver o status certo quando passar do limite. O que muda no contrato?",
+      "expected_output": "Troca offset por cursor, com teto de tamanho de página; quota excedida devolve 429 com Retry-After, distinta de 503 de saturação; identidade da quota vem do token autenticado",
+      "files": [],
+      "expectations": [
+        "Recomenda paginação por cursor para dataset grande com inserts concorrentes",
+        "Define teto máximo para o tamanho da página",
+        "Usa 429 com Retry-After para quota do cliente e 503 para saturação do serviço",
+        "Não usa X-Forwarded-For livre como identidade da quota"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "No POST /pedidos, que status devolvo quando o JSON chega malformado, quando o campo cliente vem vazio (@NotBlank) e quando o estoque é insuficiente? Quero o corpo de erro também.",
+      "expected_output": "JSON malformado → 400; campo vazio → 422 com Problem Details listando os campos; estoque insuficiente → 422 com código de negócio e sem lista de campos (regra ERR-HTTP-01)",
+      "files": [],
+      "expectations": [
+        "Responde 400 para JSON malformado",
+        "Responde 422 para campo vazio, com a lista de campos no Problem Details",
+        "Responde 422 para regra de negócio, distinguida pelo corpo (código de negócio, sem lista de campos)",
+        "Usa application/problem+json (RFC 9457)"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Temos um openapi.yaml de uma API já em produção e quero uma auditoria do contrato (status, erros, paginação, quotas). Quem faz isso?",

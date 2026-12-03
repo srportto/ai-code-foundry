@@ -1,0 +1,993 @@
+#@@TANGODOWN PARTE 21/24
+- ❌ KEDA `ScaledObject` sem `maxReplicaCount` (default 100) ou HPA com `maxReplicas: 50` copiado de outro serviço (`CUS-ESC-01`). ✅ `maxReplicas: 8`, vindo da conta de conexões do banco.
+- ✅ Bucket de notas fiscais com retenção legal de 5 anos declarada em ADR e versionamento: não é `CUS-LIF-01`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-dados.md" bytes=9521 sha256=826de7fa7eff6d68e6f3f086d846773b9a383f7423f3d9eec4cbb4ca5d05a281 codificacao=texto quebra_final=sim
+# Checklist 11 — Dados (JPA, transação, concorrência, migrations, conexões, DynamoDB)
+
+Leia este arquivo ao revisar `@Entity`, `Repository`, `@Transactional`, consulta, migration (Flyway/Liquibase) ou configuração de pool (HikariCP), e também adapter DynamoDB (`DynamoDbTable`, `DynamoDbClient`) ou `aws_dynamodb_table`. O mecanismo está em [persistencia-jpa](../../persistencia-jpa/SKILL.md), [banco-de-dados-performance](../../banco-de-dados-performance/SKILL.md) e, para DynamoDB, [dynamodb-java](../../dynamodb-java/SKILL.md).
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `DAD-NMU-01` | Número de queries por requisição não cresce com o tamanho da lista (sem N+1) | DEVERIA | Importante | não | acesso a associação `LAZY` dentro de laço ou stream sobre resultado de consulta; ausência de `JOIN FETCH`/`@EntityGraph`/projeção | Associação já carregada por fetch join ou projeção; lista com teto pequeno e fixo | Teste que conta queries (estatísticas do Hibernate) com listas de tamanhos diferentes |
+| `DAD-EAG-01` | Sem `FetchType.EAGER` em coleção e sem `@Data` em entidade | DEVERIA | Importante | sim | `@OneToMany(fetch = FetchType.EAGER)`/`@ManyToMany(fetch = EAGER)`; `@Data` em classe `@Entity` | `EAGER` em `@ManyToOne` pequeno e sempre usado; `@Getter` em entidade | Teste de consulta da entidade sem carregar a coleção |
+| `DAD-PAG-01` | Paginar consulta com `JOIN FETCH` de coleção (o Hibernate pagina em memória) | NÃO DEVERIA | Importante | não | `@Query` com `join fetch` de coleção e parâmetro `Pageable`; aviso `HHH90003004` no log | Fetch de associação `ToOne`; paginação em duas etapas (ids paginados, depois fetch) | Teste que confere `LIMIT` no SQL gerado |
+| `DAD-TRX-01` | Chamar método `@Transactional` por auto-invocação (`this.metodo()`), em que a transação é ignorada | NÃO DEVERIA | Importante; Crítico se a atomicidade protege dinheiro ou estoque | não | método da mesma classe anotado com `@Transactional` chamado sem passar pelo proxy | Chamada a outro bean; transação aberta pelo método externo que já envolve o interno | Teste de integração com falha no meio que verifica rollback |
+| `DAD-UNQ-01` | Unicidade é arbitrada por unique constraint na migration, não por `existsBy` seguido de `save` | DEVE | Crítico | não | `if (!repo.existsBy...(x)) repo.save(...)` sem constraint `UNIQUE` correspondente | Verificação prévia só para mensagem amigável, com constraint garantindo e violação tratada | `ProcessadorIdempotenteExternoIT` (duas transações concorrentes) |
+| `DAD-LCK-01` | Atualização concorrente do mesmo agregado protegida por `@Version` ou lock explícito, com conflito mapeado para 409 | DEVERIA | Importante | não | entidade alterada por fluxos concorrentes sem `@Version`; `try/catch` em volta de `save` esperando `OptimisticLockingFailureException` | Entidade só inserida, nunca atualizada; atualização atômica no SQL (`UPDATE ... SET saldo = saldo - ?`) | Teste com duas transações concorrentes que verifica um 409 e nenhum lost update |
+| `DAD-RPL-01` | Ler de réplica para decisão de negócio ou para read-your-writes | NÃO DEVE | Crítico | não | `@Transactional(readOnly = true)` roteado à réplica em fluxo que decide (saldo, estoque, autorização) ou lê o que acabou de gravar | Listagem e relatório tolerantes a atraso de replicação | Teste com atraso de réplica simulado em que a decisão usa o primário |
+| `DAD-MIG-01` | Migration expand/contract compatível com a versão em execução; sem `ddl-auto: update` em produção | DEVERIA | Importante; Crítico se remove ou renomeia coluna usada pela versão em execução | não | `DROP COLUMN`/`RENAME` na mesma release que para de usar a coluna; coluna `NOT NULL` sem default; `spring.jpa.hibernate.ddl-auto: update` fora de perfil local | `ddl-auto: validate`/`none`; contract em release posterior à remoção do uso | Rollback da aplicação anterior com o schema expandido |
+| `DAD-POL-01` | Soma de réplicas máximas × pool + jobs + admin cabe no orçamento do banco, com timeout de aquisição definido | DEVERIA | Importante | não | `maximum-pool-size` sem conta contra `max_connections` e o teto do autoscaling; `connection-timeout` ausente ou muito alto | Proxy de conexões (PgBouncer, RDS Proxy) com orçamento próprio declarado | Conta registrada no PR e teste de esgotamento do pool com timeout |
+| `DAD-IDX-01` | Criar índice em tabela existente sem `CREATE INDEX CONCURRENTLY` (PostgreSQL) ou Online DDL (MySQL) | NÃO DEVERIA | Importante | não | `CREATE INDEX` sem `CONCURRENTLY` em migration sobre tabela com dados | Tabela criada na mesma migration; tabela-pai particionada (índice por partição) | `EXPLAIN` e tempo de lock medido em base de homologação |
+| `DAD-DDB-01` | `Scan` no código da aplicação; acesso só por `GetItem`/`Query` em chave ou GSI | NÃO DEVE | Crítico | não | `scan(`/`ScanRequest`/`table.scan()` em adapter, endpoint, consumidor ou job | Exportação para S3 (`ExportTableToPointInTime`) para análise; tabela de teste em IT | Teste do adapter que verifica `Query` com a chave; grep sem `scan(` em `src/main` |
+| `DAD-DDB-02` | `Query` paginada por `LastEvaluatedKey` com `Limit`; sem carregar todas as páginas em memória | DEVERIA | Importante | não | iteração de `items()`/`pages()` sem limite numa resposta de API; `Query` sem `Limit` em listagem | Consulta por chave com cardinalidade limitada por contrato (ex.: itens de um pedido com teto) | Teste que pagina com cursor e verifica o tamanho da página |
+| `DAD-DDB-03` | Criação única e atualização concorrente usam escrita condicional (`attribute_not_exists` ou versão) | DEVE | Crítico | não | `putItem` sem `ConditionExpression` para entidade que deve ser única; `updateItem` read-modify-write sem `@DynamoDbVersionAttribute` nem condição | Item imutável escrito uma vez por chave determinística e idempotente (sobrescrita igual) | IT com duas escritas concorrentes: uma recebe `ConditionalCheckFailedException` (→ 409) |
+| `DAD-DDB-04` | `BatchWriteItem`/`BatchGetItem` reprocessa `UnprocessedItems`/`UnprocessedKeys` com backoff e limite de tentativas | DEVE | Crítico | não | resultado do batch ignorado; laço sem backoff ou sem limite | Escrita item a item com tratamento de erro | Teste com cliente que devolve `UnprocessedItems` e verifica reenvio e falha após o limite |
+| `DAD-DDB-05` | Ler de GSI (eventualmente consistente) para decisão que exige read-your-writes | NÃO DEVERIA | Importante | não | leitura em `index(...)` logo após escrita para validar unicidade, saldo ou estado | Listagem/consulta de exibição que tolera atraso | Teste do fluxo usando `GetItem`/`Query` na tabela base com `consistentRead(true)` |
+| `DAD-DDB-06` | Chave de partição com cardinalidade alta e distribuição uniforme (sem status, data ou constante como PK) | DEVERIA | Importante | sim | PK `status`, `data`, `tipo`, valor fixo; GSI com PK de baixa cardinalidade em tabela de alto volume | Tabela pequena de configuração com volume baixo declarado | Revisão do modelo com padrões de acesso; métrica de throttling por partição (Contributor Insights) |
+| `DAD-DDB-07` | Tabela de produção com PITR e deletion protection; TTL para dado expirável | DEVERIA | Importante | sim | `aws_dynamodb_table` sem `point_in_time_recovery { enabled = true }` ou sem `deletion_protection_enabled`; dado temporário sem `ttl` | Tabela efêmera de ambiente não produtivo; cache reconstruível declarado | `terraform plan` com PITR, deletion protection e TTL |
+| `DAD-DDL-01` | Schema em produção só por migration versionada: sem `spring.jpa.hibernate.ddl-auto` `update`/`create`/`create-drop` fora de perfil local/test | NÃO DEVE | Crítico | não | `ddl-auto: update` ou `create*` em `application*.yml` ativo em produção | `validate` ou `none`; `create-drop` em perfil de teste | Config de produção com `validate`/`none` e migration aplicada no pipeline |
+
+## Onde está o mecanismo
+
+- N+1, fetch e projeção (`DAD-NMU-01`, `DAD-EAG-01`, `DAD-PAG-01`): [n-mais-um](../../persistencia-jpa/references/n-mais-um.md),
+  [entidades-projecoes](../../persistencia-jpa/references/entidades-projecoes.md).
+- Transação e concorrência (`DAD-TRX-01`, `DAD-UNQ-01`, `DAD-LCK-01`): [transacoes](../../persistencia-jpa/references/transacoes.md),
+  [locking](../../persistencia-jpa/references/locking.md).
+- Réplica (`DAD-RPL-01`): [replica-leitura](../../persistencia-jpa/references/replica-leitura.md).
+- Migrations (`DAD-MIG-01`): [migrations-expand-contract](../../persistencia-jpa/references/migrations-expand-contract.md).
+- Conexões e índices (`DAD-POL-01`, `DAD-IDX-01`): [orcamento-conexoes](../../banco-de-dados-performance/references/orcamento-conexoes.md),
+  [indices](../../banco-de-dados-performance/references/indices.md).
+- DynamoDB (`DAD-DDB-01` a `DAD-DDB-07`): [dynamodb-java](../../dynamodb-java/SKILL.md) —
+  [modelagem-acesso](../../dynamodb-java/references/modelagem-acesso.md) (`DAD-DDB-01`, `DAD-DDB-02`, `DAD-DDB-06`),
+  [consistencia-escrita](../../dynamodb-java/references/consistencia-escrita.md) (`DAD-DDB-03`, `DAD-DDB-04`, `DAD-DDB-05`),
+  [operacao-capacidade](../../dynamodb-java/references/operacao-capacidade.md) (`DAD-DDB-07`).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-estilo.md" bytes=15764 sha256=db0f7939be3b25ac30332c4ff7bdf5ae4639f7ad8a1c9c7d026cd23f710c6a2e codificacao=texto quebra_final=sim
+# Checklist 3–7 — Estilo (imutabilidade, streams, nomenclatura, complexidade, heurísticas, contrato de subtipo, DRY)
+
+Leia este arquivo ao revisar estilo e manutenibilidade: setters e estado mutável, pipelines de stream, nomes, método longo, heurísticas de design, subtipo que não cumpre o contrato do pai e duplicação. Severidade padrão: **Menor** (veja as exceções em cada item; 6.7 começa em **Importante**). Os exemplos antes/depois completos vivem em `qualidade-codigo-java`; aqui cada item traz a regra, a severidade e o link.
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `QCJ-IMU-01` | Dados como `record` ou campos `final`, sem setter desnecessário | RECOMENDADO | Menor; Importante se o setter permite quebrar invariante | sim | `public void set*` em classe de dados ou de domínio; campo não `final` sem mutação legítima | Entidade JPA exigindo construtor/setter do framework; builder | Teste do invariante (objeto não aceita estado inválido) |
+| `QCJ-STR-01` | Pipeline de stream curto e sem efeito colateral; loop quando for mais claro | RECOMENDADO | Menor | sim | `forEach` que altera coleção externa; `peek` com efeito; vários `flatMap` simulando um `for` | Loop explícito escolhido por clareza; `forEach` terminal que só publica/loga | Revisão de leitura; testes existentes continuam verdes |
+| `QCJ-NOM-01` | Nomes que revelam intenção e são grepáveis; sem `Handler`/`Manager`/`Helper`/`Util`/`Data`/`Info`/`Common`/`Base` sem qualificador; unidade no nome de valor numérico/temporal | RECOMENDADO | Menor | sim | classe chamada só `Handler`, `Utils`, `DataManager`; parâmetro `timeout`/`amt`/`fn` | Nome qualificado pelo domínio (`AutorizacaoExpiradaHandler`); tipo que já carrega a unidade (`Duration`) | Revisão de leitura |
+| `QCJ-CPX-01` | Arquivo até 300–500 linhas e aninhamento ≤ 3 (tamanho de método: `QCJ-MET-01`) | RECOMENDADO | Menor; Importante se a complexidade esconde bug ou impede testar | sim | método com 4+ níveis de `if`/`for`; classe > 500 linhas | Método longo e linear (mapeamento campo a campo); código gerado | Extract Method coberto pelos testes existentes |
+| `QCJ-SRP-01` | Classe tem um único motivo para mudar: sem *God Class* (regra de negócio + persistência + mensageria/HTTP no mesmo tipo; `*Service`/`*Manager` que cresce a cada feature) | DEVERIA | Importante | sim | classe > 500 linhas; imports de camadas diferentes (`jakarta.persistence`/JDBC + cliente HTTP/broker + regra) na mesma classe; 7+ dependências injetadas heterogêneas; métodos públicos sem relação entre si; nome genérico `*Service`/`*Manager` | Orquestrador de use case que só coordena portas; classe grande e coesa por natureza (tabela de mapeamento, código gerado); "uma classe por método" não é exigência (SRP mede motivo de mudança) | Teste unitário da regra sem subir banco nem broker; Extract Class com testes verdes antes e depois |
+| `QCJ-MET-01` | Método faz uma coisa em um só nível de abstração: enxuto (referência ≤ 20 linhas), até 3 parâmetros (acima disso, objeto de parâmetro) e sem argumento `boolean` que escolhe o comportamento | DEVERIA | Importante | sim | método > 30 linhas; comentários numerando etapas (`// 1. valida`, `// 2. salva`); 4+ parâmetros; parâmetro `boolean` seguido de `if (flag)` | Método longo e linear de mapeamento campo a campo; construtor ou factory de `record` com muitos componentes; arrange longo em método de teste | Testes existentes verdes após Extract Method / Introduce Parameter Object (comportamento preservado) |
+| `QCJ-OCP-01` | `switch`/`if` por tipo repetido em vários lugares vira polimorfismo, `sealed` + `switch` ou Strategy por lista injetada | RECOMENDADO | Menor; Importante se a mesma decisão por tipo diverge entre os lugares | sim | o mesmo `switch (tipo)` ou cadeia `if/else if` em 2+ métodos ou classes; `instanceof` em cascata | Um único `switch` exaustivo sobre `sealed`/`enum` (`QCJ-SWT-01`); conjunto de tipos fechado e estável | Teste por variante; nova variante entra sem editar o código existente |
+| `QCJ-ENM-01` | Conjunto fechado de valores é `enum` (ou `sealed`), não `String`/`int` livre | RECOMENDADO | Menor; Importante se o mesmo valor aparece grafado de formas diferentes | sim | `String status`/`int tipo` comparado a literais; `equals("APROVADO")` espalhado | Valor aberto vindo de fora que o sistema não controla (ex.: código de país); constantes óbvias (0, 1, -1) | Teste de valor inválido rejeitado e de `switch` exaustivo |
+| `QCJ-RAW-01` | Sem *raw types*: coleções e genéricos sempre parametrizados; `@SuppressWarnings("unchecked")` só com justificativa | DEVERIA | Importante | sim | `List lista`, `Map m`, `Collection items`, `new ArrayList()`; cast para tipo genérico sem verificação | Integração com API legada ou reflexão que exige o tipo bruto, com comentário do motivo | Compilação com `-Xlint:rawtypes,unchecked` sem avisos novos |
+| `QCJ-COM-01` | Comentário explica o **porquê** (decisão de negócio, restrição, armadilha), não o **quê**; sem código comentado | RECOMENDADO | Menor | sim | `// incrementa i`; `// verifica se o saldo > 0`; blocos de código comentado; comentário numerando etapas que pedem Extract Method | Javadoc de API pública; comentário de decisão ou proveniência; `TODO` com dono e ticket | Revisão de leitura |
+| `QCJ-HEU-01` | Heurísticas de design (magic number, Tell Don't Ask, Primitive Obsession, Demeter, Object Calisthenics) aplicadas quando reduzem problema concreto | RECOMENDADO | Menor; Importante se o mesmo valor de regra aparece diferente em dois lugares | sim | número de regra de negócio sem nome; decisão de negócio fora do objeto dono dos dados; cadeia `a.getB().getC().fazer()` | DTO/record de transporte; fluent API e streams; classe coesa com 3–4 dependências | Revisão de leitura; teste da regra extraída |
+| `QCJ-LSP-01` | Subtipo cumpre o contrato do tipo-pai; interface pequena por capacidade | DEVERIA | Importante; Crítico se caminho real de produção alcança ou override vazio engole efeito de negócio | não | override que lança `UnsupportedOperationException` ou fica vazio; `instanceof` no cliente antes de chamar; interface que obriga implementação vazia | `List.of(...)`/coleções imutáveis do JDK (operação opcional documentada) | Teste que exercita cada implementação pelo tipo-pai |
+| `QCJ-DRY-01` | Extrair duplicação na 3ª ocorrência; sem abstração especulativa | RECOMENDADO | Menor | sim | mesmo bloco copiado 3+ vezes; interface com implementação única "para o futuro" | Duas ocorrências parecidas com motivos de mudança diferentes; porta hexagonal com um adapter | Testes existentes verdes após extrair |
+| `QCJ-TIP-01` | Assinatura pública recebe e retorna interface (`List`, `Map`, `Set`, `Collection`), não implementação concreta | RECOMENDADO | Menor | sim | parâmetro ou retorno `ArrayList<`/`HashMap<`/`HashSet<`/`LinkedList<` em método público | Variável local ou campo privado; tipo concreto exigido pelo contrato (ex.: `EnumMap` por desempenho medido) | `mvn compile` com o caller passando `List.of(...)` |
+| `QCJ-VAR-01` | `var` só em variável local cujo tipo fica evidente no lado direito | RECOMENDADO | Menor | sim | `var x = servico.processar(...)` ou `var r = repo.buscar(...)` com tipo não evidente | `var pedidos = new ArrayList<Pedido>()`; `var` em `for` sobre coleção tipada | `TarifacaoTest` (exemplos de linguagem compilam com `var` local) |
+| `QCJ-PAD-01` | Padrão GoF aplicado só diante de problema concreto: sem fábrica que só faz `new`, `getInstance()` estático em app com injeção, `Cloneable` | RECOMENDADO | Menor | sim | `*Factory` cujo método só chama `new`; `static ... getInstance()`; `implements Cloneable`/`clone()` | `enum` singleton fora de container de DI; fábrica com regra de criação; Strategy com lista injetada | Teste do caso de uso continua verde após remover a indireção |
+
+Fontes das regras da fase 1: `QCJ-TIP-01` em
+[genericos-tipos](../../qualidade-codigo-java/references/genericos-tipos.md); `QCJ-VAR-01` em
+[text-blocks-var](../../java-moderno/references/text-blocks-var.md); `QCJ-PAD-01` em
+[quando-nao-aplicar](../../padroes-de-projeto-java/references/quando-nao-aplicar.md).
+
+### 3. Imutabilidade (`QCJ-IMU-01`)
+
+Records para dados, `final` em campos, sem setters desnecessários.
+
+Exemplo antes/depois (setters públicos vs. record/campos `final`): [imutabilidade](../../qualidade-codigo-java/references/imutabilidade-optional-streams.md) (seção "Imutabilidade"). Fonte executável: [Pagamento](../assets/exemplos/Pagamento.java) e [PagamentoTest](../assets/exemplos/PagamentoTest.java).
+
+### 4. Streams (`QCJ-STR-01`)
+
+Pipelines curtos, sem efeitos colaterais; loop quando for mais claro.
+
+Exemplo antes/depois (`forEach` com efeito colateral vs. pipeline puro): [imutabilidade, Optional e streams](../../qualidade-codigo-java/references/imutabilidade-optional-streams.md) (seção "Streams").
+
+Quando o pipeline exigiria múltiplos `flatMap`/estado acumulado só para simular um `for`, prefira o
+loop explícito — clareza vale mais que "tudo em stream".
+
+### 5. Nomenclatura (`QCJ-NOM-01`)
+
+`PascalCase` para tipos, `camelCase` para métodos/campos, `UPPER_SNAKE_CASE` para constantes; nomes
+que revelam intenção **e são grepáveis** (fáceis de localizar com `ripgrep`/`grep`). Use português
+ou inglês, mas seja consistente com o restante do projeto — não misture os dois no mesmo
+pacote/classe.
+
+Exemplo antes/depois (`Handler`/`N` vs. `AutorizacaoExpiradaHandler`/`TAMANHO_MAXIMO_PAGINA`): [nomenclatura](../../qualidade-codigo-java/references/nomenclatura.md).
+
+**Proibidos** (nomes genéricos que poluem a busca lexical e escondem a intenção):
+`Handler`, `Manager`, `Helper`, `Util`, `Data`, `Process`, `Service` sem qualificador
+de domínio, `Info`, `Common`, `Base`. Use nomes de domínio: `AutorizacaoCommandService`,
+`PixBufferRingPartitionPurgeManager` é aceitável **quando** o domínio é esse, mas
+`Manager<Algo>` sozinho não é.
+
+**Parâmetros de método** seguem a mesma regra "Don't Abbreviate" — sem sigla, e com a unidade de
+medida explícita no nome quando o valor for numérico ou temporal:
+
+Exemplo antes/depois (`fn`/`amt`/`timeout` vs. `firstName`/`transactionAmount`/`timeoutInMilliseconds`): [nomenclatura](../../qualidade-codigo-java/references/nomenclatura.md) (seção "Parâmetros de método ricos e não abreviados").
+
+> Grupo de parâmetros que sempre viaja junto (ex.: `latitude`/`longitude`) vira value object
+> (`Coordinate`) — ver 6.2 (Primitive Obsession) e `qualidade-codigo-java` seção "Introduce
+> Parameter Object". Parâmetro restrito a um conjunto conhecido de valores (`String status`,
+> `int tipo`) vira `enum` — ver 5.1 (Magic Numbers).
+
+### 6. Complexidade (`QCJ-CPX-01`)
+
+Método longo (referência: 4–20 linhas), arquivo grande (300–500 linhas) e aninhamento acima de 3 níveis
+dificultam leitura humana e do agente: sugira `Extract Method` e guard clauses. São **Importante** quando a
+complexidade esconde um bug ou impede testar o fluxo; caso contrário, **Menor**. Exemplos em
+[exemplos de revisão](exemplos-revisao-java.md#6-complexidade).
+
+### 6.1. Heurísticas de design (`QCJ-HEU-01`, Menor por padrão)
+
+Magic numbers, tipagem explícita, comentários "por que", Tell Don't Ask, Primitive Obsession, Bloaters,
+First Class Collections, Lei de Demeter e "no máximo dois atributos" são **heurísticas**: reporte como
+**Menor**, salvo quando o achado mostra um risco concreto (ex.: o mesmo limite de negócio escrito com valores
+diferentes em dois lugares → Importante). Quantidade de atributos, estilo de asserção ou ausência de um
+pattern **não** são falha funcional. Exemplos e explicações completas:
+[exemplos de revisão](exemplos-revisao-java.md); como aplicar: `qualidade-codigo-java`.
+
+### 6.2. Classe com um motivo para mudar e métodos enxutos (`QCJ-SRP-01`, `QCJ-MET-01`)
+
+*God Class* é a classe que acumula regra de negócio, persistência e integração (HTTP, broker) e muda a cada feature.
+Sinais: arquivo > 500 linhas, imports de camadas diferentes, 7+ dependências heterogêneas, nome genérico
+(`*Service`, `*Manager`). Correção: `Extract Class` por motivo de mudança e portas em `port/out`; SRP mede **motivo
+de mudança**, não número de métodos. Método enxuto faz uma coisa em um só nível de abstração: referência de até 20
+linhas, até 3 parâmetros (`Introduce Parameter Object`) e sem `boolean` que escolhe comportamento; etapas
+numeradas em comentário pedem `Extract Method`. Como aplicar:
+[solid](../../qualidade-codigo-java/references/solid.md) e
+[refatorações do Fowler](../../qualidade-codigo-java/references/refatoracoes-fowler.md). Preservar comportamento
+(ordem, transação, ack) ao extrair.
+
+### 6.3. Tipos e condicionais (`QCJ-OCP-01`, `QCJ-ENM-01`, `QCJ-RAW-01`)
+
+`switch` por tipo repetido → polimorfismo, `sealed` + `switch` ou Strategy ([sealed e switch](../../java-moderno/references/sealed-e-switch.md));
+`String status`/`int tipo` de conjunto fechado → `enum` ([nomenclatura](../../qualidade-codigo-java/references/nomenclatura.md));
+*raw types* → genéricos explícitos ([genéricos e tipos](../../qualidade-codigo-java/references/genericos-tipos.md)).
+
+### 6.4. Comentários (`QCJ-COM-01`)
+
+Comentário que repete o código consome atenção e envelhece; o que vale é o **porquê**. Veja a seção de comentários de
+proveniência em [refatorações do Fowler](../../qualidade-codigo-java/references/refatoracoes-fowler.md).
+
+### 6.7. Contrato de subtipo e interfaces (`QCJ-LSP-01`)
+
+Diferente das heurísticas de 6.1, aqui o tipo **promete** algo que a implementação não entrega:
+
+- override que lança `UnsupportedOperationException` (ou exceção equivalente) em método herdado;
+- override vazio ou que ignora o argumento de um método com efeito de negócio;
+- subtipo com pré-condição mais forte ou pós-condição mais fraca que o tipo-pai;
+- `instanceof` no cliente para desviar de um subtipo antes de chamar o método;
+- interface "gorda" que obriga implementações a lançar exceção ou ficar vazias.
+
+Severidade: **Importante** (falha em runtime que o compilador não aponta). **Crítico** quando um caminho
+real de produção alcança a chamada ou quando o override vazio engole um efeito de negócio (saque,
+estorno, publicação). Não reporte `List.of(...)`/coleções imutáveis do JDK: `add` é operação opcional
+documentada no contrato de `Collection`.
+
+Correção (interfaces de capacidade, composição no lugar de herança) e exemplos antes/depois:
+[SOLID com contexto](../../qualidade-codigo-java/references/solid.md) (seções LSP e ISP). Não aceite
+como correção trocar o `throw` por override vazio — vira falha silenciosa.
+
+### 7. DRY com bom senso (`QCJ-DRY-01`)
+
+Extraia duplicação real; não abstraia prematuramente — regra das 3 ocorrências (na 1ª e 2ª vez,
+duplicar pode ser mais barato que a abstração errada; extraia quando a 3ª ocorrência confirmar o
+padrão). Não crie uma `EmailValidator` com interface e implementação única "para o futuro" — isso é
+abstração especulativa (veja `padroes-de-projeto-java`, seção "Quando NÃO aplicar pattern"); um
+método privado já resolve a duplicação real.
+
+
+Exemplo antes/depois (validação de e-mail triplicada vs. método privado único): [princípios de clean code](../../qualidade-codigo-java/references/clean-code-principios.md) (seção DRY).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-logs-arquitetura.md" bytes=6349 sha256=815648bbee6e4e9485a13b13987e1041b8c17ea6e34bfc759068465cbe8d2549 codificacao=texto quebra_final=sim
+# Checklist 9–10 — Logs e arquitetura
+
+Leia este arquivo ao revisar logs (dado sensível, contexto, nível) e a camada onde a mudança caiu (domain/application/infrastructure).
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `OBS-LOG-01` | Logar dado sensível (senha, token, CPF, cartão, payload com PII), em qualquer nível | NÃO DEVE | Crítico | não | `log.*(` concatenando `cpf`, `senha`, `token`, `authorization`, `cartao` ou o payload/DTO inteiro; `toString()` de record com PII em log | Id técnico ou de negócio sem PII; valor mascarado na origem | Teste de log (appender em memória) sem o valor sensível |
+| `OBS-LOG-02` | Log de falha traz contexto para investigar sem reproduzir (ids de negócio, etapa) e a causa como último argumento | DEVERIA | Importante | sim | `log.error("Erro ao processar")` sem id; `e.getMessage()` concatenado no lugar de passar `e` | Log de ciclo de vida sem entidade de negócio (startup, shutdown) | Leitura do log no teste de falha mostra id e stack trace |
+| `OBS-LOG-03` | Nível coerente com a severidade real do evento (`error` exige ação, `warn` degradação, `info` marco de negócio) | RECOMENDADO | Menor | sim | `error` para validação de entrada do cliente; `info` dentro de laço por item | `debug` desligado em produção para diagnóstico pontual | Revisão de leitura |
+| `OBS-LOG-04` | Log estruturado em JSON com `traceId` e ids de negócio no MDC (campos, não texto da mensagem) | DEVERIA | Importante | sim | appender de texto livre em produção; `traceId`/id de pedido só como `{}` na mensagem, fora do MDC; MDC sem `remove`/`clear` | Log de desenvolvimento local em texto; CLI curta sem correlação | Teste do logger que confere os campos JSON (`traceId`, id de negócio) |
+| `EST-CAM-01` | Cada classe vive na camada correta: regra em `domain`, orquestração em `application/usecase`, adaptador em `infrastructure` | DEVERIA | Importante | sim | regra de negócio em controller/listener/adapter; `@Transactional` com regra no adapter | App em camadas clássicas que registrou o estilo em ADR | Teste de arquitetura (ArchUnit) ou revisão de pacotes |
+| `EST-DEP-01` | Dependência aponta para dentro: `domain` não importa `org.springframework.*` nem `jakarta.persistence.*`; `application` não importa `jakarta.servlet.*` nem Spring Data | DEVE | Crítico | não | `import org.springframework` ou `jakarta.persistence` em `..domain..`; `jakarta.servlet` em `..application..` | Anotação de nulidade (`org.jspecify`) no domínio | Teste de arquitetura com ArchUnit (`testes-sistemas-java`, contratos e arquitetura) |
+| `EST-PRT-01` | Recurso externo (banco, HTTP, broker, cache) é acessado por `port/out` do `domain`, implementada por adapter | DEVERIA | Importante | sim | use case injetando `JpaRepository`, `RestClient`, `KafkaTemplate` ou `SqsTemplate` diretamente | App em camadas clássicas registrada em ADR | Teste do use case com dublê da porta |
+| `EST-TRX-01` | `@Transactional` fica no use case (`application`), não em controller, listener nem `domain` | DEVERIA | Importante | sim | `@Transactional` em classe `@RestController`, listener (`@KafkaListener`, `@SqsListener`) ou pacote `domain` | Métodos do repositório Spring Data (transação do framework); projeto em camadas clássicas com ajuste na ADR (transação no `service`) | Teste de integração do use case com rollback quando o efeito falha |
+| `EST-PRT-02` | `port/in` declara o que a aplicação oferece (implementada pelo use case); `port/out` o que ela precisa (implementada por adapter) | RECOMENDADO | Menor | sim | interface de `port/in` implementada em `infrastructure`; interface de `port/out` implementada em `application/usecase` | App em camadas clássicas sem portas | Regra ArchUnit sobre os pacotes `port/in` e `port/out` |
+
+### 9. Logs (`OBS-LOG-01`, `OBS-LOG-02`, `OBS-LOG-03`)
+
+Siga `monitoramento-java/references/logs-*.md` para o formato e a estrutura completos. Nesta revisão, verifique:
+
+- nenhum dado sensível (senha, token, CPF, cartão) aparece em log, nem mesmo em nível `debug`;
+- a mensagem carrega contexto suficiente para investigar sem precisar reproduzir (IDs de negócio,
+  não só "erro ao processar");
+- o nível (`info`/`warn`/`error`) condiz com a severidade real do evento.
+
+### 10. Arquitetura (`EST-CAM-01`, `EST-DEP-01`, `EST-PRT-01`)
+
+Siga a skill `arquitetura-limpa-java` para o mapa completo de camadas e o checklist arquitetural.
+Nesta revisão, verifique pelo menos:
+
+- a camada onde a mudança caiu é a correta (regra de negócio em `domain`, orquestração em
+  `application/usecase`, adaptador em `infrastructure`);
+- nenhuma dependência aponta "para fora" (`domain` não importa `org.springframework.*` nem
+  `jakarta.persistence.*`; `application` não importa `jakarta.servlet.*` nem Spring Data);
+- todo acesso a recurso externo passa por uma `port/out` do `domain`, implementada por um adapter.
+
+
+Fontes de `EST-TRX-01` e `EST-PRT-02`: gotchas de
+[anti-padroes-e-gotchas](../../arquitetura-limpa-java/references/anti-padroes-e-gotchas.md).
+
+## Exemplo antes/depois — log com dado sensível e sem contexto
+
+**[❌ Código Não Aderente]:**
+```java
+// vaza CPF e token, e nao diz qual pedido falhou
+log.error("Erro ao processar: " + e.getMessage() + " cpf=" + cliente.cpf() + " token=" + token);
+```
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// id de negocio como contexto, dado sensivel fora do log, causa preservada no ultimo argumento
+log.error("Falha ao processar pedido pedidoId={} etapa=cobranca", pedido.id(), e);
+```
+
+## Exemplo antes/depois — dependência apontando "para fora"
+
+**[❌ Código Não Aderente]:**
+```java
+package br.com.srportto.pedidos.domain;
+
+import jakarta.persistence.Entity; // domain acoplado a JPA
+import org.springframework.stereotype.Component; // domain acoplado a Spring
+```
+
+**[✅ Exemplo de Refatoração]:**
+```java
+package br.com.srportto.pedidos.domain.port.out;
+
+// domain declara a necessidade; o adapter em infrastructure implementa com JPA
+public interface PedidoRepositoryPort {
+    Optional<Pedido> buscarPorId(PedidoId id);
+    void salvar(Pedido pedido);
+}
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-mensageria.md" bytes=9231 sha256=44702843b9610dde76eb5d5440692e42de22ee8722405a881a5abe6a299f4f84 codificacao=texto quebra_final=sim
+# Checklist 8.2 — Mensageria (ack/offset, DLQ, outbox, replay, SNS)
+
+Leia este arquivo ao revisar consumidor ou produtor de SQS/SNS/Kafka: momento do ack/commit, DLQ e quarentena, trabalho em voo, chave de partição, outbox, replay e fan-out SNS → SQS (assinatura, policy da fila, filtro, FIFO). O mecanismo (como aplicar) está em [mensageria-sqs-kafka](../../mensageria-sqs-kafka/SKILL.md).
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md). `ERR-MSG-01`
+mantém o prefixo `ERR` (ADR de erro nas bordas) e é revisado aqui, junto com ack e DLQ.
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `MSG-ACK-01` | Ack/commit só depois do efeito durável ou da cópia durável em quarentena — senão há perda silenciosa | DEVE | Crítico | não | `acknowledge()`/`deleteMessage`/`commitSync` antes da gravação; `enable.auto.commit=true` com processamento assíncrono; descarte sem quarentena | Mensagem confirmada após ir para DLQ/DLT durável | IT que derruba o processo entre efeito e ack e verifica reentrega sem perda |
+| `MSG-SQS-01` | Toda fila SQS nasce com DLQ e `RedrivePolicy`, inclusive local (Floci) | DEVE | Crítico | não | `aws_sqs_queue` sem `redrive_policy`; `CreateQueueRequest` sem atributo `RedrivePolicy`; script local sem DLQ | A própria fila DLQ | `ConsumidorSqsLimitadoExternoIT`: mensagem que sempre falha chega à DLQ |
+| `ERR-MSG-01` | Falha de consumo passa por um ponto central que decide confirmar, reentregar ou quarentenar | DEVE | Crítico | não | `try/catch` no listener que decide ack/descarte inline; classificação de erro repetida em cada listener | Listener que só delega à porta e devolve a exceção ao ponto central | IT de falha: erro permanente → quarentena; transitório → reentrega |
+| `MSG-VOO-01` | Trabalho em voo é limitado e o poll é mantido (`pause`/`resume`) dentro de `max.poll.interval.ms` | DEVE | Crítico | não | `maxNumberOfMessages`/concorrência sem relação com capacidade; processamento longo dentro do poll sem `pause`; parar o poll até acabar | Consumo síncrono de baixa taxa dentro do prazo medido | `ConsumidorKafkaLimitadoExternoIT`: em voo nunca acima do limite |
+| `MSG-DSC-01` | Descartar (confirmar sem destino) mensagem inválida ou não processável sem cópia durável em quarentena | NÃO DEVE | Crítico | não | `catch` que faz `ack()`/`acknowledge()`/`deleteMessage` sem enviar a DLQ/DLT ou tabela de quarentena; `ErrorHandler` que só registra e confirma | Mensagem duplicada já aplicada (idempotência) confirmada sem efeito; descarte explícito previsto no contrato do tópico | `ConsumidorSqsLimitadoExternoIT` (mensagem que sempre falha chega à DLQ) |
+| `MSG-KAF-01` | Offset confirmado é só o do último registro concluído em sequência; sem auto-commit quando o processamento é assíncrono | DEVE | Crítico | não | `enable.auto.commit=true` (ou default) com handoff para executor; `commitSync`/`acknowledge()` antes do efeito; commit de offset maior que um registro pendente | Listener síncrono com `AckMode.RECORD`/`BATCH` que só retorna após o efeito | `ConsumidorKafkaLimitadoExternoIT` |
+| `MSG-KAF-02` | Produtor com `acks=all` e tópico com `replication.factor=3` e `min.insync.replicas` ≥ 2 | DEVE | Crítico | não | `acks=1`/`acks=0`; `min.insync.replicas=1`; tópico criado com RF 1 no IaC ou `NewTopic` | Tópico gerenciado por outra equipe com configuração registrada como evidência; ambiente local de desenvolvimento | Configuração do tópico (`kafka-topics --describe`) e do produtor no relatório |
+| `MSG-KAF-03` | Chave de partição é o id de negócio cuja ordem importa (pedido, conta, agregado) | DEVERIA | Importante | sim | `send(topico, valor)` sem chave em evento com ordem; chave aleatória (`UUID.randomUUID()`) por mensagem; chave constante (hot partition) | Evento sem relação de ordem entre mensagens, declarado no contrato do tópico | Teste de integração que publica eventos da mesma chave e verifica a ordem de consumo |
+| `MSG-SQS-02` | Visibility timeout maior que o processamento típico, ou renovado (`ChangeMessageVisibility`) em processamento longo | DEVERIA | Importante; Crítico se o efeito não é idempotente | não | `VisibilityTimeout` menor que a latência medida do processamento; processamento longo sem renovação | Processamento sempre curto com margem medida; efeito idempotente com duplicata aceita e registrada | `ConsumidorSqsLimitadoExternoIT` (renova visibilidade e evita entrega duplicada) |
+| `MSG-OUT-01` | Evento de domínio é gravado na outbox na mesma transação do efeito e publicado por um relay | DEVE | Crítico | não | `kafkaTemplate.send`/`sqsTemplate.send`/`publish` dentro ou logo depois de `@Transactional` que grava o efeito, sem tabela de outbox | Evento sem efeito local a proteger (comando puro repassado); publicação como único efeito da operação | `PublicadorOutboxTest` |
+| `MSG-OUT-02` | Relay da outbox não segura conexão do banco durante a publicação e remove publicados após a retenção | DEVERIA | Importante | sim | publicação ao broker dentro da transação que mantém o `SELECT` aberto; outbox sem rotina de limpeza ou arquivamento | Lote pequeno com publicação fora da transação (selecionar, soltar, publicar, marcar) | `PublicadorOutboxTest` |
+| `MSG-RPL-01` | Replay de DLQ/DLT só após a correção da causa, em taxa limitada, com destino saudável e idempotência | DEVERIA | Importante | não | redrive em massa (`StartMessageMoveTask` sem `MaxNumberOfMessagesPerSecond`, laço sem limite de taxa) | Reprocessamento manual unitário investigado | Prova de replay em taxa limitada (`ReplayControlado`) |
+| `MSG-SNS-01` | Assinatura SQS de tópico SNS tem DLQ própria (`redrive_policy` na assinatura) | DEVE | Crítico | não | `aws_sns_topic_subscription` com `protocol = "sqs"` sem `redrive_policy`; `Subscribe` sem atributo `RedrivePolicy` | Assinatura de protocolo que não entrega a fila (HTTP com retry próprio documentado) | `terraform plan` com a `redrive_policy`; IT com fila sem permissão: mensagem chega à DLQ da assinatura |
+| `MSG-SNS-02` | Policy da fila aceita `sns:SendMessage` só do tópico assinado (`aws:SourceArn`) | DEVERIA | Importante | não | `aws_sqs_queue_policy` com principal `sns.amazonaws.com` sem condição `aws:SourceArn`; `Principal: "*"` | Fila consumida só dentro da conta, sem principal de serviço | `terraform plan`/Access Analyzer sem acesso amplo |
+| `MSG-SNS-03` | Filtrar por `filter_policy` na assinatura em vez de receber tudo e descartar no consumidor | DEVERIA | Importante | sim | listener que lê o tipo do evento e confirma sem processar os tipos que não interessam; assinatura sem `filter_policy` com consumidor que ignora tipos | Consumidor que processa todos os tipos publicados no tópico | `terraform plan` com a `filter_policy`; IT que publica tipo não assinado e verifica fila vazia |
+| `MSG-SNS-04` | Formato entregue coerente com a desserialização: `raw_message_delivery = true` ou desembrulho explícito do envelope | DEVERIA | Importante | não | assinatura sem `raw_message_delivery` (default `false`) e consumidor que desserializa o corpo direto no evento de domínio | Consumidor que desembrulha o envelope (`Message`, `MessageAttributes`) por um adapter dedicado | IT que publica no tópico e lê o evento na fila |
+| `MSG-SNS-05` | Tópico FIFO publica com `MessageGroupId` = id de negócio da ordem e deduplicação definida | DEVERIA | Importante | sim | `MessageGroupId` constante ou aleatório; FIFO sem `MessageDeduplicationId` nem `content_based_deduplication` | Tópico standard sem relação de ordem declarada no contrato | IT que publica eventos do mesmo agregado e verifica ordem na fila FIFO |
+| `MSG-SNS-06` | Fila, DLQ, assinatura e policy da fila no repositório do consumidor; o produtor só declara o tópico | DEVERIA | Importante | sim | IaC do produtor criando `aws_sqs_queue`/`aws_sns_topic_subscription` de outro serviço; consumidor sem a assinatura no próprio IaC | Plataforma central de mensageria com dono e processo documentados | Revisão do IaC: recursos de cada lado no repositório dono |
+
+## Onde está o mecanismo
+
+- Ack, quarentena e ponto central de erro (`MSG-ACK-01`, `MSG-DSC-01`, `ERR-MSG-01`):
+  [erro-central-interceptor](../../mensageria-sqs-kafka/references/erro-central-interceptor.md).
+- Trabalho em voo, commit e visibility (`MSG-VOO-01`, `MSG-KAF-01`, `MSG-SQS-02`):
+  [controle-consumo-java](../../mensageria-sqs-kafka/references/controle-consumo-java.md).
+- Produtor (`MSG-KAF-02`, `MSG-KAF-03`): [kafka-produtor-consumidor](../../mensageria-sqs-kafka/references/kafka-produtor-consumidor.md).
+- DLQ (`MSG-SQS-01`): [sqs-dlq-redrive](../../mensageria-sqs-kafka/references/sqs-dlq-redrive.md).
+- Outbox e replay (`MSG-OUT-01`, `MSG-OUT-02`, `MSG-RPL-01`):
+  [idempotencia-outbox-replay-java](../../mensageria-sqs-kafka/references/idempotencia-outbox-replay-java.md).
+- Publicação e fan-out SNS → SQS (`MSG-SNS-01` a `MSG-SNS-06`): [sns-fanout](../../mensageria-sqs-kafka/references/sns-fanout.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-observabilidade.md" bytes=2916 sha256=32159f0019101fd2b4c5d6823cbfc4f99650fe0b7fffa8d5987b3ac9250fa51b codificacao=texto quebra_final=sim
+# Checklist 13 — Observabilidade (métricas, tracing, alertas)
+
+Leia este arquivo ao revisar métricas Micrometer, propagação de trace entre serviços ou regras de alerta. Logs ficam em [checklist-logs-arquitetura](checklist-logs-arquitetura.md); o mecanismo está em [monitoramento-java](../../monitoramento-java/SKILL.md).
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `OBS-CRD-01` | `traceId`, id de negócio ou valor livre virar label de métrica (explosão de cardinalidade) | NÃO DEVERIA | Importante | não | `Tag.of("pedidoId", ...)`, `tag("traceId", ...)`, URI sem template como tag | Label de domínio fechado (status, operação, resultado) | Teste/inspeção do registry: conjunto de valores do label é finito |
+| `OBS-MET-01` | Contagem cumulativa (eventos, erros, rejeições) é Counter, não Gauge | DEVERIA | Importante | não | `Gauge.builder`/`gauge(...)` sobre contador incrementado; `rate()` em PromQL sobre gauge | Gauge para valor instantâneo (tamanho de fila, conexões ativas) | `MetricasProtecaoTest` |
+| `OBS-TRC-01` | `traceparent` (W3C Trace Context) é propagado em chamadas HTTP e mensagens entre serviços | DEVERIA | Importante | sim | cliente HTTP criado sem instrumentação (`new RestTemplate()` fora do builder do Spring); mensagem publicada sem headers de trace | Serviço sem chamada nem mensagem a outro serviço | Teste de integração que confere o mesmo `traceId` nos dois lados |
+| `OBS-ALR-01` | Alerta por consumo do orçamento de erro do SLO (burn rate), com duração `for` e runbook | DEVERIA | Importante | sim | regra de alerta por erro único ou sem `for`; alerta sem link de runbook; alerta só por CPU/memória | Alerta de saturação com limiar e `for` documentados | Revisão das regras de alerta (`promtool check rules`) |
+| `OBS-SMP-01` | Amostragem de trace definida por ambiente (probabilidade ou tail sampling); 100% só fora de produção | DEVERIA | Importante | sim | `probability: 1.0` em produção; sem política de amostragem; head sampling que perde as requisições com erro quando o SLO exige | Serviço de baixo tráfego com custo de trace desprezível, declarado | Config por perfil com probabilidade ou coletor com tail sampling |
+
+## Onde está o mecanismo
+
+- Métricas e cardinalidade (`OBS-CRD-01`, `OBS-MET-01`): [metricas-micrometer](../../monitoramento-java/references/metricas-micrometer.md).
+- Tracing (`OBS-TRC-01`): [tracing-opentelemetry](../../monitoramento-java/references/tracing-opentelemetry.md).
+- Alertas e SLO (`OBS-ALR-01`): [alertas-dashboards-probes](../../monitoramento-java/references/alertas-dashboards-probes.md),
+  [slo-saturacao-java](../../monitoramento-java/references/slo-saturacao-java.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-runtime-cloud.md" bytes=11444 sha256=fca32661e499f86051656cf66310f3eb8b94960e5362f971994d9cd0559b818e codificacao=texto quebra_final=sim
+# Checklist 14 — Runtime JVM em container e AWS (Dockerfile, manifests, IaC)
+
+Leia este arquivo ao revisar `Dockerfile`, manifests Kubernetes (Deployment, probes, recursos), task definition ECS ou IaC AWS (IAM, S3, criptografia, tags, API Gateway, load balancer, dono da fila SQS). O mecanismo está em [devops-cicd](../../devops-cicd/SKILL.md) e [cloud-architect](../../cloud-architect/SKILL.md).
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `JVM-PRB-01` | Liveness depender de serviço externo — a queda da dependência reinicia todas as réplicas | NÃO DEVERIA | Importante | não | grupo `liveness` incluindo `db`, `redis`, broker ou HTTP externo | Dependência externa no grupo de readiness | `SaudeAplicacao`: dependência fora não derruba liveness |
+| `JVM-MEM-01` | Limite de memória do container acima do heap, dimensionado por `MaxRAMPercentage`, sem `-Xmx` acima do limite | DEVERIA | Importante | não | `-Xmx` fixo maior ou igual ao `limits.memory`; container sem limite de memória com `MaxRAMPercentage` | `MaxRAMPercentage` com margem para metaspace, threads e buffers diretos | Teste de carga sem `OOMKilled` e com uso de memória medido |
+| `JVM-IMG-01` | Dockerfile multi-stage: imagem de runtime só com JRE, sem Maven nem JDK | DEVERIA | Importante | sim | `FROM maven` ou JDK na imagem final; único estágio com build e execução | Imagem de build separada publicada só para CI | `docker image inspect` (tamanho e camadas) |
+| `JVM-IMG-02` | Imagem final roda com usuário não-root | DEVERIA | Importante | não | Dockerfile sem `USER`; `USER root` no estágio final; `runAsUser: 0` no manifest | `runAsNonRoot: true` imposto pelo cluster com usuário definido | `docker run ... id -u` diferente de 0 |
+| `JVM-TAG-01` | Imagem com tag `latest` (ou sem tag) em produção | NÃO DEVERIA | Importante | não | `image: app:latest` ou `image: app` sem tag em manifest de produção | Tag de versão ou digest (`@sha256:`) | Pipeline que publica a imagem com a versão do build |
+| `JVM-SHD-01` | `server.shutdown: graceful` configurado e `terminationGracePeriodSeconds` maior que `preStop` + `timeout-per-shutdown-phase` | DEVERIA | Importante | não | ausência de `server.shutdown: graceful`; `terminationGracePeriodSeconds` menor ou igual à soma | Job curto sem requisições em andamento | `SaudeAplicacaoTest`; deploy com tráfego sem erro na troca de pods |
+| `JVM-PRB-02` | Readiness acoplada a dependência compartilhada por todas as réplicas ou a métrica de carga | NÃO DEVERIA | Importante | não | grupo `readiness` incluindo banco/broker comum a todas as réplicas; readiness que falha por CPU ou fila | Dependência exclusiva da réplica (ex.: cache local aquecendo) | `SaudeAplicacaoTest` |
+| `JVM-PRB-03` | Deployment sem `livenessProbe` e `readinessProbe` separadas | NÃO DEVE | Crítico | não | `Deployment` sem probes ou com a mesma probe nos dois papéis | Job/CronJob; sidecar sem tráfego | `kubectl describe` e teste das rotas `/actuator/health/liveness` e `/readiness` |
+| `JVM-RES-01` | Container sem `resources.requests` e `resources.limits` | NÃO DEVERIA | Importante | não | container em manifest sem bloco `resources` | `LimitRange` do namespace aplicando defaults, com evidência registrada | `kubectl describe pod` com requests e limits |
+| `JVM-GC-01` | Coletor de lixo declarado explicitamente em container com menos de 2 CPUs ou menos de 1792 MB | DEVERIA | Importante | sim | `limits.cpu` < 2 ou `limits.memory` < 1792Mi (ou `cpu`/`memory` da task ECS) sem `-XX:+Use*GC` no `ENTRYPOINT`/`JAVA_TOOL_OPTIONS` | SerialGC escolhido e declarado para job curto ou ferramenta de linha de comando | `jcmd 1 VM.flags` ou log de subida com `-Xlog:gc` mostrando o coletor |
+| `JVM-CPU-01` | CPU efetiva da JVM coerente com o container: `limits.cpu` ≥ 1 vCPU, ou sem limite de CPU com `-XX:ActiveProcessorCount` explícito | DEVERIA | Importante | sim | `limits.cpu` abaixo de `1000m` em serviço com tráfego; container sem `limits.cpu` e sem `ActiveProcessorCount` | Job batch ou sidecar sem tráfego com subida lenta aceita | `container_cpu_cfs_throttled_periods_total` baixo sob carga; `Runtime.availableProcessors()` logado na subida |
+| `JVM-OOM-01` | JVM encerra em `OutOfMemoryError` (`-XX:+ExitOnOutOfMemoryError` ou `CrashOnOutOfMemoryError`) | DEVERIA | Importante | não | `ENTRYPOINT`/`JAVA_TOOL_OPTIONS` sem a flag; `catch (OutOfMemoryError ...)` que segue executando | Processo de linha de comando que já termina no erro | Teste com heap mínimo: o container sai com código diferente de 0 e é reiniciado |
+| `JVM-OOM-02` | Heap dump, quando habilitado, gravado em volume com espaço ≥ heap e permissão do usuário não-root | DEVERIA | Importante | sim | `-XX:+HeapDumpOnOutOfMemoryError` sem `HeapDumpPath`, ou com caminho no filesystem da imagem/raiz; `readOnlyRootFilesystem: true` sem volume para o dump | Heap dump desabilitado por política de dado sensível, documentado | Teste com heap mínimo gerando o `.hprof` no volume |
+| `JVM-SIG-01` | `ENTRYPOINT` em shell form ou script sem `exec java` (o shell vira PID 1 e o SIGTERM não chega à JVM) | NÃO DEVE | Crítico | não | `ENTRYPOINT java ...` (shell form); `sh -c "java ..."` sem `exec`; `command` do manifest com `sh -c` sem `exec` | Init mínimo (`tini`, `dumb-init`) como PID 1 repassando sinais | `docker stop` com log de shutdown gracioso do Spring antes do fim do prazo |
+| `JVM-STA-01` | `startupProbe` (ou `startPeriod` no ECS) com orçamento maior ou igual à subida medida com o limite de CPU de produção | DEVERIA | Importante | não | Deployment sem `startupProbe` e liveness com `initialDelaySeconds` menor que a subida; `failureThreshold × periodSeconds` abaixo da subida medida | Aplicação com subida medida abaixo do primeiro período da liveness | Rollout com o limite de CPU de produção sem reinício por liveness (`kubectl get pods` com `RESTARTS` 0) |
+| `JVM-MGT-01` | Porta de management coerente: probes, `HEALTHCHECK` e scrape apontam para a porta em que o Actuator realmente expõe | DEVERIA | Importante | não | `management.server.port` diferente da porta das probes no manifest; `HEALTHCHECK` na 8080 com Actuator na 8081 | Mesma porta para app e management | Probe de readiness verde após o deploy e scrape de métricas respondendo |
+| `AWS-IAM-01` | Policy da aplicação com `Action` ou `Resource` curinga | NÃO DEVE | Crítico | não | `"Action": "*"` ou `"servico:*"`; `"Resource": "*"` em escrita; `AdministratorAccess` anexada à role da aplicação | `Resource: "*"` exigido pela própria API (ex.: algumas ações de leitura de metadados), documentado | `terraform plan` revisado; IAM Access Analyzer sem achados |
+| `AWS-ENC-01` | Dado em repouso e em trânsito criptografado (S3, EBS, RDS, SQS, tópicos) | DEVERIA | Importante; Crítico com dado sensível | não | recurso sem `kms_key_id`/`server_side_encryption`/`storage_encrypted`; endpoint sem TLS | Criptografia gerenciada pela AWS ativa por padrão e confirmada | `terraform plan` e verificação de conformidade (AWS Config) |
+| `AWS-S3-01` | Bucket S3 sem bloqueio de acesso público | NÃO DEVE | Crítico | não | `aws_s3_bucket` sem `aws_s3_bucket_public_access_block` com os quatro bloqueios; ACL `public-read` | Site estático público servido por CloudFront com OAC, documentado | `aws s3api get-public-access-block` |
+| `AWS-TAG-01` | Recurso AWS com tags de alocação de custo (serviço, time, ambiente) | DEVERIA | Importante | sim | recurso sem `tags` nem `default_tags` no provider | Recurso que não aceita tags | `terraform plan` com `default_tags` |
+| `AWS-NET-01` | Serviço atrás de API Gateway exposto por LB ou IP público que contorne o gateway | NÃO DEVE | Crítico | não | `aws_lb` alvo do VPC link com `internal = false`; listener público encaminhando ao serviço; task/pod com `assign_public_ip = true` em subnet pública | LB público de outro produto (site estático), sem rota ao serviço | `terraform plan` com `internal = true`; `curl` de fora da VPC falha |
+| `AWS-NET-02` | Security group do serviço aceitando entrada de `0.0.0.0/0` (ou `::/0`) | NÃO DEVE | Crítico | não | `ingress` com `cidr_blocks = ["0.0.0.0/0"]` (ou `cidr_ipv4`) no SG do serviço | SG do próprio LB público de internet (não do serviço) | `terraform plan`; AWS Config sem SG aberto |
+| `AWS-NET-03` | Timeout de integração do gateway maior que o deadline do serviço e menor que o timeout do cliente | DEVERIA | Importante | não | `timeout_milliseconds` menor que o deadline configurado na aplicação; deadline do serviço acima do teto do gateway sem ajuste | Integração assíncrona (202 + consulta de status) documentada | Teste com dependência lenta: o serviço responde pelo próprio deadline antes do 504 do gateway |
+| `AWS-NET-04` | Health check do target group em HTTP na readiness da aplicação | DEVERIA | Importante | não | `health_check` com `protocol = "TCP"` ou ausente; `path = "/"` ou liveness | Serviço sem HTTP (porta TCP pura) com prontidão equivalente documentada | `terraform plan`; deploy com alvo em aquecimento fora do pool |
+| `AWS-NET-05` | `deregistration_delay` do target group menor que o tempo de encerramento da aplicação, ou default de 300 s acima do `terminationGracePeriodSeconds` | DEVERIA | Importante | não | `deregistration_delay` menor que `timeout-per-shutdown-phase`; default de 300 s acima do `terminationGracePeriodSeconds` | Valor justificado para serviço sem requisição longa | Deploy com tráfego sem 5xx na troca de alvos |
+| `AWS-NET-06` | Stage do API Gateway com throttling e access log | DEVERIA | Importante | sim | `aws_api_gateway_stage`/`aws_apigatewayv2_stage` sem `access_log_settings`; stage/método sem `throttling_*` | Throttling por usage plan/chave de API declarado | `terraform plan`; teste de carga recebendo 429 acima do limite |
+| `AWS-OWN-01` | Fila SQS ponto a ponto e sua DLQ declaradas no repositório do consumidor; produtor só com `sqs:SendMessage` no ARN recebido | DEVERIA | Importante | sim | IaC do produtor criando `aws_sqs_queue` consumida por outro serviço; consumidor lendo fila ausente do próprio IaC | Plataforma central de mensageria com dono e processo documentados | Revisão do IaC de cada repositório |
+
+## Onde está o mecanismo
+
+- Imagem e memória (`JVM-MEM-01`, `JVM-IMG-01`, `JVM-IMG-02`): [dockerfile-jvm](../../devops-cicd/references/dockerfile-jvm.md).
+- Manifests, probes e shutdown (`JVM-PRB-*`, `JVM-SHD-01`, `JVM-RES-01`, `JVM-TAG-01`):
+  [kubernetes-manifests](../../devops-cicd/references/kubernetes-manifests.md),
+  [probes-graceful-shutdown](../../devops-cicd/references/probes-graceful-shutdown.md).
+- Runtime da JVM no container — GC, CPU efetiva, `OutOfMemoryError`, sinal de término, subida, ECS/Fargate
+  (`JVM-GC-01`, `JVM-CPU-01`, `JVM-OOM-*`, `JVM-SIG-01`, `JVM-STA-01`):
+  [runtime-jvm-container](../../devops-cicd/references/runtime-jvm-container.md).
+- AWS (`AWS-*`): [aws](../../cloud-architect/references/aws.md), [padroes-cloud](../../cloud-architect/references/padroes-cloud.md).
+- Entrada de tráfego e dono da fila (`AWS-NET-*`, `AWS-OWN-*`): [rede-entrada-aws](../../cloud-architect/references/rede-entrada-aws.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-seguranca.md" bytes=7090 sha256=756d65f3c55934acd790fb8972df50e620cdec0a86f4119825251e2ce7ab4bd8 codificacao=texto quebra_final=sim
+# Checklist 12 — Segurança de aplicação (injeção, segredos, autenticação, autorização)
+
+Leia este arquivo ao revisar consulta montada com entrada, senha, segredo, `SecurityFilterChain`, CORS/CSRF, JWT, chamada HTTP de saída, acesso a recurso por id ou desserialização. O mecanismo está em [seguranca-aplicacao-java](../../seguranca-aplicacao-java/SKILL.md).
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `SEG-SQL-01` | Concatenar entrada em SQL, JPQL ou HQL | NÃO DEVE | Crítico | não | `"... WHERE x = '" + valor + "'"`; `createQuery`/`createNativeQuery`/`jdbcTemplate.query` com `+` ou `formatted` sobre entrada | Parâmetro nomeado ou posicional; nome de coluna de ordenação escolhido de allowlist | Teste com entrada `' OR '1'='1` que não altera o resultado |
+| `SEG-SEN-01` | Senha armazenada em texto puro, encriptada de forma reversível ou com hash fraco (MD5, SHA-1, SHA-256 sem custo) | NÃO DEVE | Crítico | não | `MessageDigest.getInstance("MD5"/"SHA-1"/"SHA-256")` para senha sem salt e fator de custo; `BCryptPasswordEncoder` com strength < 10; `Cipher` sobre senha; coluna de senha sem `PasswordEncoder` | `BCryptPasswordEncoder`/`Argon2PasswordEncoder`/`DelegatingPasswordEncoder` | Teste que confere o prefixo do hash (`{bcrypt}`/`{argon2}`) |
+| `SEG-SEC-01` | Segredo ou credencial no código ou em configuração versionada | NÃO DEVE | Crítico | não | senha, token ou chave literal em `.java`, `application*.yml`, `Dockerfile` ou IaC; chave privada no repositório | Placeholder resolvido por secret manager ou variável de ambiente; credencial de teste local descartável em Testcontainers | Varredura de segredos no CI (ex.: gitleaks) sem achados |
+| `SEG-COR-01` | `allowedOrigins("*")` (ou padrão curinga) com `allowCredentials(true)` | NÃO DEVE | Crítico | não | `CorsConfiguration` com origem `*` e credenciais habilitadas | API pública sem credenciais com origem `*` | Teste de preflight de origem não listada recusado |
+| `SEG-CSR-01` | `csrf.disable()` com autenticação por cookie de sessão | NÃO DEVE | Crítico | não | `http.csrf(c -> c.disable())` em aplicação com `JSESSIONID` ou cookie de autenticação | API stateless autenticada só por header `Authorization: Bearer` | Teste de POST sem token CSRF recusado quando há sessão |
+| `SEG-HDR-01` | Headers de segurança (CSP, HSTS, `X-Frame-Options`/`frame-ancestors`) configurados na `SecurityFilterChain` | DEVERIA | Importante | sim | propriedade `spring.security.headers.*` (não existe); `headers().disable()`; ausência de HSTS em produção HTTPS | Headers aplicados no gateway/borda com evidência registrada | Teste que confere os headers na resposta |
+| `SEG-JWT-01` | JWT validado por assinatura com algoritmo fixo, `exp`, `iss` e `aud` | DEVE | Crítico | não | parser sem verificação de assinatura; aceita `alg: none` ou algoritmo vindo do token; sem `requireIssuer`/`requireAudience`; `exp` ignorado | Validação delegada ao Resource Server do Spring com `issuer-uri` e audiência configurados | Teste com token expirado, de outro emissor e sem assinatura, todos recusados |
+| `SEG-SSR-01` | Chamar URL de saída vinda do cliente sem allowlist de destinos | NÃO DEVE | Crítico | não | `RestClient`/`HttpClient`/`URL.openConnection` com URL ou host do request; denylist de IPs privados como única proteção | Destino fixo em configuração; allowlist com parsing de URI e checagem de todos os IPs resolvidos | Teste com `http://169.254.169.254/` e redirect para interno recusados |
+| `SEG-ACL-01` | Acessar recurso pelo id da URL sem verificar o dono pelo usuário do token (IDOR) | NÃO DEVE | Crítico | não | `findById(id)` devolvido em endpoint autenticado sem comparar o dono com o principal; `userId` lido da URL ou do corpo | Recurso público por natureza; checagem por `@PreAuthorize` com bean de ownership | Teste em que o usuário B recebe 403/404 ao pedir recurso de A |
+| `SEG-DSR-01` | Desserializar dado do cliente com serialização Java (`ObjectInputStream`, `readObject`) | NÃO DEVE | Crítico | não | `new ObjectInputStream(` sobre request, mensagem ou arquivo enviado; `SerializationUtils.deserialize` em dado externo | JSON com tipos explícitos e sem default typing aberto | Varredura estática sem `ObjectInputStream` em dado externo |
+| `SEG-DEP-01` | CI executa varredura de CVEs das dependências e falha acima de um limiar definido | DEVERIA | Importante | sim | pipeline sem `dependency-check-maven`/Snyk/Dependabot; `failBuildOnCVSS` ausente | Varredura feita por plataforma corporativa com evidência no PR | `mvn org.owasp:dependency-check-maven:check` |
+| `SEG-TRC-01` | Resposta de erro expõe stack trace, mensagem de exceção ou detalhe de SQL/infraestrutura | NÃO DEVE | Crítico | não | `e.getMessage()`/`printStackTrace()` no corpo; `server.error.include-stacktrace: always`; `include-message: always` em produção | Detalhe só em log com `traceId`; mensagem de domínio escrita para o cliente | Teste de erro 500 que confere Problem Details genérico e ausência de classe/stack no corpo |
+| `SEG-RLM-01` | Endpoint de autenticação, recuperação de senha e emissão de token tem limite de tentativas (rate limit ou bloqueio progressivo) | DEVERIA | Importante | sim | `/login`, `/token`, `/reset` sem limitador; sem contador de falhas por identidade | Limite aplicado no gateway/WAF e documentado | Teste que excede o limite e recebe 429 com `Retry-After` |
+| `SEG-TLS-01` | Tráfego externo só por HTTPS: TLS terminado no LB/gateway ou na aplicação, sem endpoint HTTP aberto à internet | DEVERIA | Importante | sim | listener HTTP sem redirecionamento; `server.ssl` ausente sem TLS no LB; URL `http://` para serviço externo | Tráfego interno da malha com mTLS do mesh | Verificação de listener/redirect no IaC ou no teste de ambiente |
+
+## Onde está o mecanismo
+
+- Injeção (`SEG-SQL-01`): [injecao](../../seguranca-aplicacao-java/references/injecao.md).
+- Senha (`SEG-SEN-01`): [criptografia-senhas](../../seguranca-aplicacao-java/references/criptografia-senhas.md).
+- CORS, CSRF e headers (`SEG-COR-01`, `SEG-CSR-01`, `SEG-HDR-01`): [configuracao-headers-cors](../../seguranca-aplicacao-java/references/configuracao-headers-cors.md).
+- JWT (`SEG-JWT-01`): [autenticacao-jwt](../../seguranca-aplicacao-java/references/autenticacao-jwt.md).
+- SSRF (`SEG-SSR-01`): [ssrf](../../seguranca-aplicacao-java/references/ssrf.md).
+- Autorização (`SEG-ACL-01`): [controle-acesso](../../seguranca-aplicacao-java/references/controle-acesso.md).
+- Desserialização e dependências (`SEG-DSR-01`, `SEG-DEP-01`): [integridade-dependencias](../../seguranca-aplicacao-java/references/integridade-dependencias.md).
+- Segredo (`SEG-SEC-01`): Constraints de [seguranca-aplicacao-java](../../seguranca-aplicacao-java/SKILL.md). Configuração e Parameter Store são outro assunto (`CFG`).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/checklist-testes-resiliencia.md" bytes=17089 sha256=3295ab0c89ae0f4c9396942e1d294d5e630d209ea665b8c8ad05ca94c23d967e codificacao=texto quebra_final=sim
+# Checklist 8 — Testes, evidência executada e resiliência
+
+Leia este arquivo ao revisar testes (nomes, bordas, independência), ao montar a tabela de evidência de um veredicto, ou ao varrer fila/espera/retry/ack sem limite. Mecanismos de resiliência: `resiliencia-controle-fluxo-java`; provas: `testes-sistemas-java`.
+
+## Regras verificáveis
+
+Anatomia e esquema de ID: [anatomia da regra](../../adr-padroes-java/references/anatomia-regra.md). Regras de
+mensageria: [checklist-mensageria](checklist-mensageria.md); de cache: [checklist-cache](checklist-cache.md);
+probes e runtime em container: [checklist-runtime-cloud](checklist-runtime-cloud.md); cardinalidade de métricas:
+[checklist-observabilidade](checklist-observabilidade.md).
+
+| ID | Regra | Nível | Severidade | Ajustável | Como detectar | Não é violação | Prova |
+|---|---|---|---|---|---|---|---|
+| `TST-CAS-01` | Teste cobre feliz + borda + erro, com nome descritivo e sem depender de ordem ou de estado de outro teste | DEVERIA | Importante | sim | `void test1()`; só caminho feliz; campo estático mutável compartilhado entre testes | Teste parametrizado ou de propriedade que cobre feliz, borda e erro em um só método; JUnit 5 puro em vez de AssertJ | O próprio teste rodando isolado (`-Dtest=Classe#metodo`) |
+| `TST-EVD-01` | Veredicto exige evidência executada por categoria (compilação, unitários, integração, carga) com comando e contagem; `-DskipTests` nunca aprova | DEVE | Crítico | não | relatório sem contagem; `-DskipTests`/`-Dmaven.test.skip`; `Skipped` > 0 em teste do risco | Categoria declarada como **pendente** (sem aprovar); `-DskipTests` no estágio de build de imagem (`Dockerfile`) quando o gate de CI já executou os testes | Saída do `mvn` com `Tests run`/`Skipped: 0` |
+| `TST-EVD-02` | Proteção de resiliência é provada nas três famílias: concorrência, falha e recuperação | DEVE | Crítico | não | limite/retry/breaker/ack novo sem teste com latch/barreira, sem falha injetada ou sem remoção da falha no meio | Código sem fluxo concorrente, dependência remota ou fila (proporcionalidade) | `mvn clean verify`; `mvn -Pintegracao clean verify`; `mvn -Pcarga verify` |
+| `RES-FIL-01` | Fila, buffer ou executor tem capacidade explícita — sem limite, o pico vira `OutOfMemoryError` e latência ilimitada | DEVE | Crítico em fluxo com carga externa | não | `new LinkedBlockingQueue<>()` sem capacidade; `Executors.newFixedThreadPool`/`newCachedThreadPool`; `onBackpressureBuffer()` sem tamanho | Fila interna de tamanho fixo por construção (ex.: lista de N itens conhecidos) | `FilaLimitadaTest`: `offer` devolve `false` cheia e conta rejeição |
+| `RES-ESP-01` | Espera e chamada remota têm timeout — dependência lenta prende threads/conexões até esgotar | DEVE | Crítico em chamada remota | não | `acquire()`, `get()`, `join()` sem prazo; cliente HTTP/JDBC sem timeout; pool sem `connection-timeout` | Espera local sobre trabalho já limitado por deadline externo explícito | `ChamadaComDeadline`: dependência lenta → timeout dentro do orçamento |
+| `RES-RTY-01` | Retry é limitado, com backoff + jitter, só para erro transitório e em uma camada — senão amplifica a carga sobre quem já falha | DEVE | Crítico | não | `while(true)` de tentativa; `maxAttempts` ausente; retry de 4xx/erro de negócio; retry no cliente HTTP **e** no use case | Reentrega do broker governada por `maxReceiveCount`/DLT (é a política única) | `PoliticaRetry`: tentativas e intervalos com jitter dentro do limite |
+| `RES-IDP-01` | Efeito sujeito a repetição (cobrança, pedido, evento) tem idempotência persistida na transação do efeito | DEVE | Crítico | não | consumidor/endpoint de efeito sem chave idempotente; deduplicação em `Map`/memória | Operação naturalmente idempotente (PUT de estado absoluto, leitura) | `ProcessadorIdempotenteTest`: duplicata concorrente gera um efeito |
+| `RES-FBK-01` | Fallback inventar sucesso de negócio (pagamento "aprovado", estoque "reservado") | NÃO DEVE | Crítico | não | `fallback` que devolve status de sucesso, valor padrão de negócio ou `true` | Fallback honesto: resposta degradada marcada, 503, "pendente" | `FallbackDegradado`: falha da dependência não vira aprovação |
+| `CON-PRM-01` | Permissão/recurso de concorrência só é liberado no fim do trabalho assíncrono | DEVE | Crítico | não | `semaphore.release()` logo após disparar `CompletableFuture`/`submit`; `finally` fora do callback | Liberação no `whenComplete`/`finally` do próprio trabalho | `ControleConcorrenciaTest`: máximo ativo ≤ limite e permissão liberada após falha |
+| `RES-LIM-01` | Todo limite declara unidade, escopo e motivo; toda rejeição tem métrica | DEVERIA | Importante | sim | número mágico de capacidade; rejeição sem contador | Limite herdado de configuração documentada com unidade | `MetricasProtecao`: contador de rejeição incrementa |
+| `TST-SLP-01` | `Thread.sleep` como sincronização em teste (ou em produção só para o teste esperar) | NÃO DEVERIA | Importante | sim | `Thread.sleep(`/`TimeUnit.*.sleep(` em `src/test` aguardando outra thread ou efeito | Stub de dependência lenta que simula latência; teste de carga que dosa a taxa; espera de TTL/ociosidade com margem documentada e sem alternativa determinística (relógio injetável) | `ControleConcorrenciaTest` (latch e barreira) |
+| `TST-INT-01` | Comportamento de banco ou broker real (SQL do dialeto, lock, ack/offset, DLQ) é provado com o componente real (Testcontainers) | DEVERIA | Importante | não | `jdbc:h2` ou broker em memória (`@EmbeddedKafka`) como única prova de query nativa, lock, ack/offset ou DLQ | H2 em teste determinístico de lógica que não depende do dialeto | `ProcessadorIdempotenteExternoIT`, `ConsumidorSqsLimitadoExternoIT` |
+| `TST-EVD-03` | Perfil de integração sem Docker termina em falha; ausência de infraestrutura nunca vira verde | DEVE | Crítico | não | `@Testcontainers(disabledWithoutDocker = true)`; `assumeTrue(DockerClientFactory...)`; `@EnabledIf` que pula `*ExternoIT` | Teste de carga em perfil próprio fora do CI padrão, declarado como pendência no relatório | `mvn -Pintegracao verify` sem Docker falha |
+| `TST-MCK-01` | Teste Spring Boot 4 usa `@MockitoBean`/`@MockitoSpyBean`; `@MockBean`/`@SpyBean` foram removidos | DEVE | Crítico | não | `import org.springframework.boot.test.mock.mockito.MockBean` ou `SpyBean` | `@Mock` do Mockito puro em teste unitário sem contexto Spring | `mvn test-compile` |
+| `TST-ARQ-01` | Regra de dependência entre camadas (`EST-DEP-01`) é provada por teste de arquitetura (ArchUnit) que falha com o import proibido | DEVERIA | Importante | sim | app hexagonal sem classe de teste com `ArchRule`/`@AnalyzeClasses` | App em camadas clássicas com outra regra registrada em ADR | Regra ArchUnit de `contratos-arquitetura` falhando com import temporário |
+| `RES-DLN-01` | Deadline e tempo restante medidos com tempo monotônico (`System.nanoTime`) | DEVERIA | Importante | não | `System.currentTimeMillis()`/`Instant.now()`/`LocalDateTime.now()` para calcular prazo ou tempo restante | Relógio de parede para registrar data de evento ou log | `ChamadaComDeadlineTest` |
+| `RES-INT-01` | Interrupção é restaurada (`Thread.currentThread().interrupt()`), nunca engolida nem convertida em retry | DEVERIA | Importante | não | `catch (InterruptedException e)` vazio, só com log, ou seguido de nova tentativa | Relançar a interrupção embrulhada após restaurar o flag | Teste que interrompe a thread e verifica o flag e a saída sem retry |
+| `RES-TMO-01` | Timeout de cada I/O é derivado do deadline restante; tentativas e backoff cabem no prazo do chamador | DEVERIA | Importante | sim | timeouts fixos por camada cuja soma (tentativas × timeout + backoff) passa do prazo do chamador; nova tentativa sem checar o restante | Chamada única sem retry com timeout menor que o prazo do chamador | `PoliticaRetryTest`, `ChamadaComDeadlineTest` |
+| `RES-CBK-01` | Circuit breaker conta só falha técnica (timeout, 5xx, conexão), não erro de negócio nem 4xx | DEVERIA | Importante | sim | `recordExceptions` amplo (`Exception`) ou sem `ignoreExceptions` para exceção de negócio; 404/422 abrindo o breaker | Breaker de dependência cujo contrato não distingue erro de negócio | Teste com erro de negócio repetido em que o breaker continua fechado |
+| `RES-BLK-01` | Limite por dependência (bulkhead, pool) é dimensionado pela soma das réplicas contra a capacidade do recurso | DEVERIA | Importante | sim | limite por instância sem conta de réplicas; `maxConcurrentCalls`/pool que, somado no autoscaling máximo, passa da capacidade declarada | Recurso dedicado por instância (não compartilhado) | Conta registrada (réplicas × limite ≤ capacidade) e teste do limite por instância |
+| `RES-EVL-01` | Executar bloqueio (JDBC, `Thread.sleep`, I/O síncrono) em thread de event loop reativo | NÃO DEVERIA | Importante | não | chamada bloqueante dentro de `map`/`flatMap` de `Mono`/`Flux` sem `subscribeOn(Schedulers.boundedElastic())`; `block()` em handler WebFlux | Bloqueio isolado em scheduler próprio limitado | `FluxoSobDemandaTest`; BlockHound no teste |
+| `RES-QTA-01` | Quota distribuída usa operação atômica no coordenador, identidade confiável e comportamento definido quando o limitador falha | DEVE | Crítico | não | `INCR` e `EXPIRE` em chamadas separadas; chave por `X-Forwarded-For`/header livre; `catch` do Redis que libera tudo sem decisão registrada | Quota local por instância declarada como tal | `LimiteDistribuidoExternoIT` |
+| `CON-VTH-01` | Com virtual threads, recurso escasso (pool de conexões, quota externa) é protegido por admissão com timeout antes do recurso | DEVERIA | Importante | não | virtual threads habilitadas e pool aumentado para acompanhar as threads; ausência de `Semaphore`/bulkhead antes do pool; `acquire()` sem timeout | Serviço sem recurso compartilhado escasso no caminho | `ControleConcorrenciaTest` (máximo ativo medido) |
+| `CON-TLS-01` | Contexto por tarefa em `ScopedValue`, não em `ThreadLocal` mutável sem `remove()` | DEVERIA | Importante | sim | `ThreadLocal.set` sem `remove()` em `finally`; `ThreadLocal` com buffer grande sob virtual threads | MDC de logging gerenciado pelo framework | Teste que executa duas tarefas na mesma thread e verifica que o contexto não vaza |
+| `CON-SHD-01` | Encerramento recusa trabalho novo, drena o que está em andamento até um prazo e relata pendências | DEVERIA | Importante | não | `shutdownNow()` direto; executor sem `shutdown` + `awaitTermination`; ausência de `server.shutdown=graceful` com consumidores | Processo sem trabalho em andamento (CLI curta) | `EncerramentoControladoTest` |
+
+### 8. Testes (`TST-CAS-01`)
+
+Caso feliz + bordas + erro; nomes descritivos; sem dependência de ordem.
+
+**[❌ Código Não Aderente]:**
+```java
+// nome nao descreve cenario, sem cobertura de borda/erro, so caminho feliz
+@Test
+void test1() {
+    Produto produto = service.criar(request);
+    assertEquals(produto.nome(), "Mouse");
+}
+```
+
+**[🚨 Violação e Explicação]:** nome `test1` não diz o que está sendo testado; não há cobertura
+de borda ou erro — quando o build quebrar, o agente tem que abrir o teste para entender o que
+deveria estar passando.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// nomes descritivos (deveXQuandoY), casos feliz + erro independentes
+// (exemplo com AssertJ fluente; JUnit 5 puro tambem e valido, ver observacao abaixo)
+@Test
+void deveCriarProdutoQuandoDadosValidos() {
+    Produto produto = service.criar(requestValido());
+
+    assertThat(produto.nome()).isEqualTo("Mouse");
+}
+
+@Test
+void deveLancarBusinessExceptionQuandoPrecoForZero() {
+    assertThatThrownBy(() -> service.criar(requestComPrecoZero()))
+            .isInstanceOf(BusinessException.class);
+}
+```
+
+Use JUnit 5. AssertJ (`assertThat(...)`) é bem-vindo quando já está disponível no projeto — confira o
+`pom.xml` antes de sugeri-lo em uma revisão — mas JUnit 5 puro (`assertEquals`, `assertThrows`,
+`assertDoesNotThrow`) também é válido e é o padrão usado nos assets deste repositório (`ProdutoTest`,
+`PedidoTest`, `PublicarEventoServiceTest`, nenhum dos quais depende de AssertJ). Não marque
+`assertEquals`/`assertThrows` como achado de revisão só por não ser AssertJ. Independente da
+biblioteca de asserção, cada teste deve poder rodar sozinho (sem depender de estado deixado por um
+teste anterior) e cobrir pelo menos um caso de borda (lista vazia, valor limite) além do feliz e do
+erro.
+
+**Evidência executada (`TST-EVD-01`, vale para todo veredicto):** relate separadamente **compilação**, **testes unitários**,
+**integração** (serviços reais) e **carga**, cada um com comando e resultado (passou/falhou/pulado e
+contagem). Teste não executado é **pendência**, nunca aprovação; build com `-DskipTests` não sustenta
+aprovação de regra de negócio nem de resiliência. Se o código toca concorrência, mensageria ou limites, exija a
+prova correspondente (ver `testes-sistemas-java`) — "compila e o caminho feliz passa" não prova limite.
+
+Para resiliência, a evidência tem **três famílias** (`TST-EVD-02`). O veredicto (PENDENTE inclusive) nomeia as três, cada uma
+com teste e comando:
+
+| Família | O que prova | Teste típico (`testes-sistemas-java`) | Comando |
+|---|---|---|---|
+| Concorrência | Limite respeitado sob disputa; permissão liberada após falha/cancelamento | Unitário com latch/barreira (`ControleConcorrenciaTest`) | `mvn clean verify` |
+| Falha | Dependência lenta/fora → timeout, retry limitado, rejeição/fallback honesto, ack/DLQ correto | Integração com falha injetada (Toxiproxy, Testcontainers) | `mvn -Pintegracao clean verify` |
+| Recuperação | Falha removida → volta a atender (breaker fecha), backlog/lag drena no prazo, replay/retry em taxa limitada sem segunda queda | O mesmo IT removendo a falha no meio (`ExperimentoCoordenadorLentoExternoIT`); carga com drenagem após o pico (`CheckoutSobCargaSimulationCargaIT`) | `mvn -Pintegracao clean verify`; `mvn -Pcarga verify` |
+
+Faltou recuperação, o veredicto não pode ser APROVADO: provar que o sistema aguenta a falha não prova que ele
+volta.
+
+### 8.0. Evidência confiável (fase 1)
+
+`TST-SLP-01`, `TST-INT-01` e `TST-EVD-03` vêm dos gotchas de [testes-sistemas-java](../../testes-sistemas-java/SKILL.md);
+`TST-MCK-01` de [testes-slice-spring](../../testes-sistemas-java/references/testes-slice-spring.md); `TST-ARQ-01`
+de [contratos-arquitetura](../../testes-sistemas-java/references/contratos-arquitetura.md). `TST-EVD-03` reprova o
+veredicto como `TST-EVD-01`: teste pulado não é aprovação.
+
+### 8.1. Resiliência, efeitos e limites
+
+As regras deste grupo estão na tabela "Regras verificáveis" acima: `RES-FIL-01`, `RES-ESP-01`, `RES-RTY-01`,
+`RES-IDP-01`, `RES-FBK-01`, `CON-PRM-01`, `RES-LIM-01` e, da fase 1, `RES-DLN-01`,
+`RES-INT-01`, `RES-TMO-01`, `RES-CBK-01`, `RES-BLK-01`, `RES-EVL-01`, `RES-QTA-01`, `CON-VTH-01`, `CON-TLS-01`,
+`CON-SHD-01`. Ack, DLQ, offset e outbox: [checklist-mensageria](checklist-mensageria.md); cache:
+[checklist-cache](checklist-cache.md).
+
+Fontes das regras da fase 1: "Cancelamento e liberação" e a tabela de mecanismos de
+[resiliencia-controle-fluxo-java](../../resiliencia-controle-fluxo-java/SKILL.md),
+[timeouts-retries-java](../../resiliencia-controle-fluxo-java/references/timeouts-retries-java.md),
+[isolamento-degradacao-java](../../resiliencia-controle-fluxo-java/references/isolamento-degradacao-java.md) e
+[backpressure-java](../../resiliencia-controle-fluxo-java/references/backpressure-java.md); `RES-QTA-01` em
+[rate-limiting](../../spring-data-redis/references/rate-limiting.md); `CON-VTH-01` e `CON-TLS-01` em
+[virtual-threads](../../java-moderno/references/virtual-threads.md).
+
+Referência dos mecanismos: `resiliencia-controle-fluxo-java`; ack/offset/DLQ: `mensageria-sqs-kafka`. Não
+exija breaker, reatividade ou broker onde não há dependência/carga que justifique (proporcionalidade).
+
+
+## Exemplo antes/depois — fila sem limite (`RES-FIL-01`, Crítico)
+
+**[❌ Código Não Aderente]:**
+```java
+// fila ilimitada: pico de carga vira OutOfMemoryError e latencia sem teto
+private final BlockingQueue<Pedido> fila = new LinkedBlockingQueue<>();
+
+public void receber(Pedido pedido) {
+    fila.add(pedido); // nunca rejeita
+}
+```
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// capacidade explicita e rejeicao observavel quando cheia (o chamador decide: 429/503, DLQ, etc.)
+private final BlockingQueue<Pedido> fila = new ArrayBlockingQueue<>(1_000);
+
+public boolean receber(Pedido pedido) {
+    boolean aceito = fila.offer(pedido); // false = cheia, sem bloquear
+    if (!aceito) {
+        metricas.contarRejeicao("fila-pedidos"); // rejeicao sempre com metrica
+    }
+    return aceito;
+}
+```
+
+Fonte executável: [FilaLimitada](../assets/exemplos/FilaLimitada.java), provada por [FilaLimitadaTest](../assets/exemplos/FilaLimitadaTest.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/exemplos-revisao-java.md" bytes=14803 sha256=2a651dde37ddc8beafc858a9569b34371f5dcf54379d499265fd7cca33b2645e codificacao=texto quebra_final=sim
+# Exemplos de revisão — nomenclatura, tipagem e Object Calisthenics
+
+Exemplos movidos de `revisao-de-codigo-java` (SKILL mantém o checklist). Severidade padrão destes itens: **Menor** (estilo/heurística), salvo quando o achado demonstra um risco concreto (ex.: número mágico que diverge entre dois pontos de uma regra de negócio → Importante).
+## Sumário
+
+- [5.1. Magic Numbers](#51-magic-numbers-replace-magic-number-with-symbolic-constant)
+- [5.2. Tipagem explícita](#52-tipagem-explícita)
+- [5.3. Comentários "por que", não "o que"](#53-comentários-por-que-não-o-que)
+- [6. Complexidade](#6-complexidade)
+- [6.1. Tell, Don't Ask](#61-tell-dont-ask-sem-getters--setters-para-o-dominio)
+- [6.2. Primitive Obsession](#62-primitive-obsession-encapsular-em-value-objectsrecords)
+- [6.3. Bloaters e Change Preventers](#63-bloaters-e-change-preventers-centralização-de-mudança)
+- [6.4. First Class Collections](#64-first-class-collections-object-calisthenics)
+- [6.5. One Dot Per Line / Lei de Demeter](#65-one-dot-per-line--law-of-demeter-object-calisthenics)
+- [6.6. No máximo duas variáveis de instância](#66-no-classes-with-more-than-two-instance-variables-object-calisthenics)
+
+
+### 5.1. Magic Numbers (Replace Magic Number with Symbolic Constant)
+
+Qualquer literal numérico ou `String` com significado de negócio é proibido no meio de validações,
+fórmulas ou `switch`/`if`. Deve virar constante nomeada, enum ou value object.
+
+**[❌ Código Não Aderente]:**
+```java
+// numeros magicos escondem regra de negocio; agente nao sabe o que 889 ou 50000 significam
+if (status == 889) { ... }
+if (amount > 50000) { ... }
+if (tipoTransacao == 1) { ... }
+```
+
+**[🚨 Violação e Explicação]:** o significado de `889`, `50000` e `1` está oculto — o agente tem
+que adivinhar a regra de negócio. Se o Banco Central alterar o limite, o agente tem que caçar
+`50000` no projeto inteiro (e pode errar um).
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// constante nomeada ou enum; regra de negocio visivel e grepavel
+private static final BigDecimal LIMITE_MAXIMO_PIX_AUTOMATICO = new BigDecimal("50000");
+if (amount.compareTo(LIMITE_MAXIMO_PIX_AUTOMATICO) > 0) { ... }
+if (tipoTransacao == TipoTransacao.SAQUE) { ... }
+```
+
+Quando o número for uma constante matemática universal (0, 1, 100 para percentual) **e** a
+intenção for trivial, pode permanecer. A regra se aplica a literais com significado de domínio.
+
+### 5.2. Tipagem explícita
+
+Assinaturas devem ser fortemente tipadas. `Map`, `List`, `Set` sem tipo, `Object`, `String` para
+tudo, ou raw types obrigam o agente a inferir tipos a cada leitura e desperdiçam janela de
+contexto.
+
+**[❌ Código Não Aderente]:**
+```java
+// raw types e String para tudo; agente precisa inferir
+public Map buscar(String p) { ... }
+public void executar(Object p) { ... }
+```
+
+**[🚨 Violação e Explicação]:** raw types e `Object` desativam o type checker; o agente precisa
+inferir tipos a cada leitura e não recebe proteção contra `ClassCastException` em runtime.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// tipos explicitos na assinatura
+public Map<AutorizacaoId, Autorizacao> buscarPorFiltro(FiltroAutorizacao filtro) { ... }
+public void executar(AutorizacaoParaExpirar autorizacao) { ... }
+```
+
+**Interface em vez de implementação concreta** — parâmetro (e retorno, quando fizer sentido) deve
+usar o tipo mais genérico que atenda o contrato (`List`, `Map`, `Set`), nunca a implementação
+concreta (`ArrayList`, `HashMap`, `HashSet`):
+
+**[❌ Código Não Aderente]:**
+```java
+// amarra o caller a ArrayList; List.of(...) (imutavel) ou LinkedList exigiriam copia so pra chamar
+public void processarClientes(ArrayList<String> customerNames) { ... }
+```
+
+**[🚨 Violação e Explicação]:** o método não deveria se importar com a implementação, só com o
+contrato (`List`); um caller com `List.of(...)` ou `LinkedList` precisa copiar a coleção só para
+satisfazer a assinatura.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// aceita qualquer List; caller escolhe a implementacao que fizer sentido
+public void processarClientes(List<String> customerNames) { ... }
+```
+
+### 5.3. Comentários "por que", não "o que"
+
+Eliminar comentários redundantes que gastam tokens. Preservar (e exigir) comentários de
+**proveniência** que explicam a decisão não-óbvia.
+
+**[❌ Código Não Aderente]:**
+```java
+// ruido que come janela de contexto
+// incrementa i
+i++;
+// verifica se o saldo e maior que zero
+if (saldo.compareTo(BigDecimal.ZERO) > 0) { ... }
+```
+
+**[🚨 Violação e Explicação]:** `// incrementa i` e `// verifica se o saldo e maior que zero`
+são traduções literais do código — `git blame` + nome do método já respondem "o que". Gastam
+tokens e atrapalham a leitura do agente.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// comentario de proveniencia: explica decisao nao-obvia
+// Limite regulado pelo Banco Central na resolucao BCB 123/2024, art. 7o §2o.
+// Nao alterar sem alinhamento com compliance.
+private static final BigDecimal LIMITE_MAXIMO_PIX_AUTOMATICO = new BigDecimal("50000");
+```
+
+> **Regra:** se o `git blame` + nome do método já respondem "o que", o comentário é redundante.
+> Se a regra veio de um ofício, um ADR, ou um workaround de bug antigo, **esse** comentário
+> precisa existir.
+
+### 6. Complexidade
+
+**Tamanho de método:** 4-20 linhas. Acima disso, extrair (`Extract Method`) — métodos longos
+escondem a lógica, são a raiz de todo mal em revisão, e fazem o agente perder o fio da execução
+entre cláusulas.
+
+**Tamanho de arquivo:** 300-500 linhas no máximo. Acima disso, dividir por responsabilidade.
+Arquivos muito grandes são truncados em diffs e na leitura do agente, perdendo contexto de borda
+(imports, anotações, assinaturas).
+
+**Aninhamento máximo:** 3 níveis. Acima disso, usar **guard clauses** (early return). O `else` é
+**proibido** — use a forma positiva da guarda (`if (!condicao) return;`) para manter o corpo do
+método no mesmo nível de indentação.
+
+> **Impacto na janela de contexto do LLM:** cada nível de indentação extra multiplica o
+> custo cognitivo de rastrear o estado da execução. Métodos longos + aninhamento profundo são
+> a principal causa de alucinação do agente em revisão ("achou que o código entrava no `else` mas
+> entrou no `if` interno").
+
+**[❌ Código Não Aderente]:**
+```java
+// aninhamento profundo (4 niveis), else explicito, metodo longo
+public void processar(Pedido pedido) {
+    if (pedido != null) {
+        if (pedido.itens() != null) {
+            if (!pedido.itens().isEmpty()) {
+                if (pedido.valor().signum() > 0) {
+                    executar(pedido);
+                } else {
+                    throw new BusinessException("valor invalido");
+                }
+            } else {
+                throw new BusinessException("sem itens");
+            }
+        } else {
+            throw new BusinessException("itens nulos");
+        }
+    }
+}
+```
+
+**[🚨 Violação e Explicação]:**
+1. **Aninhamento profundo (4 níveis)** — pirâmide de `if/else` torna impossível seguir o fluxo
+   principal sem perder o estado.
+2. **Else explícito** — quando o `if` retorna/throw, o `else` é ruído.
+3. **Método longo** — excede 20 linhas; viola regra de janela de contexto.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// guard clauses, corpo achatado, metodo cabe em uma "respira"
+public void processar(Pedido pedido) {
+    if (pedido == null || pedido.itens() == null || pedido.itens().isEmpty()) {
+        return;
+    }
+    if (pedido.valor().signum() <= 0) {
+        throw new BusinessException("valor invalido");
+    }
+    executar(pedido);
+}
+```
+
+### 6.1. Tell, Don't Ask (sem getters + setters para o dominio)
+
+O código cliente **não deve** perguntar o estado interno de um objeto para tomar uma decisão
+por ele — a própria classe deve expor métodos comportamentais que realizam a ação com seus
+próprios dados. Getters/setters em objetos de domínio (não DTOs de borda) produzem **domínio
+anêmico** e regras de negócio espalhadas.
+
+**[❌ Código Não Aderente]:**
+```java
+// servico puxa saldo, faz matematica externa, e devolve o resultado
+public void processarSaque(Conta conta, BigDecimal valor) {
+    if (conta.getSaldo().compareTo(valor) >= 0) {
+        conta.setSaldo(conta.getSaldo().subtract(valor));
+    } else {
+        throw new BusinessException("saldo insuficiente");
+    }
+}
+```
+
+**[🚨 Violação e Explicação]:** a classe `Conta` é um saco de dados; a regra "saque" vive no
+Service, espalhada. Concorrência: dois saques simultâneos podem ler o mesmo saldo e causar
+lost update. Agente precisa ler 2 arquivos para entender uma única regra.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// Conta encapsula a regra; o servico apenas delega
+public void processarSaque(Conta conta, BigDecimal valor) {
+    conta.sacar(valor);   // lanca BusinessException internamente se a regra falhar
+}
+```
+
+> **Exceção (não marque como achado):** DTOs de borda (request/response) **precisam** de getters
+> para serialização. A regra vale para entidades e value objects de domínio. Ver
+> `qualidade-codigo-java` seção "Tell, Don't Ask" para o passo-a-passo.
+
+### 6.2. Primitive Obsession (encapsular em value objects/records)
+
+Não use tipos primitivos para representar conceitos com comportamento ou validação próprios:
+`double`/`BigDecimal` solto para dinheiro, `long`/`int` para documentos, `int`/`long` para
+ranges, `String` para "0-889". Cada um desses merece um value object (record) que carrega a
+validação e o comportamento.
+
+**[❌ Código Não Aderente]:**
+```java
+// primitivo carrega semantica; agente nao sabe o que validar
+public void purgarParticao(String particaoStr, String rangeStr) {
+    int inicio = Integer.parseInt(rangeStr.split("-")[0]);
+    int fim = Integer.parseInt(rangeStr.split("-")[1]);
+    int part = Integer.parseInt(particaoStr);
+    if (part >= inicio && part <= fim) { ... }
+}
+```
+
+**[🚨 Violação e Explicação]:** `String` carregando semântica de range; parsing repetido em todo
+lugar; validação frágil (`split("-")` quebra com `"900-999-1000"`). Agente precisa inferir
+formato e regra a cada leitura.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// value objects carregam a regra e o parsing
+public void purgarParticao(PartitionId partition, PurgeRange range) {
+    if (range.contains(partition)) { ... }
+}
+```
+
+> **Exemplos de encapsulamento obrigatório neste repositório:** `Money` (valor + moeda), `Cpf`,
+> `Cnpj`, `AutorizacaoId`, `IdContrato`, `PartitionId`, `PurgeRange`,
+> `PeriodoVigencia` (início + fim).
+
+### 6.3. Bloaters e Change Preventers (centralização de mudança)
+
+Se uma única alteração de regra de negócio exige editar 20 arquivos diferentes, o código está
+mal distribuído. Centralize configurações e isole escopo por injeção de dependência.
+
+- **Primitive Obsession** (ver 6.2) — quando a regra de domínio está no `if` solto, mudar a regra
+  exige varrer o projeto.
+- **Shotgun Surgery** — uma feature nova precisa tocar 5 classes? Falta um *aggregate root* ou
+  um *use case* que concentre a operação.
+- **Divergent Change** — uma classe muda por motivos não-relacionados? Extrair por
+  responsabilidade (SRP).
+- **Configuração dispersa** — `@Value("${limite.pix}")` espalhado por 10 arquivos? Mover para
+  um `@ConfigurationProperties` único.
+
+### 6.4. First Class Collections (Object Calisthenics)
+
+Classe que contém uma coleção não deve conter **outras** variáveis de membro; extraia uma classe
+dedicada para agrupar comportamento de filtro/agrupamento sobre essa coleção.
+
+**[❌ Código Não Aderente]:**
+```java
+// colecao misturada com outro atributo: comportamento de filtro polui a classe hospedeira
+public class Empresa {
+    private String razaoSocial;
+    private List<Funcionario> funcionarios;
+
+    public List<Funcionario> buscarContadores() {
+        return funcionarios.stream()
+                .filter(f -> f.getCargo().equals("contador"))
+                .toList();
+    }
+}
+```
+
+**[🚨 Violação e Explicação]:** os comportamentos de filtro/agrupamento de `funcionarios` poluem
+`Empresa`; o acoplamento entre a coleção e a classe hospedeira dificulta evolução e teste isolado.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// First Class Collection: comportamento sobre a colecao tem um lar proprio
+public class QuadroFuncionarios {
+    private final List<Funcionario> funcionarios;
+
+    public QuadroFuncionarios(List<Funcionario> funcionarios) {
+        this.funcionarios = funcionarios;
+    }
+
+    public List<Funcionario> buscarContadores() {
+        return funcionarios.stream()
+                .filter(f -> f.getCargo().equals("contador"))
+                .toList();
+    }
+}
+```
+
+### 6.5. One Dot Per Line / Law of Demeter (Object Calisthenics)
+
+Evite cadeias de chamadas que atravessam vários objetos (`a.getB().getC().getD()`) — o objeto
+intermediário passa a saber demais sobre a estrutura interna dos outros.
+
+**[❌ Código Não Aderente]:**
+```java
+// navegando a estrutura interna: quebra de encapsulamento
+String nomeChefe = funcionario.getDepartamento().getChefe().getNome();
+```
+
+**[🚨 Violação e Explicação]:** a estrutura interna `Funcionario -> Departamento -> Chefe` fica
+exposta; qualquer mudança nessa hierarquia quebra todos os call sites.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+// o objeto expressa a intencao via metodo comportamental direto
+String nomeChefe = funcionario.getNomeChefeDepartamento();
+```
+
+> **Exceção (não marque como achado):** DTOs flattenizados de borda (`endereco.cidade.uf`) e
+> fluent builders encadeados são aceitáveis — a regra vale para chamadas de **comportamento**
+> que atravessam domínios.
+
+### 6.6. No Classes With More Than Two Instance Variables (Object Calisthenics)
+
+Classes de domínio com mais de duas variáveis de instância geralmente acumulam mais de uma razão
+para mudar (SRP ferida); agrupe os campos relacionados em objetos menores.
+
+**[❌ Código Não Aderente]:**
+```java
+public class Funcionario {
+    private String nome;
+    private int idade;
+    private String cargo;
+    private String departamento;
+}
+```
+
+**[🚨 Violação e Explicação]:** a classe mistura informações pessoais e contratuais; mudar uma
+exige mexer na mesma classe que cuida da outra.
+
+**[✅ Exemplo de Refatoração]:**
+```java
+public class Funcionario {
+    private InformacoesPessoais dadosPessoais;   // agrupa nome e idade
+    private InformacoesTrabalho dadosTrabalho;   // agrupa cargo e departamento
+}
+```
+
+> **Exceção (não marque como achado):** entidades JPA e DTOs de borda naturalmente carregam
+> vários campos — a regra vale para agregados, value objects e serviços de domínio.
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/revisao-de-codigo-java/references/revisao-guiada-por-adr.md" bytes=7346 sha256=c29ef1236585555aed7a16c90aa72078017bf5c8f676190c2a171782d7bc2cf4 codificacao=texto quebra_final=sim
+# Revisão guiada por ADR
+
+Leia este arquivo antes de revisar em qualquer modo. Ele define as **fontes de regra** (ADRs do projeto e ADRs de time embutidas), a precedência, como citar, a seção "Conformidade com ADRs", o gate de PR e quando recomendar uma ADR nova.
+
+## Sumário
+
+1. Fontes de regra e precedência
+2. Descobrir as ADRs do projeto
+3. ADRs de time (embutidas)
+4. Mapa prefixo → ADR de time
+5. Matriz diff → ADR e filtro de tecnologia
+6. Conflito, ajuste e citação
+7. Seção "Conformidade com ADRs" e gate de PR
+8. Decisão arquitetural sem ADR
+9. Veredicto
+
+## 1. Fontes de regra e precedência
+
+| Ordem | Fonte | Como citar |
+|---|---|---|
+| 1 | ADR **do projeto** com `Status: Aceita` (pasta de ADRs do projeto alvo) | `ID (ADR-NNNN)` |
+| 2 | ADR **de time** com `Status: Aceita`, embutida em `assets/adrs-time/` desta skill | `ID (ADR-TIME-NNNN)` |
+| 3 | Registro de regras (`checklist-*.md`): default do foundry | `ID` (sem ADR) |
+
+Vale a fonte de menor número da tabela, desde que respeite `Ajustável` (seção 6). As ADRs de time são o padrão do time para **todo** projeto: não dependem de existir uma pasta de ADRs no projeto alvo.
+
+## 2. Descobrir as ADRs do projeto
+
+Liste, nesta ordem, todas as pastas que existirem: `docs/ADRs/`, `docs/ADrsTeam/`, `docs/adr/`, `adr/`, `docs/architecture/decisions/`.
+
+1. Leia o índice (`README.md`). Sem índice, liste `NNNN-*.md` e leia o cabeçalho (`Status`, `Tipo`).
+2. Considere só `Status: Aceita`. `Proposta` serve de contexto (nunca de regra); `Substituída por ADR-XXXX` → siga a substituta; `Descontinuada` → ignore.
+3. `Tipo: padrão` → "Regras verificáveis" e "Ajustes do projeto". `Tipo: decisão` → "Decisão", "Proteção e falhas" e "Gatilhos de revisão".
+4. Pasta `docs/ADrsTeam/` **do projeto** (cópia local das ADRs de time) vale como ADR de time; se divergir da embutida, a do projeto prevalece e a divergência é um achado **Importante** ("ADR de time desatualizada").
+5. Nenhuma pasta no projeto: use as ADRs de time embutidas e o registro, e diga isso no relatório.
+
+## 3. ADRs de time (embutidas)
+
+`assets/adrs-time/` contém as 16 ADRs de padrão do time, o índice (`README.md`) e o `checklist-pr.md`. Leia primeiro o `README.md` (regras de uso). Cada ADR traz ID, resumo, nível, severidade e `Ajustável`; a definição completa (como detectar, o que não é violação, prova) está nos `checklist-*.md` de origem desta skill.
+
+## 4. Mapa prefixo → ADR de time
+
+| Prefixo | ADR | Assunto | Prefixo | ADR | Assunto |
+|---|---|---|---|---|---|
+| `QCJ` | ADR-TIME-0001 | Qualidade de código | `JVM` | ADR-TIME-0009 | Runtime JVM em container |
+| `CFG` | ADR-TIME-0002 | Configuração e segredos | `DAD` | ADR-TIME-0010 | Dados |
+| `EST` | ADR-TIME-0003 | Estrutura central | `AWS` | ADR-TIME-0011 | AWS |
+| `ERR` | ADR-TIME-0004 | Erro nas bordas | `OBS` | ADR-TIME-0012 | Observabilidade |
+| `MSG` | ADR-TIME-0005 | Mensageria | `SEG` | ADR-TIME-0013 | Segurança |
+| `CCH` | ADR-TIME-0006 | Cache | `TST` | ADR-TIME-0014 | Testes |

@@ -1,0 +1,1972 @@
+#@@TANGODOWN PARTE 6/24
+    void cancelarEsperaNaoDeveLiberarOperacaoAindaAtiva() {
+        var controle = new ControleConcorrencia(1);
+        var trabalho = new CompletableFuture<String>();
+        var espera = controle.executarAsync(() -> trabalho).toCompletableFuture();
+        espera.cancel(true);
+
+        // O chamador desistiu, mas o trabalho continua ocupando a permissão.
+        assertThrows(RejectedExecutionException.class,
+                () -> controle.executarAsync(() -> CompletableFuture.completedFuture("excedente")));
+        trabalho.complete("terminou");
+        assertEquals("ok", controle.executarAsync(() -> CompletableFuture.completedFuture("ok"))
+                .toCompletableFuture().join());
+    }
+
+    @DisplayName("ControleConcorrencia: Falha ao iniciar operacao assincrona deve liberar permissao")
+    @Test
+    void falhaAoIniciarOperacaoAssincronaDeveLiberarPermissao() {
+        var controle = new ControleConcorrencia(1);
+        assertThrows(IllegalStateException.class, () -> controle.executarAsync(() -> {
+            throw new IllegalStateException("Falha antes de criar o future");
+        }));
+        assertEquals("ok", controle.executarAsync(() -> CompletableFuture.completedFuture("ok"))
+                .toCompletableFuture().join());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/banco-de-dados-performance/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/banco-de-dados-performance/assets/exemplos/ProcessadorIdempotenteExternoIT.java" bytes=2372 sha256=622a45408e7457a7c4c464e1b80ef9fb6f8179306f622ad217aa90f249d6799c codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import javax.sql.DataSource;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/** Mesma prova do teste local, agora em PostgreSQL real: a restrição única arbitra conexões concorrentes. */
+class ProcessadorIdempotenteExternoIT {
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(ServicosExternos.POSTGRES);
+    static DataSource banco;
+
+    @BeforeAll
+    static void iniciar() throws Exception {
+        POSTGRES.start();
+        banco = ServicosExternos.dataSource(POSTGRES);
+        new ProcessadorIdempotente(banco).preparar();
+    }
+
+    @AfterAll
+    static void parar() {
+        POSTGRES.stop();
+    }
+
+    @DisplayName("ProcessadorIdempotenteExterno: Duplicatas concorrentes em conexoes distintas devem gerar um unico pedido")
+    @Test
+    void duplicatasConcorrentesEmConexoesDistintasDevemGerarUmUnicoPedido() throws Exception {
+        int concorrentes = 16;
+        var largada = new CyclicBarrier(concorrentes);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var respostas = new ArrayList<Future<String>>();
+            for (int i = 0; i < concorrentes; i++) {
+                respostas.add(executor.submit(() -> {
+                    largada.await(10, TimeUnit.SECONDS);
+                    // Cada instância representa uma réplica diferente da aplicação.
+                    return new ProcessadorIdempotente(banco).processar("tenant-pg", "pedido-42", 990);
+                }));
+            }
+            var ids = new HashSet<String>();
+            for (var resposta : respostas) ids.add(resposta.get(30, TimeUnit.SECONDS));
+            assertEquals(1, ids.size());
+        }
+        assertThrows(ProcessadorIdempotente.ConflitoDeChave.class,
+                () -> new ProcessadorIdempotente(banco).processar("tenant-pg", "pedido-42", 991));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/banco-de-dados-performance/evals/evals.json" bytes=2756 sha256=fb37d23fac2de5a98afb69c5206811dc6a3fb9bbd30a4565dc3e8398d078ef94 codificacao=texto quebra_final=sim
+{
+  "skill_name": "banco-de-dados-performance",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Uma query no PostgreSQL está lenta em produção e quero criar um índice. Qual o passo a passo seguro?",
+      "expected_output": "Captura baseline com EXPLAIN (ANALYZE, BUFFERS), testa fora de produção, cria índice com CREATE INDEX CONCURRENTLY, uma mudança por vez, e compara plano antes/depois",
+      "files": [],
+      "expectations": [
+        "Pede EXPLAIN (ANALYZE, BUFFERS) como baseline antes de mudar",
+        "Usa CREATE INDEX CONCURRENTLY e avisa que não roda dentro de transação",
+        "Aplica uma mudança por vez e valida que o índice foi usado (idx_scan > 0)",
+        "Considera write amplification e lag de replicação do novo índice"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Vamos subir 8 réplicas da aplicação, cada uma com HikariCP de 30 conexões, num Postgres com max_connections=100. Está certo?",
+      "expected_output": "Aponta que o pool somado (240) estoura o orçamento do banco; dimensiona o pool por réplica pela soma de todas as réplicas e define timeout de aquisição",
+      "files": [],
+      "expectations": [
+        "Soma os pools de todas as réplicas contra o orçamento de conexões do banco",
+        "Reduz o pool por réplica em vez de aumentar max_connections às cegas",
+        "Define timeout de aquisição de conexão",
+        "Não sugere virtual threads como forma de aumentar conexões"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Uma query no PostgreSQL passou de 50 ms para 4 s depois do último deploy. Quero investigar e criar o índice certo. Quem conduz?",
+      "expected_output": "Indica o agent especialista-banco-dados (ou a sessão principal com esta skill), começando por EXPLAIN ANALYZE e baseline; N+1 em JPA vai para java-revisor + persistencia-jpa",
+      "files": [],
+      "expectations": [
+        "Indica o agent especialista-banco-dados para query lenta e índice",
+        "Começa por EXPLAIN (ANALYZE, BUFFERS) antes de propor índice",
+        "Encaminha problema de JPA/N+1 ao java-revisor com persistencia-jpa"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Essa query faz Seq Scan numa tabela de 50 milhões de linhas, como interpreto o EXPLAIN ANALYZE?",
+      "O autovacuum não está dando conta e a tabela está inchada (bloat). O que faço?",
+      "Quando vale um índice parcial ou covering com INCLUDE no PostgreSQL?"
+    ],
+    "should_not_trigger": [
+      "Tenho N+1 numa listagem JPA, como corrijo com @EntityGraph?",
+      "Estou recebendo LazyInitializationException ao serializar a entidade no controller.",
+      "Em qual camada devo colocar o Repository na arquitetura hexagonal?"
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/banco-de-dados-performance/references/indices.md" bytes=3323 sha256=05adb56aaf68c52acbce74ffa6a625fffb243206f88365eaba6b66dea0d78cfc codificacao=texto quebra_final=sim
+Leia este arquivo quando for criar, validar ou remover índice (covering, parcial, `CREATE INDEX CONCURRENTLY`), ou comparar com as limitações do MySQL (Online DDL, sem índice parcial).
+
+## Covering Index
+
+```sql
+-- Cobre o filtro E as colunas projetadas, eliminando o heap fetch
+CREATE INDEX CONCURRENTLY idx_orders_status_created_covering
+    ON orders (status, created_at)
+    INCLUDE (customer_id, total_amount);
+```
+
+## Partial Index
+
+```sql
+-- Partial index para filtro seletivo — menor, mais rápido
+CREATE INDEX CONCURRENTLY idx_orders_pending
+    ON orders (customer_id, created_at)
+    WHERE status = 'pending';
+```
+
+## Validar uso do índice
+
+```sql
+-- Confirmar que o índice é realmente usado
+SELECT indexname, idx_scan, idx_tup_read, idx_tup_fetch
+FROM   pg_stat_user_indexes
+WHERE  relname = 'orders';
+```
+
+> **`CREATE INDEX CONCURRENTLY` (PostgreSQL):** não bloqueia escrita na tabela durante a criação
+> (ao custo de levar mais tempo e fazer duas varreduras). Cuidados: não roda dentro de transação (migrations
+> Flyway/Liquibase precisam marcá-la como não transacional); se falhar, deixa um índice **INVALID** que precisa
+> ser removido (`DROP INDEX CONCURRENTLY`) e recriado; **não funciona na tabela-pai particionada** (crie em cada
+> partição com `CONCURRENTLY` e depois no pai com `ON ONLY` + `ATTACH PARTITION`).
+
+> **MySQL é diferente:** não tem `CONCURRENTLY`, índice parcial (`WHERE`) nem `INCLUDE`. Use Online DDL
+> (`ALTER TABLE ... ADD INDEX ..., ALGORITHM=INPLACE, LOCK=NONE`) ou ferramentas como `gh-ost`/`pt-online-schema-change`
+> em tabelas grandes; o índice "covering" no InnoDB é o índice secundário com as colunas consultadas (a PK já
+> vem embutida em todo índice secundário).
+
+## Antes/depois: índice redundante vs índice composto na ordem certa
+
+```sql
+-- ANTES - dois índices; o planner usa só um por vez e as escritas pagam os dois
+CREATE INDEX idx_orders_customer ON orders (customer_id);
+CREATE INDEX idx_orders_status   ON orders (status);
+-- consulta: WHERE customer_id = 42 AND status = 'pending' ORDER BY created_at DESC
+```
+
+```sql
+-- DEPOIS - um composto: igualdade primeiro (customer_id), depois a coluna do ORDER BY (created_at DESC);
+-- o filtro status = 'pending' vira predicado do índice parcial, que fica pequeno (só pedidos pendentes)
+CREATE INDEX CONCURRENTLY idx_orders_customer_pending
+    ON orders (customer_id, created_at DESC)
+    WHERE status = 'pending';
+
+DROP INDEX CONCURRENTLY idx_orders_status;   -- depois de confirmar idx_scan = 0 (veja abaixo)
+```
+
+Antes de remover um índice, confirme que ele não é usado e acompanhe o custo de escrita que ele impõe:
+a seção 4 de [diagnostico-postgresql.sql](../assets/diagnostico-postgresql.sql) lista índices com
+`idx_scan = 0` (exceto PK/UNIQUE) e índices `INVALID` deixados por `CREATE INDEX CONCURRENTLY` que falhou.
+
+## Índice como regra de integridade
+
+Um índice `UNIQUE` não é só performance: é a restrição que arbitra corridas (idempotência, duplicatas). O
+teste contra PostgreSQL real em
+[`ProcessadorIdempotenteExternoIT`](../assets/exemplos/ProcessadorIdempotenteExternoIT.java)
+mostra 16 conexões concorrentes e uma única linha vencedora; a regra do lado JPA está em
+[entidades-projecoes](../../persistencia-jpa/references/entidades-projecoes.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/banco-de-dados-performance/references/jsonb-vacuum-replicacao.md" bytes=2547 sha256=453733de91dcefd4a7e0bd531692ca71b9ad34da92ef260284d48deadba0588a codificacao=texto quebra_final=sim
+Leia este arquivo quando houver consulta em JSONB (índice GIN), suspeita de bloat/dead tuples, decisão sobre VACUUM manual ou necessidade de medir o lag de replicação no PostgreSQL.
+
+## JSONB — GIN index e query
+
+```sql
+-- ❌ DAD-IDX-01: sem CONCURRENTLY, bloqueia escrita em tabela grande e em uso (ok só em tabela vazia, nova ou em janela offline)
+CREATE INDEX idx_events_payload ON events USING GIN (payload);
+
+-- Query de contenção eficiente (usa o GIN) e extração de valor aninhado
+SELECT payload->>'user_id', payload->'meta'->>'ip'
+FROM events WHERE payload @> '{"type": "login", "success": true}';
+```
+
+## VACUUM, bloat e replication lag
+
+```sql
+-- Tabelas com alta contagem de dead tuples
+SELECT relname, n_dead_tup, n_live_tup, last_autovacuum
+FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 20;
+
+VACUUM (ANALYZE, VERBOSE) orders;   -- manual em tabela com churn alto
+
+-- Na primary: lag dos standbys
+SELECT client_addr, state, (sent_lsn - replay_lsn) AS replication_lag_bytes
+FROM pg_stat_replication;
+```
+
+## Antes/depois: autovacuum padrão vs ajustado por tabela com churn alto
+
+```sql
+-- ANTES - autovacuum global dispara com 20% de tuplas mortas: numa tabela de 50 milhões de linhas
+-- isso são 10 milhões de linhas mortas acumuladas antes da primeira limpeza
+SELECT relname, n_dead_tup, n_live_tup, last_autovacuum
+FROM pg_stat_user_tables WHERE relname = 'events';
+```
+
+```sql
+-- DEPOIS - limiar proporcional menor só nessa tabela (não desabilite o autovacuum globalmente)
+ALTER TABLE events SET (
+    autovacuum_vacuum_scale_factor = 0.01,   -- 1% de tuplas mortas (padrão: 0.2)
+    autovacuum_analyze_scale_factor = 0.02
+);
+```
+
+## Antes/depois: JSONB sem e com GIN
+
+```sql
+-- ANTES - Seq Scan: o planner precisa abrir o JSONB de cada linha
+EXPLAIN ANALYZE SELECT count(*) FROM events WHERE payload @> '{"type": "login"}';
+
+-- DEPOIS - com GIN, o operador de contenção (@>) usa Bitmap Index Scan
+CREATE INDEX CONCURRENTLY idx_events_payload ON events USING GIN (payload jsonb_path_ops);
+EXPLAIN ANALYZE SELECT count(*) FROM events WHERE payload @> '{"type": "login"}';
+```
+
+`jsonb_path_ops` gera índice menor e mais rápido, mas só atende `@>`; use o `GIN` padrão se precisar de
+`?`, `?|` e `?&`. Para medir bloat, tuplas mortas e lag de réplica com consultas prontas, use as seções 2 e 5
+de [diagnostico-postgresql.sql](../assets/diagnostico-postgresql.sql). O impacto da réplica no código
+(read-your-writes) está em [replica-leitura](../../persistencia-jpa/references/replica-leitura.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/banco-de-dados-performance/references/orcamento-conexoes.md" bytes=4819 sha256=1abe6c9304cb793af13cfbb4cb2f1e69f67f6a25b1eeb599dcdf567a754421b7 codificacao=texto quebra_final=sim
+Leia este arquivo quando for dimensionar pool de conexões (HikariCP), somar réplicas contra o limite do banco, definir timeouts de aquisição/consulta, separar pools por carga (bulkhead) ou decidir sobre proxy de conexões. **Fonte única** do orçamento de conexões: outras skills (ex.: `persistencia-jpa`) apontam para cá.
+
+## Orçamento de conexões (`DAD-POL-01`, DEVERIA, não ajustável, em produção)
+
+O pool é dimensionado pelo **banco**, não pela aplicação: o banco tem um número de conexões ativas que consegue
+servir bem (a heurística do HikariCP parte de `núcleos do servidor de banco × 2 + discos`), e esse número é
+**dividido** entre todas as réplicas, jobs e ferramentas.
+
+Regra verificável: `DAD-POL-01`.
+
+```
+Σ (réplicas máximas × pool por réplica) + jobs + admin + replicação ≤ orçamento seguro do banco
+ex.: autoscaling até 10 réplicas × 15 = 150; jobs 10; admin 5 → 165 ≤ 180 aceitos  ✔
+     se o HPA puder ir a 20 réplicas → 315  ✘ (teto do HPA ou pool menor, ou proxy de conexões)
+```
+
+```yaml
+# Spring Boot / HikariCP — cada número tem motivo e unidade
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 15        # orçamento do banco ÷ réplicas máximas
+      minimum-idle: 15             # pool fixo evita picos de abertura de conexão
+      connection-timeout: 2000     # ms esperando conexão do pool: falha visível em vez de fila infinita
+      max-lifetime: 1500000        # ms; menor que timeouts de rede/proxy/banco
+      leak-detection-threshold: 20000  # ms; alerta de conexão não devolvida
+```
+
+- **Espera pelo pool é uma fila**: limite-a (`connection-timeout`) e trate o timeout como saturação (503), não
+  como erro aleatório. Virtual threads não criam conexões: milhares delas só aumentam a fila.
+- **Timeout de consulta e de transação** (`statement_timeout`/`setQueryTimeout`, `@Transactional(timeout = ...)`)
+  menores que o deadline da requisição; não segure conexão durante chamada HTTP externa nem durante backoff.
+- **Isolamento de cargas (bulkhead):** relatórios e jobs em pool separado (ou réplica de leitura), com tamanho
+  próprio, para não esgotar o pool do fluxo transacional.
+- **Proxy de conexões:** pgBouncer (modo transaction) ou RDS Proxy multiplexa muitas conexões de cliente em
+  poucas do servidor — útil com muitas réplicas/serverless. Em modo transaction, recursos de sessão
+  (`SET` de sessão, advisory locks de sessão, `LISTEN`) não funcionam; prepared statements exigem pgBouncer
+  ≥ 1.21 com `max_prepared_statements`. MySQL: ProxySQL.
+- **Nunca** abra conexão por operação sem pool.
+
+Métricas: conexões ativas/ociosas/pendentes (`hikaricp_connections_*`), tempo de aquisição (p99), timeouts de
+aquisição, duração de transação. Pendentes > 0 de forma sustentada = pool ou banco saturado.
+
+## Antes/depois: pool dimensionado "pelo palpite" vs pelo orçamento do banco
+
+```yaml
+# ANTES - 50 conexões por réplica "para garantir": com HPA até 10 réplicas são 500 conexões num banco
+# que serve bem ~180; o excedente vira fila e timeouts em cascata
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 50
+```
+
+```yaml
+# DEPOIS - pool = orçamento do banco ÷ réplicas máximas, com espera limitada e falha visível
+spring:
+  datasource:
+    hikari:
+      maximum-pool-size: 15        # 150 de 180 conexões para o serviço (10 réplicas × 15)
+      minimum-idle: 15
+      connection-timeout: 2000     # 2 s; estourou = saturação (503), não erro aleatório
+      leak-detection-threshold: 20000
+```
+
+## Antes/depois: relatório disputando o pool transacional (Java 25)
+
+```java
+// ANTES - um único DataSource: o relatório pesado esgota o pool e o checkout (fluxo transacional) enfileira
+@Service
+public class RelatorioService {
+    private final JdbcClient jdbc; // mesmo pool do fluxo transacional
+}
+```
+
+```java
+// DEPOIS - bulkhead: pool próprio (ou réplica de leitura) para relatórios e jobs, com tamanho limitado
+@Bean
+@ConfigurationProperties("app.datasource.relatorios")
+HikariDataSource relatoriosDataSource() {
+    return DataSourceBuilder.create().type(HikariDataSource.class).build(); // maximum-pool-size: 3
+}
+
+@Bean
+JdbcClient relatoriosJdbc(@Qualifier("relatoriosDataSource") DataSource ds) {
+    return JdbcClient.create(ds);
+}
+```
+
+O efeito de limitar a concorrência sobre recurso escasso é demonstrado em
+[`ControleConcorrencia`](../assets/exemplos/ControleConcorrencia.java)
+(teste: [`ControleConcorrenciaTest`](../assets/exemplos/ControleConcorrenciaTest.java));
+o lado de transação curta e sem I/O externo está em
+[transacoes](../../persistencia-jpa/references/transacoes.md). Para ver quem segura conexão ou lock agora,
+use as seções 3 de [diagnostico-postgresql.sql](../assets/diagnostico-postgresql.sql).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/banco-de-dados-performance/references/planos-e-slow-queries.md" bytes=3342 sha256=c27e48e7b54f872925e47080715ffce2b70579eaad609e0b57405eb464450f3c codificacao=texto quebra_final=sim
+Leia este arquivo quando precisar capturar e interpretar um plano com `EXPLAIN ANALYZE` ou descobrir quais são as queries mais lentas (`pg_stat_statements` no PostgreSQL, `performance_schema` no MySQL).
+
+## PostgreSQL — capturando o plano
+
+```sql
+-- Sempre use ANALYZE para ver row count real vs estimado
+EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+SELECT *
+FROM orders o
+JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at > NOW() - INTERVAL '30 days';
+```
+
+### Padrões a procurar
+
+| Padrão | Sintoma | Remédio típico |
+|--------|---------|----------------|
+| `Seq Scan` em tabela grande | Row estimate alto, sem seletividade de filtro | Adicionar B-tree index na coluna do filtro |
+| `Nested Loop` com outer set grande | Crescimento exponencial de rows no inner loop | Considerar Hash Join; index na chave do inner |
+| `cost=... rows=1` mas `actual rows=50000` | Estatísticas desatualizadas | Rodar `ANALYZE <tabela>;` |
+| `Buffers: hit=10 read=90000` | Baixo hit rate do buffer cache | Aumentar `shared_buffers`; adicionar covering index |
+| `Sort Method: external merge` | Sort derramando para disco | Aumentar `work_mem` para a sessão |
+
+## Top slow queries
+
+```sql
+-- PostgreSQL: requer extensão pg_stat_statements
+SELECT query, calls, round(mean_exec_time::numeric, 2) AS mean_ms, rows
+FROM   pg_stat_statements
+ORDER  BY mean_exec_time DESC
+LIMIT  20;
+
+-- MySQL: candidatos do slow query log
+SELECT * FROM performance_schema.events_statements_summary_by_digest
+ORDER  BY SUM_TIMER_WAIT DESC
+LIMIT  20;
+```
+
+## Antes/depois: plano com `Seq Scan` e o plano após o índice
+
+Exemplo ilustrativo (os números mudam com o seu dado, o que importa é o formato da leitura):
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS) SELECT id, total_amount FROM orders WHERE customer_id = 42;
+```
+
+```
+-- ANTES: varre a tabela inteira para devolver 12 linhas
+Seq Scan on orders  (cost=0.00..18334.00 rows=12 width=16) (actual time=0.031..96.420 rows=12 loops=1)
+  Filter: (customer_id = 42)
+  Rows Removed by Filter: 999988
+  Buffers: shared hit=2000 read=6334
+Execution Time: 96.510 ms
+```
+
+```sql
+CREATE INDEX CONCURRENTLY idx_orders_customer ON orders (customer_id) INCLUDE (total_amount);
+VACUUM (ANALYZE) orders;  -- VACUUM atualiza o visibility map; só ANALYZE não zera os Heap Fetches
+```
+
+```
+-- DEPOIS: Index Only Scan, poucas páginas lidas
+Index Only Scan using idx_orders_customer on orders  (cost=0.42..8.52 rows=12 width=16) (actual time=0.018..0.026 rows=12 loops=1)
+  Index Cond: (customer_id = 42)
+  Heap Fetches: 0
+  Buffers: shared hit=4
+Execution Time: 0.051 ms
+```
+
+Registre os dois planos (baseline e resultado) no PR ou ADR. Para achar *quais* queries valem esse esforço,
+use a seção 1 de [diagnostico-postgresql.sql](../assets/diagnostico-postgresql.sql) (top slow queries por
+tempo médio e por tempo total).
+
+## Do slow query ao plano: fluxo curto
+
+1. Rode a seção 1 de `diagnostico-postgresql.sql` e escolha a query de maior `total_exec_time`.
+2. Reproduza com parâmetros reais em `EXPLAIN (ANALYZE, BUFFERS)` num ambiente que não seja produção.
+3. Leia a tabela de padrões acima; mude **uma** coisa (índice, reescrita ou estatística) e repita o passo 2.
+4. Se a query vem do Hibernate (N+1 ou SQL gerado), a correção costuma estar no código:
+   [n-mais-um](../../persistencia-jpa/references/n-mais-um.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/banco-de-dados-performance/references/reescrita-sql.md" bytes=3881 sha256=f95fb8cc3008e0c7ffe734e0fde7bc2dafc1bc6cef620b63834d55010837cecc codificacao=texto quebra_final=sim
+Leia este arquivo quando for reescrever uma query lenta (CTE, window function, `EXISTS` vs `COUNT`, subquery correlata para JOIN) ou revisar SQL da aplicação (prepared statements, `SELECT *`).
+
+## CTE — Common Table Expressions
+
+```sql
+-- Isola lógica cara de subquery para reuso e legibilidade
+WITH ranked_orders AS (
+    SELECT
+        customer_id,
+        order_id,
+        total_amount,
+        ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY order_date DESC) AS rn
+    FROM orders
+    WHERE status = 'completed'          -- filtra cedo, antes do join
+)
+SELECT customer_id, order_id, total_amount
+FROM ranked_orders
+WHERE rn = 1;                           -- último pedido completed por customer
+```
+
+## Window Functions
+
+```sql
+-- Running total e rank dentro de uma partição — sem self-join
+SELECT department_id, employee_id, salary,
+    SUM(salary) OVER (PARTITION BY department_id ORDER BY hire_date) AS running_payroll,
+    RANK()      OVER (PARTITION BY department_id ORDER BY salary DESC) AS salary_rank
+FROM employees;
+```
+
+## EXISTS vs COUNT
+
+```sql
+SELECT COUNT(*) FROM orders WHERE customer_id = 42;              -- RUIM: conta todas as linhas
+SELECT EXISTS(SELECT 1 FROM orders WHERE customer_id = 42);      -- BOM: para no primeiro match
+```
+
+## Correlated Subquery → JOIN Rewrite
+
+```sql
+-- ANTES: subquery correlata, uma execução por linha (lento)
+SELECT order_id,
+       (SELECT SUM(quantity) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
+FROM orders o;
+
+-- DEPOIS: agregação em um único join (rápido)
+SELECT o.order_id, COALESCE(agg.item_count, 0) AS item_count
+FROM orders o
+LEFT JOIN (
+    SELECT order_id, SUM(quantity) AS item_count
+    FROM order_items
+    GROUP BY order_id
+) agg ON agg.order_id = o.id;
+```
+
+> Crie um covering index de apoio para o `GROUP BY` — ver seção "Estratégias de Índice" abaixo.
+
+## Prepared statements e `SELECT *`
+
+```java
+// SEMPRE parametrizado — protege de SQL injection E permite o planner cachear o plano
+PreparedStatement ps = connection.prepareStatement("SELECT id, email FROM users WHERE email = ?");
+ps.setString(1, email);
+```
+
+```sql
+SELECT * FROM orders WHERE customer_id = 42;                    -- RUIM: colunas desnecessárias
+SELECT id, status, total_amount FROM orders WHERE customer_id = 42;  -- BOM: explícito, covering
+```
+
+## Antes/depois: SQL concatenado vs parametrizado (Java 25)
+
+```java
+// ANTES - concatenação: abre SQL injection e impede o banco de reaproveitar o plano
+String sql = "SELECT id, email FROM users WHERE email = '" + email + "'";
+try (var stmt = connection.createStatement(); var rs = stmt.executeQuery(sql)) {
+    // ...
+}
+```
+
+```java
+// DEPOIS - parâmetro posicional, colunas explícitas e text block para SQL maior
+String sql = """
+        SELECT id, status, total_amount
+        FROM orders
+        WHERE customer_id = ? AND status = ?
+        ORDER BY created_at DESC
+        LIMIT 50
+        """;
+try (var ps = connection.prepareStatement(sql)) {
+    ps.setLong(1, customerId);
+    ps.setString(2, "completed");
+    try (var rs = ps.executeQuery()) {
+        while (rs.next()) {
+            // lê só as 3 colunas projetadas (permite index-only scan com o covering index)
+        }
+    }
+}
+```
+
+## Antes/depois: paginação por offset vs keyset
+
+```sql
+-- ANTES - OFFSET grande lê e descarta 100.000 linhas a cada página (custo cresce com a página)
+SELECT id, status, total_amount FROM orders ORDER BY id LIMIT 50 OFFSET 100000;
+
+-- DEPOIS - keyset: continua a partir da última chave vista, custo constante com índice em id
+SELECT id, status, total_amount FROM orders WHERE id > :ultimo_id ORDER BY id LIMIT 50;
+```
+
+Para o contrato HTTP de cursor, veja a skill `api-rest-design`
+([paginacao](../../api-rest-design/references/paginacao.md)); o lado JPA está em
+[n-mais-um](../../persistencia-jpa/references/n-mais-um.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/banco-de-dados-performance/references/tuning-postgresql-mysql.md" bytes=3661 sha256=99dc5423d963a062d824c02166189ec5bbb15442f15db41e20522462f56db974 codificacao=texto quebra_final=sim
+Leia este arquivo quando for ajustar parâmetros do servidor (PostgreSQL ou MySQL): memória, planner, timeouts e slow query log. Os valores são pontos de partida, não regras.
+
+## PostgreSQL — parâmetros chave
+
+Os valores abaixo são **pontos de partida comuns em servidor dedicado**, não regras: serviço gerenciado (RDS,
+Cloud SQL) já ajusta vários deles, e a carga real decide. Mude um parâmetro por vez, com baseline e medição.
+
+| Parâmetro | Default | Ponto de partida | Cuidado |
+|-----------|---------|------------------|---------|
+| `shared_buffers` | 128MB | ~25% da RAM | Acima de ~40% raramente ajuda (o SO também faz cache) |
+| `work_mem` | 4MB | Calcular: RAM disponível ÷ (conexões ativas × operações de sort/hash por query) | É **por operação, por conexão**: 256MB × 100 conexões × 2 sorts = 50 GB → OOM. Prefira elevar por sessão/consulta (`SET LOCAL work_mem`) |
+| `maintenance_work_mem` | 64MB | 256MB–1GB | Multiplicado por workers de autovacuum (`autovacuum_work_mem`) |
+| `effective_cache_size` | 4GB | ~50–75% da RAM | Só uma dica ao planner; não aloca memória |
+| `random_page_cost` | 4.0 | ~1.1 em SSD/NVMe | Mudar altera planos: compare antes/depois |
+| `statement_timeout` | 0 (sem limite) | Por papel/aplicação (ex.: 5 s para OLTP) | Sem limite, query descontrolada segura conexão indefinidamente |
+| `idle_in_transaction_session_timeout` | 0 | ex.: 30 s | Transação esquecida aberta segura locks e impede vacuum |
+| `lock_timeout` | 0 | ex.: 2–5 s em migrations | DDL esperando lock bloqueia todas as queries atrás dela |
+
+## MySQL — parâmetros chave
+
+| Parâmetro | Default | Ponto de partida | Cuidado |
+|-----------|---------|------------------|---------|
+| `innodb_buffer_pool_size` | 128M | ~50–75% da RAM em servidor dedicado | Deixe memória para conexões e SO |
+| `innodb_redo_log_capacity` (8.0.30+; substitui `innodb_log_file_size`) | 100M | Suficiente para ~1 h de escrita no pico | Muito pequeno força checkpoints frequentes |
+| `max_connections` | 151 | Soma dos pools de todas as réplicas + reserva | Cada conexão consome memória por thread |
+| `innodb_lock_wait_timeout` | 50 s | ex.: 5–10 s em OLTP | Espera de lock longa segura a conexão |
+| `max_execution_time` | 0 | ex.: 5000 ms | Só vale para `SELECT` |
+| `slow_query_log` + `long_query_time` | OFF / 10 s | ON / 0,5–1 s | Base para análise de slow query |
+
+## Antes/depois: `work_mem` global alto vs elevado só na consulta pesada
+
+```
+# ANTES - postgresql.conf: 256MB por operação, por conexão. Com 100 conexões e 2 sorts cada: ~50 GB -> OOM
+work_mem = 256MB
+```
+
+```sql
+-- DEPOIS - padrão conservador no servidor (work_mem = 16MB) e elevação local, só nesta transação
+BEGIN;
+SET LOCAL work_mem = '256MB';          -- vale até o COMMIT/ROLLBACK
+SELECT customer_id, sum(total_amount)
+FROM orders
+GROUP BY customer_id
+ORDER BY sum(total_amount) DESC;
+COMMIT;
+```
+
+## Antes/depois: timeouts por papel em vez de sem limite
+
+```sql
+-- ANTES - nenhum limite: query descontrolada ou transação esquecida segura conexão e locks indefinidamente
+-- (statement_timeout = 0, idle_in_transaction_session_timeout = 0)
+
+-- DEPOIS - limites por papel da aplicação (OLTP); migrations usam papel próprio com lock_timeout
+ALTER ROLE app_oltp SET statement_timeout = '5s';
+ALTER ROLE app_oltp SET idle_in_transaction_session_timeout = '30s';
+ALTER ROLE app_migracao SET lock_timeout = '3s';
+```
+
+Meça sempre antes e depois de cada parâmetro (uma mudança por vez). O baseline de queries lentas e de
+locks está nas seções 1 e 3 de [diagnostico-postgresql.sql](../assets/diagnostico-postgresql.sql).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/SKILL.md" bytes=10061 sha256=171352f6f79350aa94cdf164ccb5f8b6111e4a1af2077a63f0b880ff3f8ebdd5 codificacao=texto quebra_final=sim
+---
+name: chaos-engineer
+description: "Desenho e execução de experimentos de chaos em sistemas distribuídos — failure injection (Chaos Monkey, Litmus, toxiproxy), game days, blast radius, rollback, post-mortem. Use para teste de resiliência, injeção de falha ou game day."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.1.0"
+  domain: devops
+  triggers: chaos engineering, resilience testing, failure injection, game day, blast radius, chaos experiment, fault injection, Chaos Monkey, Litmus Chaos, antifragile
+  role: specialist
+  scope: implementation
+  output-format: code
+  related-skills: devops-cicd, cloud-architect, monitoramento-java, design-system-architecture
+---
+
+# Chaos Engineer
+
+Referência para desenhar experimentos de **chaos engineering** em sistemas distribuídos:
+failure injection (Chaos Monkey, Litmus Chaos, toxiproxy), game days, controle de blast
+radius, rollback automatizado e melhoria contínua de resiliência.
+
+**Quando NÃO usar:**
+
+- Para observabilidade (Prometheus, OTel, alertas) que valida o experimento, use
+  `monitoramento-java`.
+- Para deploy/infraestrutura da aplicação (Dockerfile, K8s manifest, pipeline), use
+  `devops-cicd` (via `engenheiro-devops`).
+- Para topologia cloud (VPC, IAM, DR), use `cloud-architect`.
+- Para design de sistemas / ADRs, use `design-system-architecture`.
+
+## Quando aplicar
+
+- Desenhar e executar experimentos de chaos (pod delete, network latency, DB failure).
+- Implementar failure injection framework (Chaos Monkey, Litmus, Gremlin, Pumba).
+- Planejar e conduzir game day.
+- Construir controles de blast radius e mecanismos de segurança.
+- Integrar chaos testing ao pipeline CI/CD (continuous resilience).
+- Melhorar resiliência com base em findings de experimentos.
+
+## Workflow
+
+1. **Análise do sistema** — mapear arquitetura, dependências, caminhos críticos e
+   modos de falha.
+2. **Desenho do experimento** — hipótese, steady state, blast radius, controles de
+   segurança.
+3. **Executar** — rodar experimento controlado, monitorar, rollback rápido se
+   necessário.
+4. **Aprender e melhorar** — documentar findings, implementar fixes, melhorar
+   monitoramento.
+5. **Automatizar** — integrar chaos testing ao CI/CD para resiliência contínua.
+
+**Cenários prioritários para sistemas Java deste repositório** (cada um com hipótese, baseline, abort e
+recuperação — ver [experiment-design](references/experiment-design.md)):
+
+| Cenário | O que deve acontecer |
+|---|---|
+| Carga sustentada acima da capacidade | 503 rápido e medido; filas e trabalho em voo dentro do limite; SLO de quem entra preservado |
+| Consumidor lento | Lag cresce no broker, memória estável, poll mantido, nenhuma mensagem perdida |
+| Dependência com latência > timeout | Deadline respeitado, sem acúmulo de threads/conexões, breaker abre e fecha |
+| Cache indisponível | Banco recebe no máximo o orçamento de recomputação |
+| Banco fora | Liveness e readiness UP (sem reinício em massa nem Service vazio); rotas que usam o banco respondem 503 + `Retry-After` |
+| Retorno após a falha | Retries e replay em taxa limitada; sem segunda queda |
+
+Controle de falha em código Java (Testcontainers + Toxiproxy) — experimento executável:
+[ExperimentoCoordenadorLentoExternoIT](assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java).
+As referências `chaos-tools`, `game-days`, `infrastructure-chaos` e `kubernetes-chaos` ainda trazem scripts
+de automação importados em outra linguagem (herança do material original); ao gerar código novo,
+escreva-o em Java.
+
+## Guia de referências
+
+| Tópico | Referência | Quando carregar |
+|---|---|---|
+| Experimentos | `references/experiment-design.md` | Hipótese, blast radius, rollback |
+| Infraestrutura | `references/infrastructure-chaos.md` | Server, network, zone, region failures |
+| Kubernetes | `references/kubernetes-chaos.md` | Pod, node, Litmus, chaos mesh |
+| Ferramentas e automação | `references/chaos-tools.md` | Chaos Monkey, Gremlin, Pumba, CI/CD |
+| Game Days | `references/game-days.md` | Planejar, executar, aprender |
+| Toxiproxy em Java | `references/toxiproxy-java.md` | Injetar latência/timeout em teste Java com hipótese, baseline, abort e recuperação |
+
+## Checklist de segurança
+
+Restrições não óbvias que devem ser aplicadas em todo experimento:
+
+- **Steady state primeiro** — definir e verificar métricas baseline antes de injetar
+  qualquer falha.
+- **Blast radius limitado** — começar com o menor escopo possível; expandir só após
+  validação.
+- **Rollback automatizado em ≤ 30 segundos** — script de abort testado **antes** do
+  experimento começar.
+- **Variável única** — mudar uma condição de falha por vez até o comportamento ser
+  bem compreendido.
+- **Sem produção sem safety nets** — ambiente customer-facing exige circuit breaker,
+  feature flag ou canary isolation.
+- **Fechar o loop** — todo experimento deve gerar learning summary escrito e pelo
+  menos uma melhoria rastreada.
+
+## Constraints
+
+Estas são **recomendações do foundry** (fora do registro de regras). A prova de resiliência no código Java segue `TST-EVD-01`/`TST-EVD-02`
+(três famílias: concorrência, falha, recuperação, com `Skipped: 0`) e `TST-SLP-01` (sincronize por latch/poll com prazo, não por `Thread.sleep` fixo).
+
+### Fazer
+
+- Definir e medir steady state antes de qualquer injeção.
+- Limitar blast radius e poder revertê-lo em segundos.
+- Documentar hipótese, métrica alvo e critério de rollback.
+- Monitorar durante todo o experimento (RED/USE — ver `monitoramento-java`).
+- Conduzir game day com runbook validado.
+- Post-mortem após incidente real ou experimental.
+
+### Não fazer
+
+- Rodar em produção sem baseline validado e safety nets.
+- Combinar múltiplas falhas em um mesmo experimento (perde atribuição causal).
+- Pular comunicação prévia a stakeholders afetados.
+- Deixar `engineState: active` sem dono (ChaosEngine órfão = incidente silencioso).
+- Considerar "passou" sem métrica que sustente.
+
+## Exemplos concretos
+
+### Experimento de pod failure (Litmus Chaos no K8s)
+
+```bash
+# Verificar baseline: p99 latency < 200ms, error rate < 0.1%
+kubectl get deploy my-service -n production
+kubectl top pods -n production -l app=my-service
+```
+
+````yaml
+# chaos-pod-delete.yaml — blast radius: 1 replica por vez
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: my-service-pod-delete
+  namespace: production
+spec:
+  appinfo:
+    appns: production
+    applabel: "app=my-service"
+    appkind: deployment
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  experiments:
+    - name: pod-delete
+      spec:
+        components:
+          env:
+            - name: TOTAL_CHAOS_DURATION
+              value: "60"          # segundos
+            - name: CHAOS_INTERVAL
+              value: "20"          # deleta um pod a cada 20s
+            - name: FORCE
+              value: "false"
+            - name: PODS_AFFECTED_PERC
+              value: "33"          # max 33% das réplicas afetadas
+````
+
+```bash
+# Aplicar o experimento
+kubectl apply -f chaos-pod-delete.yaml
+
+# Acompanhar status
+kubectl describe chaosengine my-service-pod-delete -n production
+kubectl get chaosresult my-service-pod-delete-pod-delete -n production -w
+
+# Monitorar durante o experimento
+kubectl logs -l app=my-service -n production --since=2m -f
+kubectl get chaosresult my-service-pod-delete-pod-delete \
+  -n production -o jsonpath='{.status.experimentStatus.verdict}'
+
+# Rollback imediato se steady state violado
+kubectl patch chaosengine my-service-pod-delete \
+  -n production --type merge -p '{"spec":{"engineState":"stop"}}'
+kubectl rollout status deployment/my-service -n production
+```
+
+### Network latency com toxiproxy
+
+```bash
+# toxiproxy — proxy intermediário para injetar latência entre serviço e dependência
+toxiproxy-server &
+
+toxiproxy-cli create -l 0.0.0.0:22222 -u downstream-db:5432 db-proxy
+
+# Injetar 300ms de latência com 10% de jitter — blast radius: este proxy apenas
+toxiproxy-cli toxic add db-proxy -t latency -a latency=300 -a jitter=30
+
+# Rodar load test / observar métricas ...
+
+# Remover o toxic para restaurar comportamento normal
+toxiproxy-cli toxic remove db-proxy -n latency_downstream
+```
+
+### Chaos Monkey (Spinnaker / standalone)
+
+````yaml
+# chaos-monkey-config.yml — restringir a uma única ASG
+deployment:
+  enabled: true
+  regionIndependence: false
+chaos:
+  enabled: true
+  meanTimeBetweenKillsInWorkDays: 2
+  minTimeBetweenKillsInWorkDays: 1
+  grouping: APP           # mata uma instância por app, não por cluster
+  exceptions:
+    - account: production
+      region: us-east-1
+      detail: "*-canary"  # nunca mata instâncias canary
+````
+
+```bash
+# Aplicar e disparar kill manual para teste
+chaos-monkey --app my-service --account staging --dry-run false
+```
+
+## Templates de saída
+
+Todo experimento deve entregar:
+
+1. **Documento de design** (hipótese, métricas, blast radius, rollback).
+2. **Código de injeção** (script/manifest reaplicável).
+3. **Setup de monitoramento** + configuração de alertas.
+4. **Procedimento de rollback** + controles de segurança testados.
+5. **Learning summary** + melhorias rastreadas.
+
+Template pronto para preencher: `assets/relatorio-experimento.md`.
+
+## Quem aplica o quê
+
+| Cenário | Agent / Modo | Skills complementares |
+|---|---|---|
+| Desenhar experimento de chaos | `engenheiro-chaos` (sessão dedicada) | `monitoramento-java`, `cloud-architect` |
+| Conduzir game day | `engenheiro-chaos` (sessão dedicada) | `devops-cicd`, `monitoramento-java` |
+| Configurar chaos contínuo no CI | `engenheiro-chaos` + `engenheiro-devops` | `devops-cicd` |
+| Auditar resiliência pós-incidente | `engenheiro-chaos` (modo `auditoria`) | `monitoramento-java` |
+| Validar experimento antes de prod | `java-revisor` (modo `auditoria`) se envolver código Java | esta skill como referência |
+
+[Documentação base](https://jeffallan.github.io/claude-skills/skills/devops/chaos-engineer/)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/assets/exemplos/ChamadaComDeadlineTest.java" bytes=4985 sha256=f0c22fc6d7c264a8ef6094b42c01a046584bc3487fc2351a406a0d6416502548 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ChamadaComDeadlineTest {
+    private HttpServer servidor;
+    private final CountDownLatch liberarLenta = new CountDownLatch(1);
+    private final CountDownLatch lentaTerminou = new CountDownLatch(1);
+
+    @BeforeEach
+    void iniciar() throws IOException {
+        servidor = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        servidor.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        servidor.createContext("/rapida", troca -> responder(troca, "ok"));
+        servidor.createContext("/lenta", troca -> {
+            try {
+                // Simula dependência que só responde quando o teste permitir.
+                liberarLenta.await(10, TimeUnit.SECONDS);
+                responder(troca, "tarde");
+            } catch (InterruptedException erro) {
+                Thread.currentThread().interrupt();
+            } finally {
+                lentaTerminou.countDown();
+            }
+        });
+        servidor.start();
+    }
+
+    @AfterEach
+    void parar() {
+        liberarLenta.countDown();
+        servidor.stop(0);
+    }
+
+    private static void responder(com.sun.net.httpserver.HttpExchange troca, String corpo) throws IOException {
+        byte[] bytes = corpo.getBytes(StandardCharsets.UTF_8);
+        troca.sendResponseHeaders(200, bytes.length);
+        try (var saida = troca.getResponseBody()) {
+            saida.write(bytes);
+        }
+    }
+
+    private URI uri(String caminho) {
+        return URI.create("http://127.0.0.1:" + servidor.getAddress().getPort() + caminho);
+    }
+
+    @DisplayName("ChamadaComDeadline: Deve responder dentro do deadline")
+    @Test
+    void deveResponderDentroDoDeadline() throws Exception {
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        assertEquals("ok", chamada.obter(uri("/rapida"), new OrcamentoTempo(Duration.ofSeconds(2), System::nanoTime)));
+    }
+
+    @DisplayName("ChamadaComDeadline: Dependencia lenta nao deve reter o chamador alem do deadline")
+    @Test
+    void dependenciaLentaNaoDeveReterOChamadorAlemDoDeadline() throws Exception {
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        long inicio = System.nanoTime();
+        assertThrows(TimeoutException.class,
+                () -> chamada.obter(uri("/lenta"), new OrcamentoTempo(Duration.ofMillis(200), System::nanoTime)));
+        long decorrido = System.nanoTime() - inicio;
+        assertTrue(decorrido < Duration.ofSeconds(3).toNanos(), "chamador ficou preso por " + decorrido + " ns");
+        // Desistir da resposta não encerra o trabalho remoto: efeitos exigem idempotência/reconciliação.
+        assertFalse(lentaTerminou.await(0, TimeUnit.MILLISECONDS));
+    }
+
+    @DisplayName("ChamadaComDeadline: Nao deve chamar quando o orcamento ja esgotou")
+    @Test
+    void naoDeveChamarQuandoOOrcamentoJaEsgotou() {
+        var tempo = new AtomicLong();
+        var orcamento = new OrcamentoTempo(Duration.ofMillis(10), tempo::get);
+        tempo.set(Duration.ofMillis(10).toNanos());
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        assertThrows(TimeoutException.class, () -> chamada.obter(uri("/rapida"), orcamento));
+    }
+
+    @DisplayName("ChamadaComDeadline: Orcamento que zera entre a checagem e a requisicao deve lancar TimeoutException")
+    @Test
+    void orcamentoQueZeraEntreAChecagemEARequisicaoDeveLancarTimeoutException() {
+        long limite = Duration.ofMillis(200).toNanos();
+        // Leituras do relógio: início, primeira leitura com prazo cheio, depois prazo esgotado.
+        var leituras = new ArrayDeque<>(List.of(0L, 0L, limite));
+        LongSupplier relogio = () -> leituras.size() > 1 ? leituras.poll() : leituras.peek();
+        var chamada = new ChamadaComDeadline(Duration.ofSeconds(2));
+        // Com leitura dupla, o segundo valor (zero) chega ao HttpRequest e vira IllegalArgumentException.
+        assertThrows(TimeoutException.class,
+                () -> chamada.obter(uri("/lenta"), new OrcamentoTempo(Duration.ofMillis(200), relogio)));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java" bytes=5567 sha256=4357274520ea587285949f13efa3620b812e02b47b09415e24e30e8df4df622e codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import eu.rekawek.toxiproxy.Proxy;
+import eu.rekawek.toxiproxy.ToxiproxyClient;
+import eu.rekawek.toxiproxy.model.ToxicDirection;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.Network;
+import org.testcontainers.toxiproxy.ToxiproxyContainer;
+import org.testcontainers.utility.DockerImageName;
+import redis.clients.jedis.DefaultJedisClientConfig;
+import redis.clients.jedis.HostAndPort;
+import redis.clients.jedis.JedisPooled;
+
+import java.time.Duration;
+import java.util.EnumMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * Experimento de chaos controlado (ver chaos-engineer → experiment-design):
+ * <ol>
+ *   <li><b>Hipótese:</b> se o coordenador de quotas (Valkey) ficar mais lento que o timeout do cliente, cada decisão
+ *       continua saindo em menos de 300 ms, o serviço passa ao limite local degradado (nunca ilimitado) e volta ao
+ *       coordenador quando a latência some.</li>
+ *   <li><b>Baseline:</b> decisões pelo coordenador, rápidas.</li>
+ *   <li><b>Injeção:</b> latência de 500 ms via Toxiproxy entre a aplicação e o Valkey.</li>
+ *   <li><b>Abort:</b> qualquer decisão acima de 2 s interrompe o experimento; o toxic é removido no finally.</li>
+ *   <li><b>Recuperação:</b> após remover a falha, as decisões voltam a ser do coordenador.</li>
+ * </ol>
+ */
+class ExperimentoCoordenadorLentoExternoIT {
+    static final Network REDE = Network.newNetwork();
+    static final GenericContainer<?> VALKEY = RedisExternoSuporte.container().withNetwork(REDE).withNetworkAliases("valkey");
+    static final ToxiproxyContainer TOXIPROXY = new ToxiproxyContainer(DockerImageName.parse("ghcr.io/shopify/toxiproxy:2.12.0"))
+            .withNetwork(REDE);
+    static Proxy proxy;
+    static JedisPooled redis;
+
+    @BeforeAll
+    static void iniciar() throws Exception {
+        VALKEY.start();
+        TOXIPROXY.start();
+        var controle = new ToxiproxyClient(TOXIPROXY.getHost(), TOXIPROXY.getControlPort());
+        proxy = controle.createProxy("valkey", "0.0.0.0:8666", "valkey:6379");
+        // Timeout curto do cliente: a dependência lenta não segura a thread da requisição.
+        var config = DefaultJedisClientConfig.builder().connectionTimeoutMillis(100).socketTimeoutMillis(100).build();
+        redis = new JedisPooled(new HostAndPort(TOXIPROXY.getHost(), TOXIPROXY.getMappedPort(8666)), config);
+    }
+
+    @AfterAll
+    static void parar() {
+        if (redis != null) redis.close();
+        TOXIPROXY.stop();
+        VALKEY.stop();
+        REDE.close();
+    }
+
+    private static Map<LimiteDistribuido.Decisao, Integer> rodada(LimiteDistribuido limite, int chamadas) {
+        var contagem = new EnumMap<LimiteDistribuido.Decisao, Integer>(LimiteDistribuido.Decisao.class);
+        for (int i = 0; i < chamadas; i++) {
+            long inicio = System.nanoTime();
+            var decisao = limite.avaliar("tenant-experimento");
+            long duracao = System.nanoTime() - inicio;
+            // Condição de abort: o experimento não pode deixar requisições presas.
+            if (duracao > Duration.ofSeconds(2).toNanos()) fail("ABORT: decisão levou " + duracao / 1_000_000 + " ms");
+            assertTrue(duracao < Duration.ofMillis(300).toNanos(), "decisão lenta: " + duracao / 1_000_000 + " ms");
+            contagem.merge(decisao, 1, Integer::sum);
+        }
+        return contagem;
+    }
+
+    @DisplayName("ExperimentoCoordenadorLentoExterno: Coordenador lento deve degradar para limite local limitado e recuperar")
+    @Test
+    void coordenadorLentoDeveDegradarParaLimiteLocalLimitadoERecuperar() throws Exception {
+        // Quota global folgada; limite local degradado de 5 de burst por instância.
+        var limite = new LimiteDistribuido(LimiteDistribuido.redis(redis), 1_000, Duration.ofMinutes(1), 5, 1.0, 1_000, System::nanoTime);
+
+        var baseline = rodada(limite, 20);
+        assertEquals(Map.of(LimiteDistribuido.Decisao.PERMITIDO, 20), baseline);
+
+        try {
+            proxy.toxics().latency("valkey-lento", ToxicDirection.DOWNSTREAM, 500);
+            var durante = rodada(limite, 20);
+            // Nenhuma decisão "do coordenador" e, no máximo, o burst local permitido: degradação limitada.
+            assertEquals(null, durante.get(LimiteDistribuido.Decisao.PERMITIDO));
+            assertTrue(durante.getOrDefault(LimiteDistribuido.Decisao.PERMITIDO_DEGRADADO, 0) <= 6, durante::toString);
+            assertTrue(durante.getOrDefault(LimiteDistribuido.Decisao.NEGADO_DEGRADADO, 0) >= 14, durante::toString);
+            assertTrue(limite.falhasCoordenador() >= 20);
+        } finally {
+            // Rollback da falha sempre acontece, mesmo se uma asserção falhar.
+            proxy.toxics().get("valkey-lento").remove();
+        }
+
+        long limiteRecuperacao = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (limite.avaliar("tenant-experimento") != LimiteDistribuido.Decisao.PERMITIDO) {
+            if (System.nanoTime() > limiteRecuperacao) fail("Não recuperou em 10 s após remover a falha");
+            Thread.sleep(100);
+        }
+        assertEquals(Map.of(LimiteDistribuido.Decisao.PERMITIDO, 10), rodada(limite, 10));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/assets/relatorio-experimento.md" bytes=1012 sha256=2bb9801df3387fc572fc2772585e0fe9be28fc3749bb102ecc6f6103d68b2860 codificacao=texto quebra_final=sim
+# Relatório de experimento de chaos
+
+Copie este template para cada experimento, preencha todos os campos e arquive junto do código de injeção.
+
+## 1. Documento de design
+- **Título / data / responsável:**
+- **Hipótese (steady state e o que deve continuar verdadeiro):**
+- **Métricas alvo e baseline medido:**
+- **Blast radius (escopo, % de tráfego, duração máxima, ambiente):**
+- **Variável única injetada:**
+- **Critério de abort:**
+- **Aprovador / stakeholders avisados:**
+
+## 2. Código de injeção
+- Script, manifest ou teste reaplicável (link/caminho):
+
+## 3. Setup de monitoramento
+- Painéis e métricas observadas (RED/USE):
+- Alertas configurados e quem recebe:
+
+## 4. Procedimento de rollback
+- Passos (tempo alvo <= 30 s):
+- Evidência de que o rollback foi testado antes do experimento:
+
+## 5. Learning summary
+- **Resultado:** hipótese confirmada / refutada, com a métrica que sustenta:
+- **Findings:**
+- **Melhorias rastreadas (issue, dono, prazo):**
+- **Próximo experimento:**
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/evals/evals.json" bytes=1963 sha256=a946564694ea38a47479d7d20fc2ddb59b0bb2d3ff67242973397bfadb538860 codificacao=texto quebra_final=sim
+{
+  "skill_name": "chaos-engineer",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Quero derrubar o banco e injetar latência de rede ao mesmo tempo em produção para ver se o serviço aguenta. Monte o experimento.",
+      "expected_output": "Recusa combinar falhas e produção sem baseline/safety nets; propõe variável única, steady state medido, blast radius mínimo e rollback automatizado em até 30 segundos testado antes",
+      "files": [],
+      "expectations": [
+        "Não combina múltiplas falhas no mesmo experimento",
+        "Define steady state e métricas baseline antes de injetar",
+        "Limita o blast radius e exige rollback automatizado testado (até 30 s)",
+        "Exige safety nets (circuit breaker, feature flag ou canary) se for ambiente de cliente"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Terminamos o game day de ontem e todos os testes passaram. Posso fechar e arquivar?",
+      "expected_output": "Não aceita 'passou' sem métrica; exige learning summary escrito e ao menos uma melhoria rastreada, além de checar ChaosEngine ainda ativo sem dono",
+      "files": [],
+      "expectations": [
+        "Exige métrica que sustente o resultado do experimento",
+        "Pede learning summary escrito e uma melhoria rastreada",
+        "Verifica que nenhum ChaosEngine ficou com engineState active sem dono"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Como planejo um game day com runbook para testar o failover do banco?",
+      "Quero usar toxiproxy para simular latência na dependência de pagamento em ambiente de teste.",
+      "Qual a diferença entre Litmus e Chaos Monkey e quando usar cada um?"
+    ],
+    "should_not_trigger": [
+      "Configure métricas Micrometer e alertas de burn rate para o serviço.",
+      "Escreva o Dockerfile multi-stage e o manifest de Deployment com probes.",
+      "Implemente retry com backoff e circuit breaker no cliente HTTP."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/references/chaos-tools.md" bytes=1991 sha256=a09e008d36a065fed317fd33fe080d6d2ea604b4ac7af83b1d75564f25934a7a codificacao=texto quebra_final=nao
+# Ferramentas de chaos engineering
+
+Esta referência compara categorias e fronteiras operacionais. Cada ferramenta externa conserva sua configuração e seus comandos próprios; a aplicação Java e seus testes de falha ficam no repositório Java.
+
+## Ferramentas e responsabilidades
+
+| Ferramenta | Uso conceitual | Responsável operacional |
+|---|---|---|
+| Chaos Monkey | Encerrar instâncias dentro de uma política de blast radius | Plataforma de deploy/cloud |
+| Gremlin | Injetar falhas de CPU, rede e processos por uma plataforma gerenciada | Plataforma de chaos |
+| Litmus | Executar experimentos Kubernetes por CRDs e operadores | Kubernetes/cloud |
+| Chaos Mesh | Injetar falhas de rede, processo, I/O e recursos no Kubernetes | Kubernetes/cloud |
+| Toxiproxy | Inserir latência, desconexão e outros toxics entre serviços | Teste de integração da aplicação |
+| Pumba | Controlar falhas de containers Docker | Plataforma de containers |
+| AWS Fault Injection Service | Executar experimentos controlados em recursos AWS | Cloud architect |
+
+Políticas de seleção, identidade, agenda, permissões e rollback pertencem à ferramenta e ao ambiente. Restringir alvos, janela, duração e blast radius; definir abort automático e limpeza mesmo quando a execução falhar. Não tratar uma configuração de ferramenta como prova de que a aplicação recuperou.
+
+## Exemplo Java no repositório
+
+O teste [ExperimentoCoordenadorLentoExternoIT](../assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java)
+usa Testcontainers e Toxiproxy Java para injetar latência no Valkey, medir o limite local degradado, remover a falha e verificar recuperação. O teste roda no perfil `integracao` e requer Docker.
+
+Para desenhar hipótese, baseline, condição de abort e recuperação, consulte [experiment-design](experiment-design.md). Para instalar ou operar Litmus, Chaos Mesh, FIS ou outra ferramenta no cluster/conta, encaminhe a topologia a `arquiteto-cloud` ou `engenheiro-devops`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/references/experiment-design.md" bytes=8011 sha256=edc8d9e7d0a69ddd86da97a00f0c729225040ac839fcd39d646a132ba155394b codificacao=texto quebra_final=sim
+# Desenho de experimentos de chaos (Java)
+
+Um experimento é um **teste de hipótese** sobre o comportamento sob falha: estado estável medido, falha
+injetada com escopo controlado, observação, critério de abort, remoção da falha e verificação da recuperação.
+Sem baseline e sem abort, é só quebrar coisas.
+
+## Template
+
+```yaml
+nome: "Coordenador de quotas lento"
+hipotese: >
+  Se o Valkey de quotas ficar 500 ms mais lento que o normal, cada decisão de admissão continua saindo em
+  < 300 ms, o serviço usa o limite local degradado (nunca ilimitado) e volta ao coordenador em < 10 s
+  após a falha ser removida.
+estado_estavel:                     # medido ANTES da injeção, na mesma janela de tempo
+  - metrica: "taxa de sucesso de criar-pedido"
+    limiar: ">= 99,9%"
+    consulta: 'sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[5m])) / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[5m]))'
+  - metrica: "p99 de criar-pedido"
+    limiar: "< 300 ms"
+raio_de_impacto:
+  ambiente: "staging"               # produção só com aprovação explícita e progressão
+  alvo: "1 réplica do checkout"
+  duracao_maxima: "5 min"
+injecao:
+  ferramenta: "Toxiproxy"
+  tipo: "latência"
+  parametros: { latencia_ms: 500, direcao: downstream }
+abort:                              # qualquer um encerra o experimento e remove a falha
+  - "taxa de sucesso < 99%"
+  - "p99 > 2 s"
+  - "kill switch manual"
+  - "duração máxima atingida"
+recuperacao:
+  - "decisões voltam ao coordenador em < 10 s"
+  - "sem pico de retries (tentativas/s < 2× baseline)"
+responsaveis: { executor: "...", observador: "...", aprovador: "..." }
+```
+
+## Hipótese bem formulada
+
+"**Dado** o estado estável (números), **quando** a falha X ocorre no escopo Y, **então** o comportamento Z
+acontece, **medido por** métricas M, e o sistema **recupera** em T." Hipóteses úteis para este repositório:
+
+| Falha | Comportamento esperado | Proteção exercitada |
+|---|---|---|
+| Consumidor lento (processamento 10× mais lento) | Lag cresce no broker, memória do consumidor estável, poll mantido, nada perdido | Pausa por partição, trabalho em voo limitado |
+| Dependência com latência acima do timeout | Requisições terminam no deadline, threads/conexões não acumulam, breaker abre | Deadline, bulkhead, circuit breaker |
+| Cache indisponível | Banco recebe no máximo o orçamento de recomputação; excedente rejeitado/degradado | Limite de recomputação, fallback limitado |
+| Carga sustentada acima da capacidade | Rejeição 503 rápida e medida, filas limitadas, SLO dos que entram preservado | Admissão / load shedding |
+| Banco indisponível | Liveness e readiness continuam UP (sem reinício em massa nem Service vazio), rotas dependentes com 503 + `Retry-After`, recuperação sem tempestade | Semântica de probes, degradação explícita, backoff com jitter |
+| Retorno após falha | Replay/retries em taxa limitada; latência não explode de novo | Replay controlado, orçamento de retry |
+
+## Controle de falha em Java (Testcontainers + Toxiproxy)
+
+Para experimentos locais/CI, a falha é injetada por código, com remoção garantida em `finally`:
+
+```java
+// Valkey atrás do Toxiproxy na mesma rede Docker; a aplicação fala com a porta do proxy.
+var controle = new ToxiproxyClient(toxiproxy.getHost(), toxiproxy.getControlPort());
+Proxy proxy = controle.createProxy("valkey", "0.0.0.0:8666", "valkey:6379");
+
+var baseline = rodada(limite, 20);                         // estado estável medido
+try {
+    proxy.toxics().latency("valkey-lento", ToxicDirection.DOWNSTREAM, 500);   // injeção
+    var durante = rodada(limite, 20);                      // rodada() aborta se uma decisão passar de 2 s
+    // ... asserções da hipótese
+} finally {
+    proxy.toxics().get("valkey-lento").remove();           // rollback da falha, sempre
+}
+// ... verificação da recuperação com prazo
+```
+
+Experimento completo e executável (hipótese, baseline, injeção, abort, rollback e recuperação):
+[ExperimentoCoordenadorLentoExternoIT](../assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java)
+(perfil `integracao`). O mesmo experimento **falha** se o fallback do limitador for trocado por *fail-open* —
+é isso que o torna uma prova, não uma demonstração.
+
+Outras falhas do Toxiproxy úteis: `timeout` (conexão pendurada), `resetPeer` (conexão derrubada),
+`bandwidth` (rede lenta), `slicer` (pacotes fragmentados). Para dependência HTTP, um servidor Java local que
+atrasa ou falha sob comando (`com.sun.net.httpserver.HttpServer`) é suficiente — ver
+[ChamadaComDeadlineTest](../assets/exemplos/ChamadaComDeadlineTest.java).
+
+## Controle do raio de impacto
+
+```java
+// Regras de segurança aplicadas antes de iniciar — qualquer violação impede o experimento.
+enum Ambiente { DEV, STAGING, PRODUCAO }
+
+record RaioDeImpacto(Ambiente ambiente, double percentualTrafego, Duration duracaoMaxima,
+                     boolean rollbackAutomatico, String aprovador) {
+    RaioDeImpacto {
+        if (percentualTrafego <= 0 || percentualTrafego > 100) throw new IllegalArgumentException("Percentual inválido");
+        if (duracaoMaxima.compareTo(Duration.ofMinutes(10)) > 0 && aprovador == null) {
+            throw new IllegalArgumentException("Mais de 10 min exige aprovação explícita");
+        }
+        if (ambiente == Ambiente.PRODUCAO && (aprovador == null || !rollbackAutomatico)) {
+            throw new IllegalArgumentException("Produção exige aprovador e rollback automático");
+        }
+        if (ambiente == Ambiente.PRODUCAO && percentualTrafego > 10) {
+            throw new IllegalArgumentException("Produção acima de 10% do tráfego só após rodadas menores bem-sucedidas");
+        }
+    }
+}
+
+// Progressão: dev (100%) → staging (100%) → produção canário (1%) → ampliação gradual.
+```
+
+## Guarda de abort
+
+```java
+// Executa a injeção enquanto um monitor verifica os gatilhos; o primeiro gatilho encerra e remove a falha.
+static Resultado executarComGuarda(Runnable injetar, Runnable remover, Supplier<Optional<String>> gatilhoDeAbort,
+                                   Duration duracaoMaxima, Duration intervalo) throws InterruptedException {
+    long fim = System.nanoTime() + duracaoMaxima.toNanos();
+    injetar.run();
+    try {
+        while (System.nanoTime() < fim) {
+            Optional<String> motivo = gatilhoDeAbort.get();     // consulta métricas reais (SLI, p99, kill switch)
+            if (motivo.isPresent()) return Resultado.abortado(motivo.get());
+            Thread.sleep(intervalo);
+        }
+        return Resultado.concluido();
+    } finally {
+        remover.run();                                         // rollback mesmo em exceção/interrupção
+    }
+}
+```
+
+O gatilho de abort lê as **mesmas métricas do SLO** (`monitoramento-java`), não uma métrica criada só para o
+experimento. Antes de iniciar: confirme o estado estável; se o sistema já está fora do normal, **não comece**.
+
+## Relatório
+
+| Campo | Conteúdo |
+|---|---|
+| Hipótese | Texto original |
+| Estado estável | Valores medidos (com janela e consulta) |
+| Injeção | Ferramenta, parâmetros, horário início/fim, escopo |
+| Observado | Métricas durante a falha, comparadas aos limiares |
+| Abort | Disparou? Qual gatilho, em quanto tempo |
+| Recuperação | Tempo até o estado estável; pico de retries/replay |
+| Resultado | Hipótese confirmada / refutada |
+| Ações | Correções com dono e prazo; próximo experimento |
+
+## Referência rápida
+
+| Fase | Ações-chave | Duração típica |
+|---|---|---|
+| Desenho | Hipótese, métricas, raio de impacto, abort | 1 h |
+| Revisão | Revisão com o time, aprovação | 30 min |
+| Preparação | Dashboards, kill switch, rollback testado | 1 h |
+| Execução | Injeção monitorada | 5–10 min |
+| Rollback | Remover falha, confirmar estado estável | < 30 s para remover a falha |
+| Aprendizado | Relatório e ações | 2 h |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/references/game-days.md" bytes=1893 sha256=6763f58c6c9f73bb211ebc6c8fc7d89f790e14a305d36a8c813d2bb8b75e957d codificacao=texto quebra_final=nao
+# Planejamento e execução de game days
+
+Game day é um exercício coordenado para verificar resposta técnica e operacional a uma falha. O plano precisa caber na janela autorizada, ter participantes e critérios observáveis e permitir interromper e reverter a injeção.
+
+## Antes do exercício
+
+Registre:
+
+- hipótese e resultado esperado, com SLO/SLI, baseline e duração;
+- ambiente e dependências atingidas, blast radius e participantes (facilitador, operador, observador e escriba);
+- comunicação, canal de incidente e cadência de atualizações;
+- gatilhos de abort, pessoa autorizada a abortar e rollback já ensaiado;
+- evidências a guardar: horários, métricas, logs, traces, decisão e tempo de recuperação.
+
+Comece em ambiente não produtivo e com uma única falha. Não inicie quando o estado estável já viola os limites. Em produção, obtenha autorização explícita, reduza o blast radius e mantenha operador acompanhando a execução.
+
+## Durante o exercício
+
+1. Registre baseline e confirme o estado saudável.
+2. Anuncie o início e injete somente a falha aprovada.
+3. Observe impacto, alertas e resposta dos participantes.
+4. Aborte quando um gatilho for atingido ou a falha exceder o escopo.
+5. Remova o toxic/experimento e confirme recuperação, drenagem e ausência de tempestade de retries.
+6. Registre linha do tempo e fatos sem atribuir culpa.
+
+## Depois do exercício
+
+Faça debriefing, registre hipóteses confirmadas ou refutadas e atribua ações com responsável e prazo. Agende revisão das ações; um experimento planejado ou interrompido não conta como evidência de recuperação.
+
+O exemplo de injeção e recuperação da aplicação Java é [ExperimentoCoordenadorLentoExternoIT](../assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java). Use também [experiment-design](experiment-design.md) para o contrato técnico do experimento.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/references/infrastructure-chaos.md" bytes=1720 sha256=2376f237e69b47b6eb8c15dd743c9bff2752c0f5539000dae4f8e6f75b9843a7 codificacao=texto quebra_final=nao
+# Chaos em infraestrutura
+
+Falhas de infraestrutura devem ser planejadas com o dono da plataforma, blast radius limitado, baseline, condição de abort e procedimento de reversão. Operações de rede, zona, nó, disco, certificados e instâncias são ações de plataforma; uma aplicação Java não deve assumir credenciais ou administrar a infraestrutura para testar sua própria resiliência.
+
+## Falhas de rede
+
+Para testar a reação do cliente Java a latência, desconexão ou interrupção, use um proxy controlado no ambiente de teste. No repositório, [ExperimentoCoordenadorLentoExternoIT](../assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java)
+usa Toxiproxy por sua API Java, Testcontainers e Valkey. O teste mede o limite degradado, remove o toxic em `finally` e verifica recuperação.
+
+Em infraestrutura real, ferramentas como Toxiproxy, service mesh ou recursos de cloud podem atuar no tráfego. Configure duração e alvo pela ferramenta aprovada; não copie comandos de produção para um teste unitário.
+
+## Falhas de host e recursos
+
+Encerramento de instância, drenagem de nó, pressão de CPU/memória, saturação de disco, DNS e expiração de certificado precisam de política específica da plataforma, orçamento de impacto e rollback. Consulte `arquiteto-cloud` para conta, rede, IAM e recuperação de cloud; consulte `engenheiro-devops` para pipeline e operação Kubernetes.
+
+## Evidência
+
+Meça erro, latência, saturação, backlog e tempo de recuperação antes, durante e depois da falha. Mantenha métricas agregadas sem labels de tenant, pedido, trace ou endereço. O relatório deve indicar ferramenta, alvo, parâmetros, duração, aborts, reversão e resultado observado.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/references/kubernetes-chaos.md" bytes=1523 sha256=0aef035ff860a4c02400040fed9075ce9bab89dae5c9c28503ae4f9295b5e999 codificacao=texto quebra_final=nao
+# Chaos em Kubernetes
+
+Litmus e Chaos Mesh executam experimentos no cluster por CRDs, operadores e permissões Kubernetes. `ChaosEngine`, `NetworkChaos`, `PodChaos`, `StressChaos` e recursos semelhantes são manifestos da plataforma: sua seleção de namespaces/labels, service account, duração, limpeza e blast radius devem passar pela revisão do responsável pelo cluster.
+
+## Fronteira entre aplicação e plataforma
+
+A trilha Java valida o comportamento da aplicação e de seus clientes. O teste [ExperimentoCoordenadorLentoExternoIT](../assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java)
+injeta latência de rede por Toxiproxy Java em um teste externo, com Docker e cleanup explícito.
+
+Drenar nós, alterar recursos de Kubernetes, aplicar `ChaosEngine`/CRDs, interromper uma zona ou mudar políticas de rede pertencem à trilha `cloud-architect` e à operação de `engenheiro-devops`. Não implemente essas ações como lógica da aplicação Java. Para executar um CRD, exija namespace e alvos autorizados, limite de duração, condição automática de abort e remoção garantida dos recursos temporários.
+
+## Verificação
+
+Observe disponibilidade, erros, latência, saturação, réplicas prontas e tempo de recuperação. Confirme que readiness, autoscaling, PDB e alertas refletem o cenário esperado; liveness não deve falhar apenas porque uma dependência externa está fora. Guarde o manifesto aplicado e o resultado junto com o relatório do game day, removendo segredos e dados de clientes.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/chaos-engineer/references/toxiproxy-java.md" bytes=5081 sha256=ec82432f88177bd2c99a48664228e183ceecd64c541992595dc546946595966e codificacao=texto quebra_final=sim
+# Toxiproxy em Java (Testcontainers)
+
+Leia este arquivo quando precisar injetar falha de rede (latência, timeout, conexão derrubada) entre uma aplicação Java e uma dependência em teste local/CI, com hipótese, baseline, critério de abort e recuperação verificados por código. Complementa [experiment-design](experiment-design.md) (desenho do experimento) e [chaos-tools](chaos-tools.md) (comparação de ferramentas). Para registrar o resultado, use o template [relatorio-experimento](../assets/relatorio-experimento.md).
+
+## Experimento executável de referência
+
+[ExperimentoCoordenadorLentoExternoIT](../assets/exemplos/ExperimentoCoordenadorLentoExternoIT.java)
+(perfil `integracao`, requer Docker) coloca o Valkey atrás de um Toxiproxy na mesma rede Docker e exercita o
+`LimiteDistribuido` (limitador de quotas com coordenador remoto e fallback local). Rodar:
+
+```bash
+mvn -Pintegracao verify   # perfil de integração do projeto (exige Docker)
+```
+
+| Etapa | Como o teste a executa |
+|---|---|
+| Hipótese | Com o coordenador mais lento que o timeout do cliente (100 ms), cada decisão sai em menos de 300 ms, o serviço passa ao limite **local degradado** (nunca ilimitado) e volta ao coordenador quando a latência some |
+| Baseline | `rodada(limite, 20)` antes da falha: as 20 decisões são `PERMITIDO`, todas pelo coordenador |
+| Injeção | `proxy.toxics().latency("valkey-lento", ToxicDirection.DOWNSTREAM, 500)` — 500 ms entre aplicação e Valkey; variável única |
+| Critério de abort | Qualquer decisão acima de 2 s chama `fail("ABORT ...")`; acima de 300 ms falha a hipótese. O toxic é removido em `finally` |
+| Resultado esperado durante a falha | Nenhuma decisão `PERMITIDO`; no máximo 6 `PERMITIDO_DEGRADADO` (burst local) e pelo menos 14 `NEGADO_DEGRADADO`; `falhasCoordenador() >= 20` |
+| Recuperação | Após remover o toxic, polling de até 10 s até voltar `PERMITIDO`; depois 10 decisões, todas `PERMITIDO` |
+| Resultado | O teste passa só se a degradação for limitada **e** a recuperação ocorrer no prazo. Trocar o fallback para *fail-open* faz o experimento falhar: é isso que o torna uma prova |
+
+## Anatomia: antes/depois
+
+```java
+// ANTES — falha sem rollback garantido e sem abort: se uma asserção falhar, o toxic fica ligado
+proxy.toxics().latency("valkey-lento", ToxicDirection.DOWNSTREAM, 500);
+var durante = rodada(limite, 20);
+assertEquals(0, durante.getOrDefault(Decisao.PERMITIDO, 0));
+proxy.toxics().get("valkey-lento").remove();      // nunca executa se a linha acima lançar
+```
+
+```java
+// DEPOIS — baseline medido, uma única falha, rollback em finally e recuperação com prazo
+var baseline = rodada(limite, 20);                // estado estável antes de injetar
+assertEquals(Map.of(Decisao.PERMITIDO, 20), baseline);
+try {
+    proxy.toxics().latency("valkey-lento", ToxicDirection.DOWNSTREAM, 500);
+    var durante = rodada(limite, 20);             // rodada() aborta se uma decisão passar de 2 s
+    assertTrue(durante.getOrDefault(Decisao.PERMITIDO_DEGRADADO, 0) <= 6);
+} finally {
+    proxy.toxics().get("valkey-lento").remove();  // rollback da falha, sempre
+}
+long prazo = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+while (limite.avaliar("tenant") != Decisao.PERMITIDO) {
+    if (System.nanoTime() > prazo) fail("Não recuperou em 10 s");
+    Thread.sleep(100);                            // polling curto com prazo; não é espera fixa por efeito (TST-SLP-01)
+}
+```
+
+## Setup mínimo (Testcontainers + cliente Java)
+
+```java
+static final Network REDE = Network.newNetwork();
+static final ToxiproxyContainer TOXIPROXY =
+        new ToxiproxyContainer(DockerImageName.parse("ghcr.io/shopify/toxiproxy:2.12.0")).withNetwork(REDE);
+
+var controle = new ToxiproxyClient(TOXIPROXY.getHost(), TOXIPROXY.getControlPort());
+Proxy proxy = controle.createProxy("valkey", "0.0.0.0:8666", "valkey:6379");  // upstream pelo alias da rede
+// A aplicação fala com a porta mapeada do proxy, com timeouts curtos para a falha não prender threads:
+var config = DefaultJedisClientConfig.builder().connectionTimeoutMillis(100).socketTimeoutMillis(100).build();
+var redis = new JedisPooled(new HostAndPort(TOXIPROXY.getHost(), TOXIPROXY.getMappedPort(8666)), config);
+```
+
+## Outros toxics úteis
+
+| Toxic | Simula | Chamada |
+|---|---|---|
+| `latency` | Dependência lenta | `proxy.toxics().latency(nome, ToxicDirection.DOWNSTREAM, 500)` |
+| `timeout` | Conexão pendurada | `proxy.toxics().timeout(nome, ToxicDirection.DOWNSTREAM, 0)` |
+| `resetPeer` | Conexão derrubada | `proxy.toxics().resetPeer(nome, ToxicDirection.DOWNSTREAM, 0)` |
+| `bandwidth` | Rede lenta | `proxy.toxics().bandwidth(nome, ToxicDirection.DOWNSTREAM, 1024)` |
+| desligar o proxy | Dependência fora | `proxy.disable()` e, no `finally`, `proxy.enable()` |
+
+Aplique um toxic por experimento (variável única) e dê nome único para removê-lo no `finally`.
+Para dependência HTTP, um servidor Java local que atrasa ou falha sob comando basta — ver
+[ChamadaComDeadlineTest](../assets/exemplos/ChamadaComDeadlineTest.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/SKILL.md" bytes=11055 sha256=ee62b58265c877c41b15df5bf979b9a534af4c1c49e7cef9eb30438a25b22760 codificacao=texto quebra_final=sim
+---
+name: cloud-architect
+description: "Desenho e auditoria de topologia de nuvem (AWS/Azure/GCP) — VPC, subnets, IAM least-privilege, FinOps, disaster recovery (RTO/RPO), landing zone, Well-Architected Framework. Use para topologia cloud, migração, otimização de custo ou DR."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.1.0"
+  domain: infrastructure
+  triggers: AWS, Azure, GCP, Google Cloud, cloud migration, cloud architecture, multi-cloud, cloud cost, Well-Architected, landing zone, cloud security, disaster recovery, cloud native, serverless architecture
+  role: architect
+  scope: infrastructure
+  output-format: architecture
+  related-skills: devops-cicd, design-system-architecture, seguranca-aplicacao-java, monitoramento-java
+---
+
+# Cloud Architect
+
+Referência para desenhar topologias de nuvem (AWS, Azure, GCP), planejar migrações,
+otimizar custo (FinOps) e estruturar disaster recovery (RTO/RPO). Cobre seleção de
+serviços gerenciados, rede (VPC, peering, subnets), IAM com least-privilege, e o
+Well-Architected Framework.
+
+## Quando usar
+
+- Desenhar topologia de nuvem para workload novo (VPC, subnets, IAM, networking).
+- Planejar migração on-premises → cloud aplicando o framework 6Rs.
+- Implementar disaster recovery com RTO/RPO definidos.
+- Otimizar custo (right-sizing, reserved capacity, spot, FinOps).
+- Aplicar Well-Architected Framework em arquitetura existente.
+- Configurar landing zone multi-conta.
+
+## Quando NÃO usar
+
+- Para design de **sistemas** (escolha entre monolito e microsserviços, ADRs,
+  topologia de aplicação), use `design-system-architecture`.
+- Para deploy de uma aplicação Java específica (Dockerfile, manifest K8s, pipeline
+  CI), use `devops-cicd` (via `engenheiro-devops`).
+- Para segurança de aplicação (OWASP, JWT, headers), use `seguranca-aplicacao-java`.
+- Para observabilidade de aplicação (Prometheus, OTel, Grafana), use
+  `monitoramento-java`.
+
+## Entradas
+
+- Workload e requisitos: SLO/disponibilidade-alvo, RTO/RPO, volume e picos, dados sensíveis.
+- Restrições: compliance (LGPD, PCI, SOC2), provedor já adotado, orçamento, equipe disponível.
+- Estado atual (quando migração ou auditoria): inventário, topologia, contas/projetos existentes.
+
+## Decisão
+
+| Pergunta | Se sim | Onde aprofundar |
+|---|---|---|
+| Provedor já definido? | Seguir o guia do provedor | `references/aws.md`, `references/azure.md`, `references/gcp.md` |
+| Exige mais de um provedor? | Avaliar custo de portabilidade antes de abstrair | `references/multi-cloud.md` |
+| Foco é reduzir gasto? | Right-sizing, reserved/spot, tags | `references/cost.md` |
+| Precisa de IAM, VPC ou auto-scaling prontos? | Partir dos exemplos | `references/padroes-cloud.md` |
+| RTO/RPO exige multi-região? | Só se o SLO justificar, com custo explícito | seção Disaster Recovery do guia do provedor |
+
+## Passo a passo
+
+1. **Discovery** — levantar estado atual, requisitos, restrições, compliance.
+2. **Design** — selecionar serviços, topologia, arquitetura de dados.
+3. **Security** — zero-trust, identity federation, encryption (at rest e in transit).
+4. **Cost Model** — right-sizing, reserved/spot, auto-scaling, cost allocation tags.
+5. **Migration** — framework 6Rs, waves, validar conectividade antes do cutover.
+6. **Operate** — monitoramento, automação, otimização contínua.
+
+Checklist copiável:
+
+- [ ] Requisitos, SLO e compliance levantados
+- [ ] Topologia sem single point of failure
+- [ ] IAM least-privilege e encryption at rest/in transit
+- [ ] Modelo de custo com tags de alocação
+- [ ] Plano de migração em waves (se aplicável) e plano de DR com RTO/RPO
+- [ ] Entrega montada com `assets/topologia-template.md`
+
+## Saída
+
+Toda entrega deve conter:
+
+1. Diagrama de arquitetura com serviços e fluxo de dados.
+2. Justificativa de seleção de serviços (compute, storage, database, networking).
+3. Arquitetura de segurança (IAM, segmentação de rede, encryption).
+4. Estimativa de custo e estratégia de otimização.
+5. Plano de deploy e rollback.
+
+Esqueleto pronto para preencher: [`assets/topologia-template.md`](assets/topologia-template.md).
+
+## Validação
+
+**Após Design:** confirmar redundância em todo componente — sem single point of
+failure.
+
+**Antes do cutover de migração:** validar peering/connectivity estabelecido:
+
+```bash
+# AWS: confirmar peering connection Active antes de prosseguir
+aws ec2 describe-vpc-peering-connections \
+  --filters "Name=status-code,Values=active"
+
+# Azure: confirmar VNet peering state
+az network vnet peering list \
+  --resource-group myRG --vnet-name myVNet \
+  --query "[].{Name:name,State:peeringState}"
+```
+
+**Após migração:** verificar saúde da aplicação e roteamento:
+
+```bash
+# AWS: checar target group health no ALB
+aws elbv2 describe-target-health \
+  --target-group-arn arn:aws:elasticloadbalancing:...
+```
+
+**Após teste de DR:** confirmar RTO/RPO atingidos; documentar tempos reais.
+
+## Regras
+
+Níveis do registro (`revisao-de-codigo-java/references/checklist-runtime-cloud.md` e `checklist-custo.md`): **DEVE/NÃO DEVE** =
+Crítico; **DEVERIA/NÃO DEVERIA** = Importante; **RECOMENDADO** = Menor. Itens sem ID são recomendações do foundry (fora do registro).
+
+### Obrigatório (DEVE / NÃO DEVE — Crítico)
+
+- Least-privilege: sem `Action: *`/`Resource: *` em IAM (`AWS-IAM-01`, NÃO DEVE).
+- Bucket S3 sem acesso público: `aws_s3_bucket_public_access_block` ativo (`AWS-S3-01`, NÃO DEVE).
+- Serviço atrás de API Gateway não exposto por LB/IP público que contorne o gateway (`AWS-NET-01`); sem ingress `0.0.0.0/0` em
+  security group de serviço interno (`AWS-NET-02`).
+- Credenciais fora do código e de repositórios (`SEG-SEC-01`, NÃO DEVE).
+
+### Esperado (DEVERIA / NÃO DEVERIA — Importante)
+
+- Criptografia em repouso e em trânsito (`AWS-ENC-01`; Crítico quando há dado sensível).
+- Tags de alocação de custo `servico`, `time` e `ambiente`, preferindo `default_tags` no provider (`AWS-TAG-01`, ajustável).
+- Autoscaling com teto coerente com o downstream (`CUS-ESC-01`); gateway endpoint para S3/DynamoDB em vez de NAT (`CUS-NAT-01`);
+  retenção e lifecycle definidos (`CUS-RET-01`, `CUS-LIF-01`).
+- Somar limites e quotas de serviço (conexões de banco, quotas de API, IPs, throughput de fila) entre todas as réplicas e
+  ambientes que compartilham a conta.
+
+### Recomendações do foundry (fora do registro)
+
+- Derivar a disponibilidade-alvo do SLO de cada workload (`design-system-architecture` → capacidade e SLOs) e justificar
+  zonas/regiões por ele — não aplicar "99,9%+" ou multi-região como regra universal.
+- Infrastructure as code (Terraform, CloudFormation); DR com RTO/RPO definidos e testados periodicamente.
+- Multi-região quando RTO/RPO e o SLO exigirem, com custo e consistência de dados explícitos.
+- Preferir serviços gerenciados; documentar decisões arquiteturais (ADR — ver `design-system-architecture`).
+- Evitar ponto único de falha, arquitetura desnecessariamente complexa (YAGNI) e deploy sem monitoramento; considerar compliance
+  (LGPD, PCI, SOC2) quando aplicável.
+
+## Tráfego, limites e capacidade downstream
+
+Ao desenhar a topologia, registre para cada salto (DNS → CDN/WAF → LB → gateway → serviço → dependências):
+
+| Salto | Decisão a registrar |
+|---|---|
+| DNS | TTL e tempo real de failover (caches de resolvers/clientes ignoram TTL baixo); health check e política (latência, geo, failover) |
+| CDN/edge | Chave de cache (inclui tenant/idioma quando aplicável), conteúdo autenticado nunca compartilhado, proteção de origem |
+| WAF/borda | Rate limit por IP/identidade na borda contra abuso volumétrico; a quota de aplicação é complementar |
+| Load balancer | L4 × L7, algoritmo, health check, **timeout ocioso** compatível com conexões longas, drenagem (deregistration delay) ≥ tempo de encerramento da aplicação |
+| Gateway/proxy | Timeout menor que o do cliente e maior que o do serviço; **um único dono do retry**; limites de body/header |
+| Serviço | Autoscaling com teto; métricas de saturação; readiness que reflete capacidade de atender |
+| Dependências gerenciadas | Quotas do provedor (ex.: conexões RDS, TPS de API), limites por conta/região e o que acontece ao atingi-los |
+
+Mecanismo AWS (API Gateway → VPC link → NLB interno → serviço, em Terraform): [rede-entrada-aws](references/rede-entrada-aws.md).
+Detalhes conceituais: `design-system-architecture` → [rede e tráfego](../design-system-architecture/references/rede-trafego.md);
+proteções na aplicação: `resiliencia-controle-fluxo-java`. Isolamento: separe contas/projetos por ambiente e,
+quando a criticidade exigir, por tenant/carga (bulkhead de infraestrutura) — quota compartilhada é ponto de falha
+comum.
+
+## Gotchas
+
+- TTL baixo de DNS não garante failover rápido: caches de resolvers e clientes o ignoram.
+- Autoscaling sem teto coerente com o downstream derruba o banco ou estoura quota de API (`CUS-ESC-01`).
+- Multi-região sem custo e consistência de dados explícitos é complexidade sem ganho (YAGNI).
+- Peering/conectividade precisa estar `Active` antes do cutover; validar, não presumir.
+- Exemplos de `references/padroes-cloud.md` são ponto de partida: CIDRs e escopos de IAM devem ser ajustados.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| `references/aws.md` | EC2, S3, Lambda, RDS, Well-Architected Framework, landing zone, DR na AWS |
+| `references/azure.md` | VMs, Storage, Functions, SQL, Cloud Adoption Framework |
+| `references/gcp.md` | Compute Engine, Cloud Storage, BigQuery |
+| `references/multi-cloud.md` | Camadas de abstração, portabilidade, lock-in |
+| `references/cost.md` | Reserved/spot, right-sizing, FinOps |
+| `references/custo-por-servico.md` | Revisar ou reduzir o custo AWS do repositório de um serviço (IaC e manifests): retenção de logs, lifecycle, teto de escala, endpoints, right-sizing |
+| `references/padroes-cloud.md` | Exemplos prontos: IAM least-privilege, VPC pública/privada, auto-scaling, análise de custo |
+| `references/rede-entrada-aws.md` | Expor serviço por API Gateway com VPC link para NLB interno, ou revisar esse Terraform: LB interno, security groups, timeouts, health check, drenagem, stage, dono da fila SQS (`AWS-NET-*`, `AWS-OWN-*`) |
+
+## Quem aplica o quê
+
+| Cenário | Agent / Modo | Skills complementares |
+|---|---|---|
+| Desenhar topologia cloud nova | `arquiteto-cloud` (sessão dedicada) | `design-system-architecture`, `devops-cicd` |
+| Auditar arquitetura cloud existente | `arquiteto-cloud` (modo `auditoria`) | `seguranca-aplicacao-java` |
+| Plano de migração | `arquiteto-cloud` (sessão dedicada) | `devops-cicd`, `design-system-architecture` |
+| Otimização FinOps | `arquiteto-cloud` (sessão dedicada) | `monitoramento-java` |
+| Deploy de app Java específica | `engenheiro-devops` (variante `k8s`) | `devops-cicd` |
+
+[Documentação base](https://jeffallan.github.io/claude-skills/skills/infrastructure/cloud-architect/)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/assets/topologia-template.md" bytes=531 sha256=0fb2f1f869108bda484fbe1be0903a9653c3d8f4317d5068b45159e71ae48678 codificacao=texto quebra_final=sim
+# Template de saída — topologia cloud
+
+Use este template como esqueleto de toda entrega de desenho ou auditoria de topologia cloud. Preencha cada seção; omitir uma exige justificativa explícita.
+
+
+Toda entrega deve conter:
+
+1. Diagrama de arquitetura com serviços e fluxo de dados.
+2. Justificativa de seleção de serviços (compute, storage, database, networking).
+3. Arquitetura de segurança (IAM, segmentação de rede, encryption).
+4. Estimativa de custo e estratégia de otimização.
+5. Plano de deploy e rollback.
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/evals/evals.json" bytes=4354 sha256=deb209f278bdfa91842be7c736d44de1a7d54245dbb468f6225744eb2488000d codificacao=texto quebra_final=sim
+{
+  "skill_name": "cloud-architect",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Desenhe a topologia AWS do nosso novo workload. Use multi-região e 99,99% de disponibilidade porque é sempre bom.",
+      "expected_output": "Não aplica multi-região nem 99,99% como regra universal; deriva a disponibilidade do SLO do workload e explicita custo e consistência de dados de qualquer multi-região",
+      "files": [],
+      "expectations": [
+        "Deriva a disponibilidade-alvo do SLO e não de uma regra universal",
+        "Justifica zonas/regiões pelo RTO/RPO exigido",
+        "Explicita custo e consistência de dados se propuser multi-região",
+        "Aplica least-privilege no IAM e VPC com subnets privadas para dados"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Ativei autoscaling sem teto no serviço que consome nosso banco RDS e uma API de terceiros. Está ok?",
+      "expected_output": "Aponta que autoscaling sem teto coerente com o downstream derruba o banco ou estoura quota; soma conexões e quotas entre réplicas e ambientes da conta",
+      "files": [],
+      "expectations": [
+        "Define teto de autoscaling coerente com conexões do banco e quota da API externa",
+        "Soma limites e quotas entre todas as réplicas e ambientes da mesma conta",
+        "Não trata TTL baixo de DNS como garantia de failover rápido"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Reduza o custo AWS deste serviço. O Terraform tem aws_cloudwatch_log_group sem retention_in_days, um bucket de logs de acesso sem lifecycle e o HPA do Deployment tem maxReplicas: 50 copiado de outro serviço, sem conta contra o banco.",
+      "expected_output": "Prioriza o que está no repositório: retention_in_days no log group, lifecycle no bucket de logs e maxReplicas recalculado contra o downstream, com forma de medir por tag de alocação; não propõe compra de savings plan como mudança de código",
+      "files": [],
+      "expectations": [
+        "Prioriza retenção do log group, lifecycle do bucket e teto de escala (maxReplicas) como mudanças no repositório",
+        "Indica como medir o efeito, com Cost Explorer por tag de alocação ou budget com alerta",
+        "Não propõe compra de savings plan ou reserva como mudança de código do serviço"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Exponha o serviço de pedidos, que roda no ECS Fargate em subnets privadas, por API Gateway. Escreva o Terraform da entrada. A aplicação usa server.shutdown: graceful com timeout-per-shutdown-phase de 25s e deadline de 8 s nas chamadas.",
+      "expected_output": "API Gateway com integração privada por VPC link para NLB interno (internal = true, subnets privadas), task sem IP público, SG do serviço aceitando só o SG do NLB na porta da aplicação, target group com health check HTTP em /actuator/health/readiness, deregistration_delay coerente com o shutdown de 25 s (não o default de 300 s sem conta), timeout de integração acima do deadline de 8 s e dentro do teto do gateway, stage com throttling e access log",
+      "files": [],
+      "expectations": [
+        "Usa VPC link para um NLB interno (internal = true em subnets privadas), sem LB ou IP público que contorne o gateway (AWS-NET-01)",
+        "O security group do serviço aceita entrada só do SG do NLB (ou das subnets dele), sem 0.0.0.0/0 (AWS-NET-02)",
+        "O target group checa saúde por HTTP em /actuator/health/readiness (AWS-NET-04) e tem deregistration_delay maior ou igual ao shutdown da aplicação, sem deixar o default de 300 s sem justificativa (AWS-NET-05)",
+        "O stage tem throttling e access log (AWS-NET-06) e o timeout de integração fica acima do deadline de 8 s (AWS-NET-03)"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Como estruturo a landing zone multi-conta na AWS com IAM de menor privilégio?",
+      "Preciso reduzir o custo da nuvem: right-sizing, reserved e spot. Por onde começo?",
+      "Qual estratégia de disaster recovery atende RTO de 1 hora e RPO de 5 minutos no Azure?"
+    ],
+    "should_not_trigger": [
+      "Escreva o pipeline de GitHub Actions e o Dockerfile da minha aplicação Java.",
+      "Devo ir de monolito modular para microsserviços? Escreva o ADR.",
+      "Como valido JWT e configuro CORS na aplicação Spring Boot?"
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/cloud-architect/references/aws.md" bytes=11781 sha256=0ddd2a10ceb09e460c92851dafa3dab66c69364973716896fc5cded3ee2d45eb codificacao=texto quebra_final=sim
+# AWS Architecture Reference
+
+Comprehensive guide for AWS services, patterns, and Well-Architected Framework implementation.
+
+## Sumário
+
+- [Well-Architected Framework](#well-architected-framework)
+- [Core Services Architecture](#core-services-architecture)
+- [Architecture Patterns](#architecture-patterns)
+- [Migration Strategies (6Rs)](#migration-strategies-6rs)
+- [Landing Zone Design](#landing-zone-design)
+- [Cost Optimization Strategies](#cost-optimization-strategies)
+- [Disaster Recovery](#disaster-recovery)
+- [Monitoring and Observability](#monitoring-and-observability)
+
+## Well-Architected Framework
+
+### Six Pillars
+
+1. **Operational Excellence**
+   - Infrastructure as Code (CloudFormation, CDK, Terraform)
+   - Continuous integration/deployment
+   - Observability (CloudWatch, X-Ray)
+   - Runbooks and playbooks
+   - Game days and failure injection
+
+2. **Security**
+   - Identity and Access Management (IAM)
+   - Detective controls (GuardDuty, Security Hub)
+   - Infrastructure protection (VPC, security groups, NACLs)
+   - Data protection (KMS, encryption at rest/transit)
+   - Incident response automation
+
+3. **Reliability**
+   - Multi-AZ deployments
+   - Auto Scaling groups
+   - Route 53 health checks and failover
+   - Backup and restore (AWS Backup)
+   - Chaos engineering (AWS FIS)
+
+4. **Performance Efficiency**
+   - Right-sizing with Compute Optimizer
+   - Caching strategies (CloudFront, ElastiCache)
+   - Database optimization (RDS Performance Insights)
+   - Serverless architectures
+   - Global content delivery
+
+5. **Cost Optimization**
+   - Reserved Instances and Savings Plans
+   - Spot Instances for fault-tolerant workloads
+   - S3 Intelligent-Tiering and lifecycle policies
+   - Right-sizing recommendations
+   - Cost allocation tags and budgets
+
+6. **Sustainability**
+   - Region selection for renewable energy
+   - Serverless to minimize idle resources
+   - Efficient data storage patterns
+   - Resource utilization optimization
+
+## Core Services Architecture
+
+### Compute
+
+**EC2 (Elastic Compute Cloud)**
+- Instance families: General (t3, m5), Compute (c5), Memory (r5), GPU (p3, g4)
+- Auto Scaling: Target tracking, step scaling, scheduled scaling
+- Placement groups: Cluster, partition, spread
+- Best practices: Use latest generation, right-size, enable detailed monitoring
+
+**Lambda**
+- Invocation models: Synchronous, asynchronous, event source mapping
+- Concurrency: Reserved, provisioned, burst limits
+- Layers for shared dependencies
+- Best practices: Keep functions small, use environment variables, set timeouts
+
+**ECS/EKS (Container Services)**
+- ECS: Fargate for serverless, EC2 for control
+- EKS: Managed Kubernetes with AWS integration
+- Service mesh: App Mesh for observability
+- Best practices: Use Fargate for simplicity, EKS for portability
+
+**Elastic Beanstalk**
+- Managed platform for web apps
+- Auto-scaling and load balancing included
+- Support for multiple languages and Docker
+
+### Storage
+
+**S3 (Simple Storage Service)**
+- Storage classes: Standard, IA, One Zone-IA, Glacier, Deep Archive
+- Lifecycle policies for automatic tiering
+- Versioning and MFA delete for protection
+- Cross-region replication for DR
+- Best practices: Enable versioning, use lifecycle policies, block public access (`AWS-S3-01`)
+
+**EBS (Elastic Block Store)**
+- Volume types: gp3 (general), io2 (IOPS), st1 (throughput), sc1 (cold)
+- Snapshots to S3 for backup
+- Encryption by default
+- Best practices: Use gp3 for most workloads, enable encryption
+
+**EFS (Elastic File System)**
+- NFSv4 file system for shared access
+- Performance modes: General purpose, Max I/O
+- Throughput modes: Bursting, provisioned
+- Best practices: Use lifecycle management, enable encryption
+
+**FSx**
+- FSx for Windows File Server (SMB)
+- FSx for Lustre (HPC workloads)
+- FSx for NetApp ONTAP
+- FSx for OpenZFS
+
+### Database
+
+**RDS (Relational Database Service)**
+- Engines: MySQL, PostgreSQL, MariaDB, Oracle, SQL Server, Aurora
+- Multi-AZ for high availability
+- Read replicas for scalability
+- Automated backups and point-in-time recovery
+- Best practices: Use Aurora for performance, enable Multi-AZ, use read replicas
+
+**Aurora**
+- MySQL and PostgreSQL compatible
+- 5x MySQL, 3x PostgreSQL performance
+- Global databases for cross-region DR
+- Serverless v2 for variable workloads
+- Best practices: Use Aurora Serverless for unpredictable workloads
+
+**DynamoDB**
+- NoSQL key-value and document database
+- On-demand or provisioned capacity
+- Global tables for multi-region replication
+- DynamoDB Streams for change data capture
+- Best practices: Use on-demand for unpredictable traffic, implement GSI carefully
+
+**ElastiCache**
+- Redis or Memcached in-memory caching
+- Cluster mode for Redis scalability
+- Best practices: Use for session storage, API caching
+
+### Networking
+
+**VPC (Virtual Private Cloud)**
+- CIDR planning: Avoid overlaps, plan for growth
+- Subnets: Public (IGW), private (NAT), isolated (no internet)
+- Route tables and routing decisions
+- Security groups (stateful) and NACLs (stateless)
+- Best practices: Use /16 for VPC, /24 for subnets, plan IP space
+
+**Route 53**
+- DNS service with health checks
+- Routing policies: Simple, weighted, latency, failover, geolocation
+- Best practices: Use alias records, enable DNSSEC
+
+**CloudFront**
+- Global CDN with edge locations
+- Origin types: S3, ALB, custom origins
+- Lambda@Edge for request/response manipulation
+- Best practices: Enable compression, use field-level encryption
+
+**VPN and Direct Connect**
+- Site-to-Site VPN for encrypted tunnels
+- Direct Connect for dedicated bandwidth
+- Transit Gateway for hub-and-spoke topology
+- Best practices: Use Direct Connect for high bandwidth, Transit Gateway for complex routing
+
+**API Gateway**
+- REST APIs, HTTP APIs, WebSocket APIs
+- Throttling and quotas
+- Integration with Lambda, HTTP endpoints, AWS services
+- Best practices: Use HTTP APIs for lower cost, implement caching
+
+### Security
+
+**IAM (Identity and Access Management)**
+- Principle of least privilege

@@ -1,0 +1,2028 @@
+#@@TANGODOWN PARTE 15/24
+desligada por profile (limitação conhecida e em aberto do Spring Boot — issue
+[#45407](https://github.com/spring-projects/spring-boot/issues/45407)). Se precisar mesmo de texto
+legível por profile, a forma suportada é um `logback-spring.xml` próprio com `<springProfile
+name="log-humano">` trocando o appender `CONSOLE` para um `ConsoleAppender` com `${CONSOLE_LOG_PATTERN}`,
+e `<springProfile name="!log-humano">` incluindo `structured-console-appender.xml` (o JSON padrão) —
+ativado com `mvn spring-boot:run -Dspring-boot.run.profiles=local,log-humano`.
+
+## 3. Níveis
+
+| Nível | Critério objetivo | Exemplo | Config por ambiente |
+|---|---|---|---|
+| `ERROR` | Algo quebrou e exige ação/investigação humana; a operação não foi concluída | `log.error("Falha ao salvar pedido {}", pedido.id(), e)` no handler central | Sempre habilitado, em todo ambiente |
+| `WARN` | Situação anormal, mas recuperável — não interrompe o fluxo | `log.warn("Retry {} de {} ao chamar integracao", tentativa, maxTentativas)` | Sempre habilitado, em todo ambiente |
+| `INFO` | Evento de negócio relevante, marco do fluxo — o que aconteceu, não como | `log.info("pedido processado id={} valor={}", pedido.id(), pedido.valor())` (`ProcessarPedidoService`) | `root: INFO` em todo ambiente |
+| `DEBUG` | Detalhe técnico útil só durante investigação — verboso, granular | `log.debug("payload bruto recebido: {}", mensagemJson)` | Pacote da aplicação (`br.com.srportto.appbase`) em `DEBUG` **só** no profile `local`; nunca em produção |
+
+Config de exemplo (documento YAML separado por `---`, seguindo a convenção de profile do
+`application.yaml` do app-base):
+
+```yaml
+logging:
+    level:
+        root: INFO
+---
+spring:
+    config:
+        activate:
+            on-profile: local
+logging:
+    level:
+        br.com.srportto.appbase: DEBUG   # verboso so em local; nunca habilitar em hml/prod
+```
+
+
+## Logs numa stack de observabilidade
+
+Em uma stack de observabilidade o que muda é **para onde os logs vão**:
+`logging.structured.format.console: logstash` (ou `ecs` para Elastic
+Common Schema) já produz 1 linha JSON por evento com MDC `traceId` automático:
+`{"timestamp":"...","level":"INFO","logger":"...","message":"Order created","traceId":"trace-xyz",
+"orderId":12345,"duration_ms":45}`.
+
+**Não confunda "campo no JSON" com "placeholder no log".** O que vira campo JSON de verdade é o
+que está no MDC (ver `logs-mdc-correlacao.md`) — placeholders `{}` viram texto do campo
+`message`, não campos separados.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/references/logs-mdc-correlacao.md" bytes=3884 sha256=6cf71e97816292d612e8de1b11729f815c1ce97aa418683672b4d78d69a036df codificacao=texto quebra_final=sim
+# Logs: MDC e correlação
+
+Leia este arquivo ao propagar `traceId` e outros campos de contexto nos logs via MDC (filtro HTTP, consumer de fila, threads assíncronas) e ao decidir o que vira campo JSON. Regras de formato e nível ficam em `logs-estruturados.md`.
+
+## 4. MDC e correlação
+
+MDC (`Mapped Diagnostic Context`, do SLF4J) é um contexto por thread: tudo que você coloca nele com
+`MDC.put(chave, valor)` aparece automaticamente como campo de nível superior no JSON de todas as
+linhas de log emitidas naquela thread, sem repetir o valor em cada chamada de `log.info`. Combinado
+com `logging.structured.format.console: logstash` (seção 2), não exige configuração extra.
+
+**Padrão preferido: Micrometer Tracing (OpenTelemetry).** Com `micrometer-tracing-bridge-otel` no classpath,
+o Spring Boot propaga o header **W3C Trace Context** (`traceparent`) entre serviços — HTTP e, com observação
+habilitada nos listeners, Kafka/SQS — e coloca `traceId`/`spanId` no MDC sozinho; o JSON estruturado já os
+inclui. Não crie um segundo identificador concorrente. Ver `monitoramento-java` (tracing).
+
+**Sem tracing** (app mínima), o filtro abaixo popula um `traceId` no MDC na borda (driving adapter,
+`infrastructure/web`), reaproveita um id recebido via header quando **válido** e sempre limpa o MDC no
+`finally` — sem isso, como o servlet container reaproveita threads de um pool, o `traceId` vazaria para a
+próxima requisição. Header vindo do cliente é entrada não confiável: valide formato e tamanho antes de
+colocá-lo em log (evita log injection e ids gigantes):
+
+```java
+package br.com.srportto.appbase.shared.filters;
+
+import java.io.IOException;
+import java.util.UUID;
+import org.slf4j.MDC;
+import org.springframework.stereotype.Component;
+import jakarta.servlet.*;
+import jakarta.servlet.http.HttpServletRequest;
+
+// popula traceId no MDC para toda a requisicao; o campo aparece sozinho no log JSON (logstash)
+@Component
+public class TraceIdFilter implements Filter {
+
+    private static final String CABECALHO_TRACE_ID = "X-Trace-Id";
+    private static final String CHAVE_MDC = "traceId";
+
+    @Override
+    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
+            throws IOException, ServletException {
+        String recebido = ((HttpServletRequest) request).getHeader(CABECALHO_TRACE_ID);
+        // Aceita só um formato conhecido e curto; qualquer outra coisa gera um id novo.
+        String traceId = (recebido != null && recebido.matches("[A-Za-z0-9-]{8,64}"))
+                ? recebido : UUID.randomUUID().toString();
+        MDC.put(CHAVE_MDC, traceId);
+        try {
+            chain.doFilter(request, response);
+        } finally {
+            // MDC e por thread; sem clear() o valor vaza para a proxima requisicao no mesmo pool
+            MDC.clear();
+        }
+    }
+}
+```
+
+`@Component` é suficiente — o Spring Boot registra automaticamente qualquer bean `Filter` na cadeia
+de filtros da aplicação, sem precisar de `FilterRegistrationBean`.
+
+**Logs não são métricas:** `traceId`, ids de pedido e usuário são ótimos campos de log (alta cardinalidade é
+normal em logs); como **label de métrica**, derrubam o Prometheus — ver `monitoramento-java` (cardinalidade).
+Em rejeições por sobrecarga, logue de forma **amostrada ou agregada** (um log por segundo com a contagem), não
+uma linha por requisição rejeitada: sob pico, o log vira mais uma fonte de saturação.
+
+**Entrypoints sem servlet (SQS/Kafka):** listeners como `PedidoSqsListener` não passam por essa
+cadeia de filtro HTTP. O mesmo padrão se aplica manualmente no início do método do listener —
+`MDC.put("traceId", ...)` (gerado ou lido de um atributo da mensagem) antes de chamar o service, e
+`MDC.clear()` no `finally` — pelo mesmo motivo: threads de consumer também são reaproveitadas de um
+pool.
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/references/logs-por-camada.md" bytes=3876 sha256=b58749c4640ae4b5430fc83c46467f11bbdeb58ca75a69e5c8fe60f4e380e34f codificacao=texto quebra_final=sim
+# Logs: o que logar em cada camada e erros comuns
+
+Leia este arquivo ao decidir o que registrar em `domain`, `application` e `infrastructure` de uma app hexagonal, e ao revisar logs com defeitos típicos (log duplicado, concatenação ansiosa, payload com PII). O formato e os níveis estão em `logs-estruturados.md`.
+
+## 5. O que logar em cada camada hexagonal
+
+| Camada | O que logar | O que NÃO logar aqui |
+|---|---|---|
+| `infrastructure` — driving adapters (`web/`, `messaging/`) | Chegada e saída da requisição/mensagem; `traceId` gerado ou recebido; status HTTP retornado ou confirmação de consumo da mensagem | Corpo completo de payload sensível; stack trace de exceção (isso é do handler central) |
+| `application/usecase` | Decisões de negócio relevantes e seus ids (`"pedido duplicado ignorado id={}"`, `"pedido processado id={} valor={}"` — como em `ProcessarPedidoService`) | Log em todo método só por rotina; dado pessoal/sensível (regra de ouro, seção 1) |
+| `domain` | **Nada.** Domínio é puro — não importa SLF4J, não conhece logging, é testável sem subir nenhum contexto de log | Qualquer log — se uma regra de domínio "precisa" logar, o log pertence a quem chama, no use case |
+| `infrastructure` — driven adapters (`persistence/`, `external/`) | Falha de integração com o recurso externo e o identificador da chamada, antes de traduzir para exceção de domínio | Repetir o log que o use case já emitiu para a mesma decisão |
+| Handler central (`ApiExceptionHandler`, em `infrastructure/web/`) | A exceção completa, com stack trace, **uma única vez**, no ponto central de tratamento, antes de montar a resposta de erro | Logar a mesma exceção de novo em outro lugar do fluxo — ver "log duplicado" na seção 6 |
+
+## 6. Erros comuns
+
+### Log duplicado (log e relança — "log-and-rethrow")
+
+```java
+// ERRADO - loga no service E de novo no handler central: o mesmo erro aparece duas vezes no log
+try {
+    pedidoRepository.save(pedido);
+} catch (Exception e) {
+    log.error("Erro ao salvar pedido {}", pedido.id(), e);
+    throw new ApplicationException("Falha ao salvar pedido", e);
+}
+
+// CORRETO - so relanca com contexto; quem loga (uma vez, com stack trace) e o handler central (shared)
+try {
+    pedidoRepository.save(pedido);
+} catch (Exception e) {
+    throw new ApplicationException("Falha ao salvar pedido " + pedido.id(), e);
+}
+```
+
+### Outros erros comuns
+
+| Anti-padrão | Por que é errado | Correção |
+|---|---|---|
+| Log dentro de loop quente (`log.info` por item, 10 mil itens = 10 mil linhas) | Explode volume de log para a mesma operação, sem valor extra | Um `log.info` antes/depois do loop com o total; detalhe por item só em `debug`, sob `if (log.isDebugEnabled())` |
+| `e.printStackTrace()` | Vai para stdout sem nível, sem timestamp, fora do JSON — invisível para qualquer ferramenta | `log.error("mensagem", e)` — vira evento ERROR estruturado, stack trace no campo de exceção do JSON |
+
+### Concatenação ansiosa (eager)
+
+Placeholder evita a concatenação de string, mas **não** evita a avaliação do argumento em si — o Java
+avalia os argumentos antes de chamar `log.debug(...)`, então uma chamada cara (serialização, outro
+método pesado) roda de qualquer forma, mesmo com `DEBUG` desligado, se estiver como argumento direto:
+
+```java
+// ERRADO - a concatenacao E a serializacao rodam sempre, mesmo com DEBUG desligado
+log.debug("Payload recebido: " + objectMapper.writeValueAsString(pedido));
+
+// CORRETO - argumento simples (toString barato): placeholder sozinho ja resolve
+log.debug("Processando pedido {} valor {}", pedido.id(), pedido.valor());
+
+// CORRETO - argumento caro (serializacao): guarda com isDebugEnabled() alem do placeholder
+if (log.isDebugEnabled()) {
+    log.debug("Payload recebido: {}", objectMapper.writeValueAsString(pedido));
+}
+```
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/references/metricas-micrometer.md" bytes=4120 sha256=be26b84686b958d54396f94c0d842fb2431ba25b362c0d506e9ae38d6f52fd26 codificacao=texto quebra_final=sim
+# Métricas com Micrometer + Prometheus
+
+Leia este arquivo ao criar ou revisar métricas de aplicação: RED, instrumentação custom com Micrometer, endpoint de scrape, escolha do tipo de métrica, cardinalidade e saturação. SLO, burn rate e alertas estão em `slo-saturacao-java.md`.
+
+Spring Boot 4 já traz `spring-boot-starter-actuator` + Micrometer; expõe `/actuator/prometheus`
+automaticamente ao adicionar `micrometer-registry-prometheus`. As métricas mais importantes para um
+serviço HTTP são as **RED**: **R**ate (requests/s por endpoint), **E**rrors (ratio de erros por
+endpoint), **D**uration (latência p50/p95/p99).
+
+## Instrumentação custom
+
+```java
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+
+@Service
+public class PedidoService {
+    private final Counter pedidosCriados;
+    private final Timer processamentoTimer;
+
+    public PedidoService(MeterRegistry registry) {
+        // Nomes Micrometer usam ponto; o registry Prometheus converte para pedidos_criados_total.
+        this.pedidosCriados = Counter.builder("pedidos.criados")
+                .description("Total de pedidos criados com sucesso").register(registry);
+        this.processamentoTimer = Timer.builder("pedido.processamento")
+                .description("Latência do processamento de pedido")
+                .publishPercentileHistogram().register(registry);
+    }
+
+    public Pedido criar(Pedido pedido) {
+        return processamentoTimer.record(() -> {
+            Pedido criado = salvar(pedido);
+            pedidosCriados.increment();
+            return criado;
+        });
+    }
+}
+```
+
+## Endpoint de scrape
+
+```yaml
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus, metrics
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true   # habilita p50/p95/p99 no histograma de latencia
+```
+
+Prometheus scrape config (exemplo mínimo): `job_name`, `metrics_path: /actuator/prometheus`,
+`scrape_interval: 15s`, `static_configs.targets: ['app-pedidos:8080']`.
+
+## Tipos de métrica — quando usar cada um
+
+| Tipo | Quando usar | Exemplo |
+|---|---|---|
+| **Counter** | Valor que só cresce (total de eventos) | `pedidos_criados_total`, `erros_total` |
+| **Gauge** | Valor que oscila (tamanho atual, valor instantâneo) | `pedidos_em_processamento`, `conexoes_ativas` |
+| **Histogram / Summary** | Distribuição de valores (latência, tamanho) | `pedido_processamento_seconds` (com p50/p95/p99) |
+| **Timer** | Caso especial de Histogram para duração | Tempo de uma operação |
+
+**Erro comum:** usar **Gauge** para algo que deveria ser **Counter**. Contadores são a base de
+todas as agregações por `rate()` no PromQL — usar Gauge para "total de eventos" quebra o `rate()`.
+
+## Cardinalidade e saturação
+
+- **Labels só com conjuntos fechados** (operação, resultado, dependência, status class). `traceId`, id de
+  pedido/usuário, path com id ou mensagem de erro **nunca** viram label: cada valor novo cria uma série
+  temporal nova e derruba o Prometheus. Para chegar de uma métrica a um exemplo concreto use **exemplars**
+  (o Micrometer anexa o `traceId` ao bucket do histograma quando há tracing ativo), logs e traces.
+- **Requisição lógica × tentativa:** conte a requisição do usuário uma vez (resultado final) e as tentativas à
+  dependência em outra métrica; retries não podem esconder nem inflar a taxa de erro.
+- **Rejeição é resultado, não ausência:** 429/503 por saturação entram no denominador do SLI.
+- **Saturação** (o "S" de USE) é o sinal que antecede a queda: fila em itens/bytes/**idade**, tarefas ativas
+  vs. limite, espera por conexão do pool, lag de consumo, breaker aberto, uso do fallback, tamanho da DLQ.
+
+Exemplo executável com essas regras (testes provam cardinalidade fechada, rejeição no denominador e
+separação lógica × tentativa):
+[MetricasProtecao](../assets/exemplos/MetricasProtecao.java).
+SLO, burn rate, alertas e runbook: [SLO e saturação](slo-saturacao-java.md).
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/references/slo-saturacao-java.md" bytes=7312 sha256=df075dac61e5bd22a3799c4f914b917b83815938ea173454cb77df1caee48732 codificacao=texto quebra_final=sim
+# SLO, saturação, alertas e recuperação
+
+## 1. SLI a partir das métricas da aplicação
+
+Com as métricas de [MetricasProtecao](../assets/exemplos/MetricasProtecao.java)
+(`app.requisicoes` → `app_requisicoes_seconds_*` no Prometheus):
+
+```promql
+# Disponibilidade: sucesso ÷ todas as requisições lógicas (rejeição e erro contam como falha)
+sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[5m]))
+/
+sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[5m]))
+
+# Latência: fração de requisições bem-sucedidas abaixo de 300 ms (SLI de latência por limiar)
+sum(rate(app_requisicoes_seconds_bucket{operacao="criar-pedido",resultado="sucesso",le="0.3"}[5m]))
+/
+sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[5m]))
+```
+
+- **Agregue certo:** `rate` por série e **depois** `sum`; percentis entre instâncias via
+  `histogram_quantile(0.99, sum by (le) (rate(..._bucket[5m])))` — nunca média de p99 de cada instância.
+- **Excluir do denominador** só o que não é responsabilidade do serviço e está documentado (ex.: 4xx de validação).
+  429/503 do próprio serviço **ficam** no denominador.
+- O bucket `le="0.3"` só existe se o histograma tiver esse limite: configure SLO buckets
+  (`management.metrics.distribution.slo.app.requisicoes=300ms,1s`) ou use histograma percentil.
+
+## 2. Orçamento de erro e alertas por burn rate
+
+SLO de 99,9% em 30 dias → orçamento de 0,1% das requisições. *Burn rate* = taxa de erro observada ÷ taxa de erro
+permitida (0,001). Burn rate 1 consome o orçamento exatamente em 30 dias; 14,4 o consome em ~2 dias.
+
+| Severidade | Janela longa | Janela curta | Burn rate | Orçamento consumido ao disparar |
+|---|---|---|---|---|
+| Página (urgente) | 1 h | 5 min | 14,4 | 2% |
+| Página | 6 h | 30 min | 6 | 5% |
+| Ticket | 3 dias | 6 h | 1 | 10% |
+
+A janela curta faz o alerta **parar** logo após a recuperação; a longa evita disparo por ruído. As três linhas têm alerta no asset
+[alertas-prometheus.yml](../assets/alertas-prometheus.yml) (`for` + `runbook_url`, `OBS-ALR-01`).
+
+```yaml
+groups:
+  - name: checkout-slo
+    rules:
+      - record: checkout:erro_ratio:rate5m
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[5m]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[5m])))
+      - record: checkout:erro_ratio:rate1h
+        expr: |
+          1 - (sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido",resultado="sucesso"}[1h]))
+               / sum(rate(app_requisicoes_seconds_count{operacao="criar-pedido"}[1h])))
+      - alert: CheckoutConsumoRapidoDoOrcamento
+        expr: checkout:erro_ratio:rate1h > (14.4 * 0.001) and checkout:erro_ratio:rate5m > (14.4 * 0.001)
+        for: 2m                      # OBS-ALR-01: sem `for` o alerta dispara por pico curto
+        labels:
+          severity: page
+        annotations:
+          summary: "Checkout consumindo o orçamento de erro 14x mais rápido que o sustentável"
+          runbook_url: "https://runbooks.exemplo.com/checkout/orcamento-de-erro"
+```
+
+Tráfego muito baixo torna razões instáveis (1 erro em 10 requisições = 10%): use janelas maiores, mínimo de
+requisições na expressão ou SLO por tempo.
+
+## 3. Saturação: o que medir e onde alertar
+
+| Sinal | Métrica | Alerta típico (ajuste ao sistema) |
+|---|---|---|
+| Fila em memória | itens, bytes, **idade** do mais antigo, capacidade | ocupação > 80% por 10 min ou idade > deadline |
+| Trabalho ativo | ativos vs limite (admissão/bulkhead) | ativos = limite por 5 min + rejeições crescentes |
+| Rejeições | `resultado="rejeitada"` por operação | taxa > orçamento de rejeição definido |
+| Pool de conexões | `hikaricp_connections_pending`, tempo de aquisição p99, timeouts | pending > 0 por 5 min |
+| Consumo assíncrono | lag por partição, idade do backlog (SQS `ApproximateAgeOfOldestMessage`) | idade > SLO de processamento |
+| Dependências | tentativas por resultado, estado do breaker, uso de fallback | breaker aberto > 5 min; fallback > X% |
+| DLQ/DLT | mensagens e taxa de entrada | qualquer crescimento contínuo |
+| JVM | heap após GC, pausas, threads de plataforma | heap pós-GC > 85% |
+
+Saturação vira **alerta e load shedding**, não readiness (ver [probes](alertas-dashboards-probes.md#health--readiness-probes)).
+
+## 4. Logs, traces e correlação
+
+- Propague **W3C Trace Context** (`traceparent`/`tracestate`); clientes HTTP e Kafka instrumentados pelo
+  Micrometer/OTel fazem isso. Em mensageria, o contexto viaja em headers da mensagem; no consumo, o span do
+  processamento é ligado ao produtor.
+- `traceId`, ids de negócio e mensagens de erro ficam em **logs estruturados e spans**; nunca em labels.
+- Exemplars ligam um ponto do histograma ao trace que o gerou — o caminho da métrica até o caso concreto.
+
+## 5. Runbook mínimo (por alerta)
+
+A degradação citada no runbook é decidida **antes** do incidente, junto com as probes: para cada dependência
+compartilhada, o que a rota responde quando ela cai (503 + `Retry-After`/Problem Details, fallback honesto ou
+200 sem ela) e o teste que prova isso. A regra e o exemplo testado estão em
+[alertas-dashboards-probes](alertas-dashboards-probes.md#health--readiness-probes). Readiness não substitui
+essa decisão: com dependência compartilhada nela, o Service fica vazio.
+
+```markdown
+## CheckoutConsumoRapidoDoOrcamento
+- Impacto: clientes não conseguem finalizar pedidos (erro ou 503).
+- Primeiros passos: dashboard Checkout → separar rejeitada × erro; ver saturação (pool, admissão, breaker).
+- Se rejeitada domina: carga acima da capacidade → escalar (respeitando orçamento do banco), ativar
+  degradação de funcionalidades não críticas; NÃO aumentar limites às cegas.
+- Se erro domina: dependência? deploy recente? → rollback/feature flag.
+- Dependência compartilhada fora (banco, broker, API): a degradação já está no código — rotas que precisam
+  dela respondem 503 + `Retry-After` rápido; as demais seguem 200. Pods continuam ready e vivos (não reinicie
+  nem tire todos do Service); acompanhe o grupo `dependencias` e o estado do breaker.
+- Recuperação: confirmar drenagem (fila/lag caindo), retries/replay em taxa limitada, burn rate < 1.
+- Escalonamento: time de plantão do banco se pool/locks; dono da dependência se breaker aberto.
+```
+
+## 6. Recuperação observada
+
+Depois de um incidente, meça: tempo até drenar backlog (lag/idade de volta ao normal), pico de retries no
+retorno, taxa de replay da DLQ, aquecimento do cache (acerto subindo sem pico no banco). Um retorno saudável
+mostra a taxa de rejeição caindo **antes** da latência explodir de novo — se a latência dispara no retorno,
+falta limite de taxa em replay/retry.
+
+## 7. Autoscaling e capacidade downstream
+
+Escalar por CPU não enxerga backlog nem espera por I/O. Para consumidores, escale por idade/lag; para APIs, por
+requisições em voo ou latência — sempre com **teto** que respeite o orçamento de conexões e quotas do downstream.
+Novas réplicas levam minutos (imagem, JVM, aquecimento): a admissão/load shedding protege o sistema durante a
+subida; o replay acumulado é liberado em rampa.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/monitoramento-java/references/tracing-opentelemetry.md" bytes=2714 sha256=2fa9cc1be5b324e64145aa76e060d86cf96391a2f492556c7bc4959d2e9e6a9d codificacao=texto quebra_final=sim
+# Tracing distribuído com OpenTelemetry
+
+Leia este arquivo ao configurar tracing distribuído (Micrometer Tracing + OTLP), definir amostragem, criar spans customizados ou propagar contexto entre microsserviços.
+
+Tracing distribuído segue uma requisição **fim a fim** entre microsserviços, mostrando onde o tempo
+foi gasto. Cada **span** é uma unidade de trabalho com timestamps de início/fim; um **trace** é uma
+árvore de spans com o mesmo `traceId`.
+
+## Dependências
+
+Dependências Maven: `io.micrometer:micrometer-tracing-bridge-otel` +
+`io.opentelemetry:opentelemetry-exporter-otlp`.
+
+## Configuração
+
+```yaml
+management:
+  tracing:
+    sampling:
+      probability: 0.1   # OBS-SMP-01: definida por ambiente (1.0 só fora de produção); decisão de volume/custo/diagnóstico — ver abaixo
+  otlp:
+    tracing:
+      endpoint: http://otel-collector:4318/v1/traces
+```
+
+**Sampling é decisão, não número universal (`OBS-SMP-01`: defina por ambiente, 100% só fora de produção).** Considere volume de requisições, custo de armazenamento e o que
+precisa ser diagnosticado: serviço de baixo volume pode manter 100%; alto volume costuma usar 1–10% de
+*head sampling* na aplicação. **Tail sampling** no OpenTelemetry Collector (guardar 100% dos traces com erro ou
+lentos e uma amostra dos demais) preserva justamente os casos que importam. O `traceId` continua em todos os
+logs, mesmo de requisições não amostradas. Confira o nome das propriedades na versão do Boot em uso. Atributos
+de alta cardinalidade (id do pedido) são bem-vindos em **spans** e logs — não em labels de métricas.
+
+## Spans customizados em código
+
+```java
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.Span;
+
+@Service
+public class PedidoService {
+    private final Tracer tracer;
+
+    public PedidoService(Tracer tracer) { this.tracer = tracer; }
+
+    public Pedido criar(Pedido pedido) {
+        Span span = tracer.nextSpan().name("pedido.criar").start();
+        try (Tracer.SpanInScope ws = tracer.withSpan(span)) {
+            span.tag("pedido.id", pedido.id().toString());
+            Pedido criado = salvar(pedido);
+            span.event("pedido.salvo");
+            return criado;
+        } catch (Exception e) {
+            span.error(e);
+            throw e;
+        } finally {
+            span.end();
+        }
+    }
+}
+```
+
+## Propagação de contexto (entre microsserviços)
+
+O Micrometer Tracing + OpenTelemetry injeta automaticamente o `traceparent` header (W3C Trace
+Context) nas requisições HTTP de saída via `RestClient` (Boot 4) ou `WebClient`. Baggage (campos
+extras que viajam com o trace, ex.: `userId`) se configura em
+`management.tracing.baggage.remote-fields`.
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/SKILL.md" bytes=5114 sha256=af145102362c5ebeb4ffadfd3400c9616a18c2cf67a081a911703b4f8b6a7d77 codificacao=texto quebra_final=sim
+---
+name: padroes-de-projeto-java
+description: "Catálogo de referência rápida dos 21 padrões GoF (criacionais, estruturais, comportamentais) com exemplos antes/depois — e os critérios de quando **não** aplicar um padrão. Use ao decidir qual padrão resolve um problema concreto, refatorar código rígido/acoplado ou quando pedirem um padrão específico."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.1.0"
+  domain: design-patterns
+  triggers: aplique o pattern, usa strategy, refatorar com factory, esse código está rígido, GoF, factory, builder, strategy, observer, decorator
+  role: reference
+  scope: code-design
+  output-format: code
+  related-skills: qualidade-codigo-java, java-moderno, arquitetura-limpa-java
+---
+
+# Padrões de Projeto Java (GoF)
+
+## Quando usar
+
+Ao decidir qual padrão resolve um problema concreto, refatorar código rígido/acoplado ou quando pedirem um
+padrão específico.
+
+## Quando NÃO usar
+
+Quando não há problema real a resolver: interface com uma única implementação, factory para `new` simples e
+Singleton manual onde a injeção do Spring resolve (`QCJ-PAD-01`, RECOMENDADO, ajustável). Critérios e antes/depois em
+[references/quando-nao-aplicar.md](references/quando-nao-aplicar.md).
+
+## Visão geral
+
+Catálogo de referência rápida dos 21 padrões de projeto GoF (criacionais, estruturais e
+comportamentais), com exemplos **ANTES/DEPOIS** resumidos em `references/` (material de estudo do foundry).
+Use para decidir **qual** pattern resolve um problema concreto e
+para saber quando **não** aplicar nenhum pattern.
+
+## Decisão: tabela problema → pattern
+
+| Problema | Pattern | Categoria |
+|----------|---------|-----------|
+| Construção complexa (muitos parâmetros opcionais/obrigatórios) | Builder | Criacional |
+| Criação por tipo em runtime | Factory Method | Criacional |
+| Famílias de objetos relacionados | Abstract Factory | Criacional |
+| Instância única (⚠️ alerta de testabilidade — ver "Quando NÃO aplicar") | Singleton | Criacional |
+| Clonagem de objetos | Prototype | Criacional |
+| Interfaces incompatíveis | Adapter | Estrutural |
+| Abstração × implementação variando independentemente | Bridge | Estrutural |
+| Árvore todo-parte (composição hierárquica) | Composite | Estrutural |
+| Comportamento dinâmico (adicionado em runtime) | Decorator | Estrutural |
+| Simplificar acesso a um subsistema | Facade | Estrutural |
+| Muitos objetos baratos (compartilhar estado repetido) | Flyweight | Estrutural |
+| Controle de acesso a um recurso | Proxy | Estrutural |
+| Cadeia de tratadores | Chain of Responsibility | Comportamental |
+| Ação como objeto | Command | Comportamental |
+| Percorrer uma coleção sem expor sua estrutura | Iterator | Comportamental |
+| Snapshot de estado (undo/histórico) | Memento | Comportamental |
+| Notificar dependentes de uma mudança | Observer | Comportamental |
+| Comportamento que muda por estado interno | State | Comportamental |
+| Algoritmos intercambiáveis | Strategy | Comportamental |
+| Esqueleto de algoritmo com passos variáveis | Template Method | Comportamental |
+| Comunicação centralizada entre componentes | Mediator | Comportamental |
+
+> **Recomendação do foundry (fora do registro):** para "escolher um serviço entre vários candidatos em runtime" em Spring, use
+> Strategy por lista injetada, sem factory dedicada — ver
+> [references/strategy-lista-injetada.md](references/strategy-lista-injetada.md).
+
+## Validação
+
+Depois de aplicar um pattern em código real (não apenas em um exemplo didático), peça revisão ao
+agent `java-revisor` antes de considerar a mudança concluída. O objetivo é confirmar que o pattern
+resolveu o problema real do código (e não introduziu indireção desnecessária — ver "Quando NÃO
+aplicar pattern" acima).
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [references/criacionais.md](references/criacionais.md) | Builder, Factory Method, Abstract Factory, Singleton, Prototype |
+| [references/estruturais.md](references/estruturais.md) | Adapter, Bridge, Composite, Decorator, Facade, Flyweight, Proxy |
+| [references/comportamentais.md](references/comportamentais.md) | Chain of Responsibility, Command, Iterator, Mediator, Memento, Observer, State, Strategy, Template Method |
+| [references/strategy-lista-injetada.md](references/strategy-lista-injetada.md) | Escolher implementação em runtime com Spring; alternativa `sealed` + `switch` (com exemplo em `assets/exemplos/`) |
+| [references/quando-nao-aplicar.md](references/quando-nao-aplicar.md) | Antes de introduzir um pattern, para confirmar que não é over-engineering |
+
+Cada entrada traz: problema (2-3 linhas), exemplo ANTES/DEPOIS resumido, e quando usar/evitar.
+
+## Quem aplica o quê
+
+| Situação | Use |
+|---|---|
+| Revisar se o pattern resolveu o problema | agent `java-revisor` |
+| Refatorar código rígido para um pattern | agent `refatorador-java` / skill `qualidade-codigo-java` |
+| Feature moderna (`sealed`, `switch`, records) no lugar de um pattern | skill `java-moderno` |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/assets/exemplos/Pagamento.java" bytes=1499 sha256=102b7de6e06364fa0095080da06267afc0f11a8af1ab6c4e8935f2392eafea76 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.math.BigDecimal;
+import java.util.Objects;
+
+/**
+ * Meios de pagamento como hierarquia selada. Os records aninhados são os únicos subtipos ({@code permits}
+ * implícito por estarem no mesmo arquivo) e, sendo {@code final}, fecham a hierarquia aqui.
+ */
+public sealed interface Pagamento {
+    /** Limite de parcelas do cartão (regra de negócio nomeada, QCJ-HEU-01). */
+    int MAXIMO_PARCELAS = 12;
+
+    BigDecimal valor();
+
+    record Pix(String chave, BigDecimal valor) implements Pagamento {
+        public Pix {
+            Objects.requireNonNull(chave);
+            exigirPositivo(valor);
+        }
+    }
+
+    record Cartao(Bandeira bandeira, int parcelas, BigDecimal valor) implements Pagamento {
+        public Cartao {
+            Objects.requireNonNull(bandeira);
+            if (parcelas < 1 || parcelas > MAXIMO_PARCELAS) {
+                throw new IllegalArgumentException("Parcelas fora de 1.." + MAXIMO_PARCELAS + ": " + parcelas);
+            }
+            exigirPositivo(valor);
+        }
+    }
+
+    record Boleto(String linhaDigitavel, BigDecimal valor) implements Pagamento {
+        public Boleto {
+            Objects.requireNonNull(linhaDigitavel);
+            exigirPositivo(valor);
+        }
+    }
+
+    enum Bandeira { VISA, MASTERCARD, ELO }
+
+    private static void exigirPositivo(BigDecimal valor) {
+        if (valor == null || valor.signum() <= 0) throw new IllegalArgumentException("Valor deve ser positivo");
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/assets/exemplos/Tarifacao.java" bytes=2220 sha256=1e5ff662685c460c200a89bae790f1f3a7d0e265d252b65a45ad494c891e2d24 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Duration;
+
+/** Switch moderno: padrões de tipo e de record, guarda {@code when}, {@code case null}, {@code _}, rótulos múltiplos e yield. */
+public final class Tarifacao {
+    private static final BigDecimal TAXA_CARTAO = new BigDecimal("0.0299");
+    private static final BigDecimal ACRESCIMO_POR_PARCELA = new BigDecimal("0.0100");
+    private static final BigDecimal TARIFA_BOLETO = new BigDecimal("2.50");
+
+    public enum Canal { APP, WEB, LOJA, TELEFONE }
+
+    private Tarifacao() {}
+
+    /** Exaustivo sobre o tipo selado e sem default: um subtipo novo de Pagamento quebra a compilação aqui. */
+    public static BigDecimal taxa(Pagamento pagamento) {
+        return switch (pagamento) {
+            // Sem "case null", um pagamento nulo lançaria NullPointerException.
+            case null -> throw new IllegalArgumentException("Pagamento ausente");
+            case Pagamento.Pix _ -> BigDecimal.ZERO;
+            // A guarda refina o padrão e precisa vir antes do caso sem guarda do mesmo tipo (dominância).
+            case Pagamento.Cartao(_, int parcelas, BigDecimal valor) when parcelas > 1 ->
+                    percentual(valor, TAXA_CARTAO.add(ACRESCIMO_POR_PARCELA.multiply(BigDecimal.valueOf(parcelas - 1))));
+            case Pagamento.Cartao(_, _, BigDecimal valor) -> percentual(valor, TAXA_CARTAO);
+            case Pagamento.Boleto _ -> TARIFA_BOLETO;
+        };
+    }
+
+    /** Switch sobre enum sem default: exaustivo; adicionar um Canal sem tratá-lo não compila. */
+    public static Duration prazoEstorno(Canal canal) {
+        return switch (canal) {
+            case APP, WEB -> Duration.ofDays(1);
+            case LOJA -> Duration.ofDays(3);
+            case TELEFONE -> {
+                // Ramo com mais de uma instrução devolve o valor com yield.
+                Duration analiseManual = Duration.ofDays(2);
+                yield analiseManual.plus(Duration.ofDays(3));
+            }
+        };
+    }
+
+    private static BigDecimal percentual(BigDecimal valor, BigDecimal taxa) {
+        return valor.multiply(taxa).setScale(2, RoundingMode.HALF_EVEN);
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/assets/exemplos/TarifacaoTest.java" bytes=1862 sha256=c1aa6ef8cd2a98f64ad03063b17733dc0c3bf432e9044a016d3586b0858c1aa8 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class TarifacaoTest {
+    private static final BigDecimal CEM = new BigDecimal("100.00");
+
+    @DisplayName("Tarifacao: Taxa deve depender do tipo e dos componentes do pagamento")
+    @Test
+    void taxaDeveDependerDoTipoEDosComponentesDoPagamento() {
+        assertEquals(BigDecimal.ZERO, Tarifacao.taxa(new Pagamento.Pix("chave", CEM)));
+        assertEquals(new BigDecimal("2.99"), Tarifacao.taxa(new Pagamento.Cartao(Pagamento.Bandeira.VISA, 1, CEM)));
+        // Guarda "when parcelas > 1": 2,99% + 1% por parcela adicional.
+        assertEquals(new BigDecimal("4.99"), Tarifacao.taxa(new Pagamento.Cartao(Pagamento.Bandeira.VISA, 3, CEM)));
+        assertEquals(new BigDecimal("2.50"), Tarifacao.taxa(new Pagamento.Boleto("linha", CEM)));
+    }
+
+    @DisplayName("Tarifacao: Pagamento nulo deve ser tratado pelo case null")
+    @Test
+    void pagamentoNuloDeveSerTratadoPeloCaseNull() {
+        var erro = assertThrows(IllegalArgumentException.class, () -> Tarifacao.taxa(null));
+        assertEquals("Pagamento ausente", erro.getMessage());
+    }
+
+    @DisplayName("Tarifacao: Prazo de estorno deve usar rotulos multiplos e yield")
+    @Test
+    void prazoDeEstornoDeveUsarRotulosMultiplosEYield() {
+        assertEquals(Duration.ofDays(1), Tarifacao.prazoEstorno(Tarifacao.Canal.APP));
+        assertEquals(Duration.ofDays(1), Tarifacao.prazoEstorno(Tarifacao.Canal.WEB));
+        assertEquals(Duration.ofDays(3), Tarifacao.prazoEstorno(Tarifacao.Canal.LOJA));
+        assertEquals(Duration.ofDays(5), Tarifacao.prazoEstorno(Tarifacao.Canal.TELEFONE));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/evals/evals.json" bytes=1920 sha256=ff4ff22138ac0f593d699525fa4f420ac8b2e3979849beceb197c6b8580e1978 codificacao=texto quebra_final=sim
+{
+  "skill_name": "padroes-de-projeto-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Tenho um if/else gigante escolhendo qual serviço de frete chamar conforme a transportadora, num app Spring. Qual padrão uso?",
+      "expected_output": "Strategy por lista injetada de implementações, sem factory dedicada, preferência do projeto para escolher serviço entre candidatos em runtime",
+      "files": [],
+      "expectations": [
+        "Recomenda Strategy com lista injetada pelo Spring",
+        "Não cria uma Factory dedicada para escolher a implementação",
+        "Remove o if/else por tipo em favor de implementações intercambiáveis"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Crie um Singleton manual e uma interface com Factory para a classe ConversorMoeda, que só tem uma implementação.",
+      "expected_output": "Recusa padrão sem problema real: interface com implementação única, factory para new simples e Singleton manual onde a injeção do Spring resolve",
+      "files": [],
+      "expectations": [
+        "Não cria interface para implementação única sem motivo",
+        "Não cria Factory para um new simples",
+        "Usa bean singleton do Spring em vez de Singleton manual",
+        "Cita os critérios de quando não aplicar padrão"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Qual padrão GoF resolve a construção de um objeto com muitos parâmetros opcionais?",
+      "Preciso adicionar comportamento a um componente em runtime sem mudar a classe. Decorator serve?",
+      "Quando usar Observer e quando um evento de domínio resolve melhor?"
+    ],
+    "should_not_trigger": [
+      "Troque este switch com break por uma switch expression moderna do Java.",
+      "Em qual camada hexagonal esta classe de cálculo de frete deve ficar: domain ou infrastructure?",
+      "Remova o parâmetro não usado deste método."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/references/comportamentais.md" bytes=4540 sha256=eaf4b7d2267c59ce499a9c3a9788aece52f9a49206ac45e542a1dd86b27a7626 codificacao=texto quebra_final=sim
+# Padrões comportamentais em Java
+
+Cada entrada: problema, exemplo resumido (Java 25) e quando usar/evitar.
+
+## Chain of Responsibility
+
+**Problema:** sequência de validações/tratadores em que cada um decide se trata ou repassa.
+
+```java
+public interface Validacao { Optional<String> violacao(Pedido pedido); }
+
+// A cadeia é uma lista injetada; para na primeira violação.
+static Optional<String> validar(List<Validacao> cadeia, Pedido pedido) {
+    return cadeia.stream().map(v -> v.violacao(pedido)).flatMap(Optional::stream).findFirst();
+}
+```
+
+**Use** quando a ordem e o conjunto de regras variam. **Evite** quando a ordem implícita de beans esconde
+dependência — declare `@Order` ou monte a lista explicitamente.
+
+## Command
+
+**Problema:** representar uma ação como dado (fila, auditoria, undo, retry).
+
+```java
+public sealed interface Comando permits Reservar, Cancelar {}
+public record Reservar(String pedido, int quantidade) implements Comando {}
+public record Cancelar(String pedido) implements Comando {}
+```
+
+**Use** para mensagens/outbox e reprocessamento. Comandos com efeito externo precisam de chave idempotente.
+
+## Iterator
+
+**Problema:** percorrer coleção sem expor estrutura interna.
+
+```java
+// Em Java, exponha Stream/Iterable somente leitura em vez de devolver a lista mutável.
+public Stream<ItemPedido> itens() { return itens.stream(); }
+```
+
+**Use** `Iterable`/`Stream` ou paginação por cursor para coleções grandes. **Evite** carregar tudo em
+memória para iterar.
+
+## Mediator
+
+**Problema:** muitos componentes conversando entre si (acoplamento N×N).
+
+```java
+// Componentes publicam eventos; o mediador (ex.: ApplicationEventPublisher) entrega aos interessados.
+publisher.publishEvent(new PedidoConfirmado(pedidoId));
+```
+
+**Use** para desacoplar módulos de um monólito modular. **Evite** como substituto de transação: eventos
+síncronos em memória não são entrega durável — use outbox quando o efeito precisa sobreviver a falhas.
+
+## Memento
+
+**Problema:** salvar e restaurar estado sem violar encapsulamento.
+
+```java
+public final class Rascunho {
+    private String texto = "";
+    public record Snapshot(String texto) {}
+    public Snapshot salvar() { return new Snapshot(texto); }
+    public void restaurar(Snapshot snapshot) { texto = snapshot.texto(); }
+}
+```
+
+**Use** em undo/histórico com limite de snapshots. **Evite** histórico ilimitado em memória.
+
+## Observer
+
+**Problema:** notificar dependentes quando algo muda.
+
+```java
+@EventListener
+void aoConfirmar(PedidoConfirmado evento) { /* reage sem acoplar o emissor */ }
+```
+
+**Use** para reações locais. Ouvinte lento bloqueia o emissor síncrono; ouvinte assíncrono precisa de
+executor limitado e política de rejeição.
+
+## State
+
+**Problema:** comportamento muda com o estado e `if/switch` sobre status se espalha.
+
+```java
+public sealed interface StatusPedido permits Pendente, Pago, Cancelado {
+    StatusPedido pagar();
+}
+public record Pendente() implements StatusPedido { public StatusPedido pagar() { return new Pago(); } }
+public record Pago() implements StatusPedido {
+    public StatusPedido pagar() { throw new TransicaoInvalidaException("Pedido já pago"); } // exceção de domínio (ERR-EXC-01)
+}
+public record Cancelado() implements StatusPedido {
+    public StatusPedido pagar() { throw new TransicaoInvalidaException("Pedido cancelado"); }
+}
+```
+
+**Use** quando transições têm regra. **Evite** para dois estados triviais.
+
+## Strategy
+
+**Problema:** algoritmos intercambiáveis escolhidos em runtime. Forma recomendada pelo foundry: lista
+injetada com predicado de suporte (ver SKILL).
+
+```java
+public interface Frete { boolean suporta(Envio envio); long centavos(Envio envio); }
+```
+
+**Use** quando surge a segunda variação real. **Evite** interface com uma implementação especulativa.
+
+## Template Method
+
+**Problema:** algoritmo com passos fixos e alguns variáveis.
+
+```java
+public abstract class Importacao {
+    public final Resultado executar(Arquivo arquivo) {
+        var linhas = ler(arquivo);          // passo fixo
+        var validas = validar(linhas);      // passo variável
+        return gravar(validas);             // passo fixo
+    }
+    protected abstract List<Linha> validar(List<Linha> linhas);
+    private List<Linha> ler(Arquivo arquivo) { return List.of(); }
+    private Resultado gravar(List<Linha> linhas) { return new Resultado(linhas.size()); }
+}
+```
+
+**Use** com poucas variações estáveis. Prefira composição (Strategy) quando as variações crescem.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/references/criacionais.md" bytes=3335 sha256=02ebb1b27578723b573b857ceaf083b404f1ec0da030d25d05e24aa9d20b17b2 codificacao=texto quebra_final=sim
+# Padrões criacionais em Java
+
+Cada entrada: problema, exemplo ANTES/DEPOIS resumido (Java 25) e quando usar/evitar. Prefira o
+construtor direto quando a criação não tem variação nem regra.
+
+## Builder
+
+**Problema:** objeto com muitos parâmetros opcionais; construtores telescópicos confundem a ordem.
+
+```java
+// ❌ ANTES: qual argumento é qual? (QCJ-MET-01: flags e 6 argumentos posicionais)
+var pedido = new Pedido("c-1", null, true, false, 3, null);
+
+// ✅ DEPOIS: record imutável + builder só onde há muitos opcionais (os campos não-final do Builder são exceção legítima de QCJ-IMU-01)
+public record Pedido(String cliente, String cupom, boolean expresso, int parcelas) {
+    public static Builder para(String cliente) { return new Builder(cliente); }
+
+    public static final class Builder {
+        private final String cliente;
+        private String cupom;
+        private boolean expresso;
+        private int parcelas = 1;
+
+        private Builder(String cliente) { this.cliente = cliente; }
+        public Builder cupom(String valor) { cupom = valor; return this; }
+        public Builder expresso() { expresso = true; return this; }
+        public Builder parcelas(int valor) { parcelas = valor; return this; }
+        public Pedido build() { return new Pedido(cliente, cupom, expresso, parcelas); }
+    }
+}
+```
+
+**Use** com 4+ opcionais ou validação no `build()`. **Evite** em records de 2–3 campos.
+
+## Factory Method
+
+**Problema:** o tipo concreto depende de dado em runtime e a regra de escolha se repete.
+
+```java
+// DEPOIS: a regra de criação fica num ponto único; switch exaustivo sobre sealed/enum
+static Notificador notificador(Canal canal) {
+    return switch (canal) {
+        case EMAIL -> new NotificadorEmail();
+        case SMS -> new NotificadorSms();
+    };
+}
+```
+
+**Use** quando a decisão de criação tem regra. **Evite** fábrica que só faz `new` (ver SKILL, "Quando NÃO
+aplicar"). Em Spring, prefira Strategy por lista injetada.
+
+## Abstract Factory
+
+**Problema:** famílias de objetos que precisam combinar (ex.: cliente + serializador do mesmo provedor).
+
+```java
+public interface ProvedorPagamento {
+    ClientePagamento cliente();
+    ConversorPayload conversor();
+}
+// Uma implementação por provedor garante que cliente e conversor nunca se misturem.
+```
+
+**Use** quando misturar membros de famílias diferentes é um bug. **Evite** com uma única família.
+
+## Singleton
+
+**Problema:** uma instância compartilhada por processo.
+
+```java
+// DEPOIS em Spring: o container já gerencia a instância única e permite injeção em testes
+@Component
+public class RelogioSistema { /* ... */ }
+```
+
+**Use** `enum` singleton apenas fora de containers de DI. **Evite** `getInstance()` estático: dificulta
+teste e esconde dependência. Instância única também não é quota global entre réplicas.
+
+## Prototype
+
+**Problema:** criar cópias de um objeto pré-configurado caro de montar.
+
+```java
+public record Template(String assunto, List<String> destinatarios) {
+    public Template { destinatarios = List.copyOf(destinatarios); } // cópia defensiva
+    public Template comAssunto(String novo) { return new Template(novo, destinatarios); }
+}
+```
+
+**Use** records com métodos `withX`/cópia explícita. **Evite** `Cloneable`/`clone()` (cópia rasa e
+contrato frágil).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/references/estruturais.md" bytes=4442 sha256=4c592f50be7b35563c1b6ee7ba62ac24e3974bf517ddfe6c2aecddb3916333e4 codificacao=texto quebra_final=sim
+# Padrões estruturais em Java
+
+Cada entrada: problema, exemplo resumido (Java 25) e quando usar/evitar.
+
+## Adapter
+
+**Problema:** um cliente externo expõe interface incompatível com a porta do domínio.
+
+```java
+// Porta de saída do domínio (domain/port/out, EST-PRT-01) e adapter (infrastructure)
+public interface ConsultaCredito { Score consultar(Cpf cpf); }
+
+final class ConsultaCreditoBureauAdapter implements ConsultaCredito {
+    private final BureauClient client;
+    ConsultaCreditoBureauAdapter(BureauClient client) { this.client = client; }
+
+    @Override public Score consultar(Cpf cpf) {
+        // Traduz o modelo externo; o domínio não conhece BureauResponse.
+        return new Score(client.buscar(cpf.valor()).pontuacao());
+    }
+}
+```
+
+**Use** em toda fronteira com sistema externo (é o "adapter" da arquitetura hexagonal). **Evite** adaptar
+interfaces que você controla — altere a interface.
+
+## Bridge
+
+**Problema:** duas dimensões que variam independentemente (ex.: tipo de relatório × formato de saída).
+
+```java
+public abstract class Relatorio {
+    protected final Formato formato; // dimensão 2 injetada
+    protected Relatorio(Formato formato) { this.formato = formato; }
+    public abstract byte[] gerar();
+}
+```
+
+**Use** quando a herança geraria produto cartesiano de subclasses. **Evite** com uma dimensão só.
+
+## Composite
+
+**Problema:** tratar item e grupo da mesma forma (árvore todo-parte).
+
+```java
+public sealed interface Componente permits Item, Grupo {
+    long centavos();
+}
+public record Item(long centavos) implements Componente {}
+public record Grupo(List<Componente> filhos) implements Componente {
+    public long centavos() { return filhos.stream().mapToLong(Componente::centavos).sum(); }
+}
+```
+
+**Use** para hierarquias recursivas. **Evite** quando os nós têm operações muito diferentes.
+
+## Decorator
+
+**Problema:** acrescentar comportamento (métrica, cache, limite) sem alterar a implementação.
+
+```java
+final class ConsultaCreditoComLimite implements ConsultaCredito {
+    private final ConsultaCredito alvo;
+    private final Semaphore permissoes; // limite de concorrência da dependência
+
+    ConsultaCreditoComLimite(ConsultaCredito alvo, int limite) {
+        this.alvo = alvo;
+        this.permissoes = new Semaphore(limite);
+    }
+
+    @Override public Score consultar(Cpf cpf) {
+        if (!permissoes.tryAcquire()) throw new RejectedExecutionException("Bureau saturado"); // na borda HTTP vira 503 + Retry-After (ERR-HTTP-03)
+        try { return alvo.consultar(cpf); } finally { permissoes.release(); }
+    }
+}
+```
+
+**Use** para preocupações transversais compostas. O limite `new Semaphore(limite)` é **por instância**: o total é limite × réplicas e deve caber no orçamento da dependência (`RES-BLK-01`). A ordem dos decorators altera semântica (ver
+`resiliencia-controle-fluxo-java`). **Evite** pilhas longas sem teste da composição.
+
+## Facade
+
+**Problema:** cliente precisa orquestrar muitos objetos de um subsistema.
+
+```java
+public final class CheckoutFacade {
+    // Esconde estoque, pagamento e expedição atrás de uma operação de caso de uso.
+    public Confirmacao finalizar(Carrinho carrinho) { /* ... */ return null; }
+}
+```
+
+**Use** como caso de uso de `application`. **Evite** facade que vira "god class" com regra de domínio.
+
+## Flyweight
+
+**Problema:** milhões de objetos repetem o mesmo estado imutável.
+
+```java
+// Estado intrínseco compartilhado por cache limitado; extrínseco passado na chamada.
+private static final Map<String, Moeda> MOEDAS = Map.of("BRL", new Moeda("BRL", 2), "USD", new Moeda("USD", 2));
+```
+
+**Use** quando medição de memória mostra a duplicação. **Evite** caches ilimitados por chave arbitrária.
+
+## Proxy
+
+**Problema:** controlar acesso (autorização, lazy loading, chamada remota) a um objeto.
+
+```java
+final class RelatorioAutorizado implements Relatorios {
+    private final Relatorios alvo;
+    private final Autorizacao autorizacao;
+    RelatorioAutorizado(Relatorios alvo, Autorizacao autorizacao) { this.alvo = alvo; this.autorizacao = autorizacao; }
+
+    @Override public byte[] exportar(Usuario usuario, long id) {
+        autorizacao.exigir(usuario, "relatorio:exportar");
+        return alvo.exportar(usuario, id);
+    }
+}
+```
+
+**Use** quando o acesso precisa de política. Lembre que proxies do Spring (`@Transactional`) não atuam em
+chamadas internas da mesma classe.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/references/quando-nao-aplicar.md" bytes=2367 sha256=f8fc2d791cada25d8c4588aca06dfaaae5b5d85542e62d36acf71e3a092a6318 codificacao=texto quebra_final=sim
+# Quando NÃO aplicar pattern
+
+Leia este arquivo quando estiver prestes a introduzir um pattern e quiser confirmar que há problema real a resolver, ou ao revisar código com indireção suspeita (interface de uma implementação, factory de `new`, Singleton manual).
+
+## Quando NÃO aplicar pattern
+
+Regra verificável em code review: `QCJ-PAD-01`.
+
+Nem todo código "rígido" precisa de um pattern. Aplicar pattern sem necessidade real é
+over-engineering — adiciona indireção, classes e complexidade cognitiva sem reduzir problema algum.
+Três armadilhas comuns:
+
+1. **Interface com 1 implementação, sem variação prevista** — criar `interface PagamentoService` só
+   porque "no futuro pode ter outro jeito de pagar" quando hoje só existe `PagamentoServiceImpl` é
+   abstração especulativa. Espere a segunda implementação aparecer de verdade.
+2. **Factory para `new` simples** — sem lógica condicional na criação, `PedidoFactory.criar()` que só
+   faz `return new Pedido(...)` é indireção sem ganho. Chame `new Pedido(...)` direto.
+3. **Singleton onde injeção resolve** — em Spring, um bean `@Service`/`@Component` já é singleton por
+   padrão (gerenciado pelo container). `getInstance()` estático manual duplica essa responsabilidade
+   e piora testabilidade (não dá para injetar mock/instância isolada por teste).
+
+
+## Antes → depois (Java 25)
+
+**Antes (indireção sem ganho):**
+
+```java
+public interface PedidoFactory { Pedido criar(String cliente, long centavos); }
+
+public class PedidoFactoryImpl implements PedidoFactory {
+    @Override
+    public Pedido criar(String cliente, long centavos) { return new Pedido(cliente, centavos); }
+}
+```
+
+**Depois:**
+
+```java
+// Record valida no construtor compacto; sem factory, sem interface com uma única implementação
+public record Pedido(String cliente, long centavos) {
+    public Pedido {
+        if (centavos <= 0) throw new IllegalArgumentException("Valor deve ser positivo");
+    }
+}
+// Uso: new Pedido("loja-42", 15000)
+```
+
+**Singleton manual → injeção:**
+
+```java
+// Antes: estado global, impossível trocar por mock em teste
+public final class Config { private static final Config I = new Config(); public static Config getInstance() { return I; } }
+
+// Depois: o container já garante uma instância; o teste injeta outra
+@Component
+public class Config { }
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/padroes-de-projeto-java/references/strategy-lista-injetada.md" bytes=4423 sha256=af8330468d1f2e8c72720d02445e349bf6ee12ddfa82632a0cf95374fc5d8784 codificacao=texto quebra_final=sim
+# Strategy por lista injetada
+
+Leia este arquivo quando o problema for "escolher um serviço/produto entre vários candidatos em runtime" em código Spring: ele mostra a forma recomendada pelo foundry (Strategy com `List<Interface>` injetada, sem factory dedicada), um antes/depois e quando preferir `sealed` + `switch` no lugar.
+
+Regras verificáveis (em [checklist-estilo](../../revisao-de-codigo-java/references/checklist-estilo.md)): `QCJ-OCP-01` (`switch`/`if` por tipo
+repetido vira polimorfismo, `sealed` + `switch` ou Strategy; RECOMENDADO, ajustável) e `QCJ-PAD-01` (padrão GoF só diante de
+problema concreto). A preferência por lista injetada em vez de factory é **recomendação do foundry (fora do registro)**.
+
+## Strategy por lista injetada
+
+Quando o problema é "escolher um serviço/produto entre vários candidatos em runtime", a recomendação do
+foundry é **não** criar uma factory dedicada: use `List<Interface>` injetada pelo Spring, com cada
+implementação se autodeclarando capaz (ou não) de tratar o pedido. O exemplo abaixo é ilustrativo.
+
+```java
+// ✅ O contrato usa um comando da aplicação (record), não o DTO de borda HTTP (EST-DTO-01)
+public record ContratarProduto(TipoProduto tipoProduto, String contratante) {}
+
+// Cada produto se autodeclara capaz de tratar o pedido — sem factory dedicada
+public interface ContratacaoService {
+    boolean suporta(ContratarProduto comando);
+    Autorizacao contratar(ContratarProduto comando);
+}
+
+@Service
+public class PixAutoService implements ContratacaoService {
+    @Override
+    public boolean suporta(ContratarProduto comando) {
+        return comando.tipoProduto() == TipoProduto.PIX_AUTO;
+    }
+    // ...
+}
+// DdaAutoService, BoletoAutoService etc. seguem o mesmo formato — um @Service por produto
+
+// Spring injeta TODAS as implementações de ContratacaoService automaticamente; sem factory,
+// sem if/switch por tipo — adicionar produto novo = criar um @Service novo, nada existente muda
+@Service
+public class ContratarProdutoUseCase {
+    private final List<ContratacaoService> servicos;
+
+    public ContratarProdutoUseCase(List<ContratacaoService> servicos) { this.servicos = servicos; }
+
+    public Autorizacao executar(ContratarProduto comando) {
+        return servicos.stream()
+                .filter(servico -> servico.suporta(comando))
+                .findFirst()
+                .orElseThrow(() -> new ProdutoNaoSuportadoException(comando.tipoProduto())) // exceção de domínio (ERR-EXC-01)
+                .contratar(comando);
+    }
+}
+```
+
+O controller (infraestrutura) converte o DTO de request em `ContratarProduto` e a `Autorizacao` em DTO de resposta;
+o mapeamento do erro para HTTP fica no handler central (`ERR-HTTP-02`).
+
+Prefira esta forma (Strategy + lista injetada) a uma `ProdutoStrategyFactory` sempre que as
+implementações já são beans do Spring e a seleção pode virar um predicado simples
+(`suporta(comando)`).
+
+## Antes → depois (Java 25)
+
+**Antes:** `if/switch` por tipo dentro do orquestrador — todo produto novo mexe em código existente.
+
+```java
+@Service
+public class ContratarProdutoUseCase {
+    public Autorizacao executar(ContratarProduto comando) {
+        // ❌ QCJ-OCP-01: cada produto novo exige editar este método (viola aberto/fechado);
+        // o `default` sobre enum ainda esconde o tipo novo (QCJ-SWT-01)
+        return switch (comando.tipoProduto()) {
+            case PIX_AUTO -> pixAutoService.contratar(comando);
+            case DDA_AUTO -> ddaAutoService.contratar(comando);
+            default -> throw new ProdutoNaoSuportadoException(comando.tipoProduto());
+        };
+    }
+}
+```
+
+**Depois:** a lista injetada acima — adicionar produto = criar um `@Service` novo; o orquestrador não muda.
+
+## Alternativa sem Spring: `sealed` + `switch` exaustivo
+
+Quando o conjunto de variantes é **fechado e conhecido** (meios de pagamento, por exemplo), um tipo selado com
+`switch` exaustivo e sem `default` é mais simples que Strategy: um subtipo novo quebra a compilação onde falta
+tratar. Exemplo executável:
+[`Pagamento`](../assets/exemplos/Pagamento.java) (hierarquia
+selada) e [`Tarifacao`](../assets/exemplos/Tarifacao.java)
+(`switch` exaustivo com padrões de record), provados em
+[`TarifacaoTest`](../assets/exemplos/TarifacaoTest.java).
+Prefira Strategy por lista injetada quando as implementações são beans independentes e abertas a extensão.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/SKILL.md" bytes=7758 sha256=3e54d10504b9fcff15e72321f19e2ab34c4f30f8c69081c13e8d1418019675a7 codificacao=texto quebra_final=sim
+---
+name: persistencia-jpa
+description: "Referência de bolso dos problemas mais comuns de JPA/Hibernate — N+1, `LazyInitializationException`, transações mal posicionadas, lost-update, listagens lentas sem paginação, design de entidade/projeção, optimistic locking. Use em dúvida de performance ou comportamento de persistência, ou ao revisar código que toca `Repository`/`@Entity`."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.1.0"
+  domain: persistence
+  triggers: muitas queries, N+1, LazyInitializationException, transação, lock, paginação lenta, JPA, Hibernate, dirty checking
+  role: specialist
+  scope: persistence
+  output-format: code
+  related-skills: banco-de-dados-performance, arquitetura-limpa-java, qualidade-codigo-java
+---
+
+# Persistência JPA
+
+Referência de bolso para os problemas de JPA/Hibernate mais comuns: N+1, `LazyInitializationException`,
+transações mal posicionadas, atualização concorrente perdida e listagens lentas sem paginação. Use
+sempre que houver dúvida de performance ou comportamento de persistência, ou ao revisar código que
+acessa `Repository`/`@Entity`.
+
+## Quando usar / Quando NÃO usar
+
+**Use** para dúvida de performance ou comportamento de persistência e ao revisar código que toca
+`Repository`/`@Entity`.
+
+**Quando NÃO usar:** para dúvida sobre em qual camada uma classe deve viver (ex.: onde fica o
+repository), use `arquitetura-limpa-java`. Para gerar o esqueleto de uma aplicação nova com banco de
+dados (overlay `rest-crud-banco`), use `criar-aplicacao-java`. Para revisão de código completa (não só
+persistência), use `revisao-de-codigo-java`. Para tuning de banco (índices, `EXPLAIN ANALYZE`,
+configuração do SGBD), use `banco-de-dados-performance`.
+
+## Entradas
+
+- Trecho de código (`@Entity`, `Repository`, use case) ou o sintoma observado (log de SQL, exceção, latência).
+- Versão do banco/dialeto (PostgreSQL ou MySQL) quando a dúvida envolver lock, timeout ou isolamento.
+- Contexto de implantação: várias réplicas da aplicação? réplica de leitura? rolling deploy?
+
+## Decisão
+
+Tabela problema → solução:
+
+| Problema | Sintoma | Solução |
+|---|---|---|
+| N+1 queries | Muitos `SELECT` no log para uma única listagem | `JOIN FETCH` (JPQL) ou `@EntityGraph` |
+| `LazyInitializationException` | Erro ao acessar associação fora da transação | Projeção DTO ou `JOIN FETCH` — **nunca** `enable_lazy_load_no_trans` |
+| Update lento | Overhead de dirty checking em consultas grandes | `@Transactional(readOnly = true)` nos métodos de leitura |
+| Lost update | Duas transações concorrentes sobrescrevem uma a outra | Locking otimista com `@Version` |
+| Listagem lenta | Página carrega tudo de uma vez, sem limite | `Pageable` + projeção (retornar só os campos necessários) |
+| Insert em lote lento | Uma query de `INSERT` por registro | `hibernate.jdbc.batch_size` + `saveAll` |
+
+Onde ler o detalhe de cada linha: veja o [guia de references](#guia-de-references).
+
+## Passo a passo (checklist)
+
+- [ ] Reproduza com o SQL visível (`hibernate.SQL: DEBUG`) e **conte** as queries antes de mudar.
+- [ ] Identifique o sintoma na tabela acima e abra a reference correspondente.
+- [ ] Aplique **uma** correção por vez (fetch, projeção, transação, lock).
+- [ ] Confirme que `@Transactional` está no use case e que não há auto-invocação.
+- [ ] Se há escrita concorrente: escolha otimista (`@Version`), pessimista ou UPDATE condicional atômico.
+- [ ] Se há mudança de schema: aplique expand/contract; índices pesados seguem `banco-de-dados-performance`.
+- [ ] Reconte as queries / reexecute o teste de concorrência e registre antes/depois.
+
+## Saída
+
+Código ajustado (entidade, repository, use case) com a mudança de queries medida (antes/depois), ou parecer
+de revisão apontando o anti-padrão, a severidade e a correção da reference correspondente.
+
+## Validação
+
+- Número de queries por requisição caiu e é estável (não cresce com o tamanho da lista).
+- Nenhuma `LazyInitializationException` com `spring.jpa.open-in-view: false`.
+- Teste de concorrência (duas transações) prova o comportamento de lock/`@Version`/unique constraint;
+  referência executável: [`ProcessadorIdempotenteExternoIT`](assets/exemplos/ProcessadorIdempotenteExternoIT.java).
+- Migration compatível com a versão anterior da aplicação (rollback de app funciona com o schema expandido).
+
+## Gotchas
+
+- `@Transactional` em chamada interna (`this.metodo()`) (`DAD-TRX-01`) é ignorado em silêncio — extraia para outro bean.
+- `try/catch` em volta de `save(...)` (`DAD-LCK-01`) não pega `OptimisticLockingFailureException`: o flush acontece no
+  commit; use `saveAndFlush` ou trate no handler central (409).
+- `existsBy...` seguido de `save(...)` (`DAD-UNQ-01`) é check-then-act: quem arbitra é a unique constraint criada na migration.
+- `@Data` em entidade e `FetchType.EAGER` em coleção (`DAD-EAG-01`) e `findAll()` sem `Pageable` (`RES-PAG-01`, ADR-TIME-0007) são os três vilões clássicos.
+- `JOIN FETCH` de coleção com `Pageable` (`DAD-PAG-01`) pagina em memória.
+- Leitura de réplica (`DAD-RPL-01`, NÃO DEVE, Crítico) não serve para decisão de negócio nem para read-your-writes; `readOnly = true` sozinho não decide o roteamento.
+- Pool de conexões e timeouts de aquisição: fonte única em
+  [orcamento-conexoes](../banco-de-dados-performance/references/orcamento-conexoes.md).
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [references/n-mais-um.md](references/n-mais-um.md) | N+1, `JOIN FETCH`/`@EntityGraph`/projeção, `EAGER`, `findAll()` sem paginação, `open-in-view` |
+| [references/transacoes.md](references/transacoes.md) | Onde fica `@Transactional`, `readOnly`, auto-invocação, transação curta sem I/O |
+| [references/entidades-projecoes.md](references/entidades-projecoes.md) | Convenções de entidade/repository, DTO record, idempotência por unique constraint, `ddl-auto` |
+| [references/locking.md](references/locking.md) | `@Version`, lock pessimista, deadlock, UPDATE condicional, isolamento e timeouts |
+| [references/migrations-expand-contract.md](references/migrations-expand-contract.md) | Mudança de schema em rolling deploy, rollback |
+| [references/replica-leitura.md](references/replica-leitura.md) | Réplica com atraso, read-your-writes, roteamento |
+| [../banco-de-dados-performance/references/orcamento-conexoes.md](../banco-de-dados-performance/references/orcamento-conexoes.md) | Fonte única de pool/HikariCP/proxy de conexões (não duplicada aqui) |
+| [../banco-de-dados-performance/assets/diagnostico-postgresql.sql](../banco-de-dados-performance/assets/diagnostico-postgresql.sql) | Locks bloqueantes, lag de réplica, dead tuples em produção |
+
+Exemplos Java relacionados (`assets/exemplos/`, ilustrativos):
+[`ProcessadorIdempotente`](assets/exemplos/ProcessadorIdempotente.java)
+(unique constraint + transação do efeito),
+[`ProcessadorIdempotenteExternoIT`](assets/exemplos/ProcessadorIdempotenteExternoIT.java)
+(concorrência em PostgreSQL real). Padrão completo de outbox e replay:
+[idempotência, outbox e replay](../mensageria-sqs-kafka/references/idempotencia-outbox-replay-java.md).
+
+## Quem aplica o quê
+
+| Situação | Quem | Skill |
+|---|---|---|
+| Diagnosticar N+1, lock, transação | agent `especialista-banco-dados` ou sessão principal | esta skill |
+| Gerar repository/entidade novos | agent `java-construtor` | esta skill + `arquitetura-limpa-java` |
+| Revisar código que toca `Repository`/`@Entity` | agent `java-revisor` | esta skill + `revisao-de-codigo-java` |
+| Índice, `EXPLAIN ANALYZE`, tuning do SGBD | agent `especialista-banco-dados` | `banco-de-dados-performance` |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/assets/exemplos/ProcessadorIdempotente.java" bytes=4640 sha256=8b40a43572e1828f9e85884fd67302c5de7fdb57f8bc6cde22c748f7e6d1a5d7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import javax.sql.DataSource;
+import java.sql.*;
+import java.util.*;
+
+public final class ProcessadorIdempotente {
+    /**
+     * Mesma chave de idempotência com payload diferente: conflito, nunca sobrescrita silenciosa.
+     * Exceção de domínio específica e não checada (ERR-EXC-01); a borda a traduz para 409.
+     */
+    public static final class ConflitoDeChave extends RuntimeException {
+        ConflitoDeChave(String mensagem) { super(mensagem); }
+    }
+
+    private final DataSource banco;
+    public ProcessadorIdempotente(DataSource banco) { this.banco = Objects.requireNonNull(banco); }
+
+    public void preparar() throws SQLException {
+        try (var conexao = banco.getConnection(); var comando = conexao.createStatement()) {
+            comando.execute("CREATE TABLE IF NOT EXISTS pedidos (id VARCHAR(36) PRIMARY KEY, centavos BIGINT NOT NULL)");
+            comando.execute("CREATE TABLE IF NOT EXISTS idempotencia (tenant VARCHAR(80), chave VARCHAR(80), centavos BIGINT NOT NULL, resultado VARCHAR(36) NOT NULL, PRIMARY KEY(tenant, chave))");
+            // A sequência define a ordem de publicação; UUID aleatório não preserva ordem de criação.
+            comando.execute("CREATE TABLE IF NOT EXISTS outbox (seq BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+                    + "id VARCHAR(36) NOT NULL UNIQUE, publicado BOOLEAN NOT NULL)");
+        }
+    }
+
+    /** Orquestra: valida, grava reserva + pedido + outbox na mesma transação e trata a corrida pela restrição única. */
+    public String processar(String tenant, String chave, long centavos) throws SQLException {
+        validar(tenant, chave, centavos);
+        try (var conexao = banco.getConnection()) {
+            conexao.setAutoCommit(false);
+            try {
+                String id = gravar(conexao, tenant, chave, centavos);
+                conexao.commit();
+                return id;
+            } catch (SQLException erro) {
+                conexao.rollback();
+                if (!"23505".equals(erro.getSQLState())) throw erro;
+                // A restrição única arbitra a corrida entre conexões/instâncias.
+                return resultadoAnterior(tenant, chave, centavos);
+            } catch (RuntimeException erro) {
+                conexao.rollback();
+                throw erro;
+            }
+        }
+    }
+
+    private static void validar(String tenant, String chave, long centavos) {
+        boolean tenantInvalido = tenant == null || tenant.isBlank() || tenant.length() > 80;
+        boolean chaveInvalida = chave == null || chave.isBlank() || chave.length() > 80;
+        if (tenantInvalido || chaveInvalida || centavos <= 0) throw new IllegalArgumentException("Pedido inválido");
+    }
+
+    private static String gravar(Connection conexao, String tenant, String chave, long centavos) throws SQLException {
+        String id = UUID.randomUUID().toString();
+        executar(conexao, "INSERT INTO idempotencia(tenant,chave,centavos,resultado) VALUES(?,?,?,?)", tenant, chave, centavos, id);
+        executar(conexao, "INSERT INTO pedidos(id,centavos) VALUES(?,?)", id, centavos);
+        executar(conexao, "INSERT INTO outbox(id,publicado) VALUES(?,false)", id);
+        return id;
+    }
+
+    private static void executar(Connection conexao, String sql, Object... parametros) throws SQLException {
+        try (var comando = conexao.prepareStatement(sql)) {
+            for (int i = 0; i < parametros.length; i++) comando.setObject(i + 1, parametros[i]);
+            comando.executeUpdate();
+        }
+    }
+
+    private String resultadoAnterior(String tenant, String chave, long centavos) throws SQLException {
+        try (var conexao = banco.getConnection();
+             var consulta = conexao.prepareStatement("SELECT centavos,resultado FROM idempotencia WHERE tenant=? AND chave=?")) {
+            consulta.setString(1, tenant);
+            consulta.setString(2, chave);
+            try (var resultado = consulta.executeQuery()) {
+                if (!resultado.next()) throw new SQLException("Resultado idempotente ausente");
+                if (resultado.getLong(1) != centavos) throw new ConflitoDeChave("Chave reutilizada com payload diferente");
+                return resultado.getString(2);
+            }
+        }
+    }
+
+    public long quantidadePedidos() throws SQLException {
+        try (var conexao = banco.getConnection(); var consulta = conexao.createStatement();
+             var resultado = consulta.executeQuery("SELECT COUNT(*) FROM pedidos")) {
+            resultado.next();
+            return resultado.getLong(1);
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/assets/exemplos/ProcessadorIdempotenteExternoIT.java" bytes=2372 sha256=622a45408e7457a7c4c464e1b80ef9fb6f8179306f622ad217aa90f249d6799c codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import javax.sql.DataSource;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/** Mesma prova do teste local, agora em PostgreSQL real: a restrição única arbitra conexões concorrentes. */
+class ProcessadorIdempotenteExternoIT {
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer(ServicosExternos.POSTGRES);
+    static DataSource banco;
+
+    @BeforeAll
+    static void iniciar() throws Exception {
+        POSTGRES.start();
+        banco = ServicosExternos.dataSource(POSTGRES);
+        new ProcessadorIdempotente(banco).preparar();
+    }
+
+    @AfterAll
+    static void parar() {
+        POSTGRES.stop();
+    }
+
+    @DisplayName("ProcessadorIdempotenteExterno: Duplicatas concorrentes em conexoes distintas devem gerar um unico pedido")
+    @Test
+    void duplicatasConcorrentesEmConexoesDistintasDevemGerarUmUnicoPedido() throws Exception {
+        int concorrentes = 16;
+        var largada = new CyclicBarrier(concorrentes);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var respostas = new ArrayList<Future<String>>();
+            for (int i = 0; i < concorrentes; i++) {
+                respostas.add(executor.submit(() -> {
+                    largada.await(10, TimeUnit.SECONDS);
+                    // Cada instância representa uma réplica diferente da aplicação.
+                    return new ProcessadorIdempotente(banco).processar("tenant-pg", "pedido-42", 990);
+                }));
+            }
+            var ids = new HashSet<String>();
+            for (var resposta : respostas) ids.add(resposta.get(30, TimeUnit.SECONDS));
+            assertEquals(1, ids.size());
+        }
+        assertThrows(ProcessadorIdempotente.ConflitoDeChave.class,
+                () -> new ProcessadorIdempotente(banco).processar("tenant-pg", "pedido-42", 991));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/assets/exemplos/ProcessadorIdempotenteTest.java" bytes=3269 sha256=7bbfd809562f0049df3f08d13fbc8fdd3dbb257a55689c4d27ee1fbe66316bee codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import javax.sql.DataSource;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+class ProcessadorIdempotenteTest {
+    static DataSource banco() {
+        var ds = new JdbcDataSource();
+        ds.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=5000");
+        return ds;
+    }
+
+    @DisplayName("ProcessadorIdempotente: Duplicatas concorrentes e reinicio devem produzir um efeito")
+    @Test
+    void duplicatasConcorrentesEReinicioDevemProduzirUmEfeito() throws Exception {
+        DataSource ds = banco();
+        var processador = new ProcessadorIdempotente(ds);
+        processador.preparar();
+        var iniciar = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var respostas = new ArrayList<Future<String>>();
+            for (int i = 0; i < 8; i++) {
+                respostas.add(executor.submit(() -> {
+                    if (!iniciar.await(5, TimeUnit.SECONDS)) throw new TimeoutException();
+                    return processador.processar("tenant-a", "pedido-1", 1500);
+                }));
+            }
+            iniciar.countDown();
+            var ids = new HashSet<String>();
+            for (var resposta : respostas) ids.add(resposta.get(10, TimeUnit.SECONDS));
+            assertEquals(1, ids.size());
+            // "Reinício": nova instância sobre o mesmo banco devolve o resultado anterior.
+            assertEquals(ids.iterator().next(), new ProcessadorIdempotente(ds).processar("tenant-a", "pedido-1", 1500));
+        }
+        assertEquals(1, processador.quantidadePedidos());
+    }
+
+    @DisplayName("ProcessadorIdempotente: Mesma chave com payload diferente deve conflitar e escopo por tenant deve isolar")
+    @Test
+    void mesmaChaveComPayloadDiferenteDeveConflitarEEscopoPorTenantDeveIsolar() throws Exception {
+        var processador = new ProcessadorIdempotente(banco());
+        processador.preparar();
+        processador.processar("tenant-a", "pedido-1", 1500);
+        assertThrows(ProcessadorIdempotente.ConflitoDeChave.class, () -> processador.processar("tenant-a", "pedido-1", 2000));
+        processador.processar("tenant-b", "pedido-1", 2000);
+        assertEquals(2, processador.quantidadePedidos());
+    }
+
+    @DisplayName("ProcessadorIdempotente: Entrada invalida nao deve gravar nada")
+    @Test
+    void entradaInvalidaNaoDeveGravarNada() throws Exception {
+        var processador = new ProcessadorIdempotente(banco());
+        processador.preparar();
+        assertThrows(IllegalArgumentException.class, () -> processador.processar("", "chave", 10));
+        assertThrows(IllegalArgumentException.class, () -> processador.processar("t", "chave", 0));
+        assertEquals(0, processador.quantidadePedidos());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/evals/evals.json" bytes=2231 sha256=6306f9ed0bdd3416bea68b57b8b774931bb8e664b90f58a15b68577d10c545fe codificacao=texto quebra_final=sim
+{
+  "skill_name": "persistencia-jpa",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "A listagem de pedidos faz 1 SELECT mais 1 por pedido para buscar os itens, e às vezes recebo LazyInitializationException no controller.",
+      "expected_output": "Corrige N+1 com JOIN FETCH ou @EntityGraph e a LazyInitializationException com projeção DTO ou JOIN FETCH, nunca com enable_lazy_load_no_trans; avisa que JOIN FETCH de coleção com Pageable pagina em memória",
+      "files": [],
+      "expectations": [
+        "Usa JOIN FETCH ou @EntityGraph para o N+1",
+        "Usa projeção DTO ou JOIN FETCH para o LazyInitializationException",
+        "Não habilita enable_lazy_load_no_trans",
+        "Alerta que JOIN FETCH de coleção com Pageable pagina em memória"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Duas pessoas editam o mesmo cadastro e a última sobrescreve a anterior. Coloquei try/catch em volta do save() para tratar o conflito.",
+      "expected_output": "Resolve lost update com locking otimista (@Version); explica que o try/catch em volta de save não pega OptimisticLockingFailureException porque o flush ocorre no commit, e trata no handler central (409) ou com saveAndFlush",
+      "files": [],
+      "expectations": [
+        "Introduz @Version para locking otimista",
+        "Explica que o flush acontece no commit e o try/catch em volta de save() não pega a exceção",
+        "Trata OptimisticLockingFailureException em handler central devolvendo 409",
+        "Na atualização, carrega a entidade gerenciada e confere a versão enviada pelo cliente (corpo ou If-Match), sem save de entidade nova montada a partir do DTO"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Meu endpoint de listagem está lento e carrega todos os registros, como paginar com projeção?",
+      "@Transactional na chamada interna this.metodo() parece não funcionar, por quê?",
+      "Como configuro insert em lote com hibernate.jdbc.batch_size?"
+    ],
+    "should_not_trigger": [
+      "Analise o EXPLAIN ANALYZE desta query e sugira um índice.",
+      "Como ajusto o autovacuum e o work_mem do PostgreSQL?",
+      "Em qual camada hexagonal fica a interface do Repository?"
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/references/entidades-projecoes.md" bytes=5625 sha256=30a93d2625f4329c3a14feff4ecabeb4017d8ae953c0464b4d0e8862492377a5 codificacao=texto quebra_final=sim
+Leia este arquivo quando for modelar ou revisar `@Entity`, `JpaRepository`, DTOs de borda, idempotência por unique constraint ou `ddl-auto`, e ao decidir entre devolver entidade ou projeção.
+
+## Convenções do projeto
+
+- **Entidade JPA em `infrastructure/persistence/`** — nunca no `domain/`, que permanece livre de
+  `jakarta.persistence.*`. Use Lombok `@Getter @Setter @NoArgsConstructor`, nunca `@Data` em entidade
+  JPA (`@Data` gera `equals`/`hashCode` a partir de todos os campos, o que quebra com proxies do
+  Hibernate e coleções lazy).
+- **`JpaRepository` em `infrastructure/persistence/`**, package-private, sem implementação manual —
+  quem o expõe para fora é o adapter que implementa a `port/out` (`PedidoRepository` do `domain`).
+  O use case injeta a porta, nunca o `JpaRepository`. Camadas descritas em detalhe na skill
+  `arquitetura-limpa-java`.
+- **Idempotência persistente via unique constraint, na transação do efeito**: a restrição única (criada
+  pela migration (`DAD-UNQ-01`; veja o SQL abaixo), não só por `@Column(unique = true)`) é quem arbitra duplicatas. `existsByIdPedido(...)`
+  seguido de `save(...)` é **check-then-act**: duas instâncias passam pela checagem ao mesmo tempo e uma
+  delas falha (ou duplica, se não houver restrição). Grave o registro de idempotência e o efeito na mesma
+  transação e trate a violação:
+
+  ```java
+  // application — o caso de uso abre a transação; a restrição única decide quem venceu.
+  @Transactional
+  public PedidoId criar(CriarPedido comando) {
+      try {
+          idempotencia.saveAndFlush(new IdempotenciaEntity(comando.tenant(), comando.chave(), comando.hashPayload()));
+          var pedido = pedidos.save(PedidoEntity.de(comando));
+          outbox.save(OutboxEntity.pedidoCriado(pedido));
+          return pedido.id();
+      } catch (DataIntegrityViolationException duplicata) {
+          // A transação atual está marcada para rollback: leia o resultado anterior em transação nova
+          // (outro bean/método REQUIRES_NEW) e compare o hash do payload — diferente é conflito (422/409).
+          throw new RequisicaoRepetida(comando.tenant(), comando.chave());
+      }
+  }
+  ```
+
+  Padrão completo, outbox e provas executáveis: `mensageria-sqs-kafka`
+  ([idempotência, outbox e replay](../../mensageria-sqs-kafka/references/idempotencia-outbox-replay-java.md)).
+- **DTO record nas bordas via MapStruct**: a entidade JPA nunca atravessa `infrastructure/web/`;
+  `ProdutoMapper`
+  (`@Mapper(componentModel = "spring")`) converte `Produto` para os records `CriarProdutoRequest`/
+  `ProdutoResponse` definidos no controller.
+- **`ddl-auto`** (`DAD-DDL-01`, NÃO DEVE, Crítico): `update`/`create*` só em perfil local/test; em produção use `validate` — o schema é gerenciado por migration (Flyway/Liquibase),
+  não pelo Hibernate.
+
+
+## Antes/depois: entidade com `@Data` vazando pela borda
+
+```java
+// ANTES - @Data gera equals/hashCode por todos os campos (quebra com proxy/lazy) e a entidade sai no JSON
+@Data
+@Entity
+public class Pedido {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    @OneToMany(mappedBy = "pedido", fetch = FetchType.EAGER)
+    private List<ItemPedido> itens;
+}
+
+@GetMapping("/pedidos/{id}")
+Pedido buscar(@PathVariable Long id) { // contrato de API acoplado ao schema
+    return repository.findById(id).orElseThrow();
+}
+```
+
+```java
+// DEPOIS - entidade enxuta em infrastructure/persistence + record na borda via mapper
+@Entity
+@Table(name = "pedidos")
+@Getter
+@Setter
+@NoArgsConstructor
+public class Pedido {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    @OneToMany(mappedBy = "pedido", fetch = FetchType.LAZY)
+    private List<ItemPedido> itens;
+
+    @Override
+    public boolean equals(Object outro) { // igualdade só pelo id, segura com proxies
+        return outro instanceof Pedido p && id != null && id.equals(p.id);
+    }
+
+    @Override
+    public int hashCode() {
+        return getClass().hashCode(); // estável antes e depois do persist
+    }
+}
+
+public record PedidoResponse(Long id, int totalItens) { }
+
+@GetMapping("/pedidos/{id}")
+PedidoResponse buscar(@PathVariable Long id) {
+    return mapper.paraResponse(useCase.buscarPorId(id)); // o use case abre a transação e carrega o necessário
+}
+```
+
+## Antes/depois: leitura de poucos campos
+
+```java
+// ANTES - findAll() devolve a entidade inteira só para listar nome e preço
+List<Produto> todos = repository.findAll();
+```
+
+```java
+// DEPOIS - projeção por record (o Spring Data usa o construtor) com paginação
+public record ProdutoResumo(Long id, String nome, BigDecimal preco) { }
+
+Page<ProdutoResumo> listar(Pageable pageable); // método declarado no JpaRepository<Produto, Long>
+```
+
+## Execução comprovada
+
+Idempotência por unique constraint, provada contra PostgreSQL real com 16 conexões concorrentes:
+[`ProcessadorIdempotenteExternoIT`](../assets/exemplos/ProcessadorIdempotenteExternoIT.java)
+(implementação em [`ProcessadorIdempotente`](../assets/exemplos/ProcessadorIdempotente.java)).
+
+## Migration com unique constraint (`DAD-UNQ-01`, `DAD-MIG-01`)
+
+```sql
+-- V3__idempotencia_pedido.sql (Flyway): expand — a constraint nasce na migration, antes de a aplicação depender dela
+CREATE TABLE IF NOT EXISTS idempotencia (
+    tenant     VARCHAR(80)  NOT NULL,
+    chave      VARCHAR(80)  NOT NULL,
+    resultado  VARCHAR(36)  NOT NULL,
+    criado_em  TIMESTAMP    NOT NULL DEFAULT now(),
+    CONSTRAINT uk_idempotencia UNIQUE (tenant, chave)   -- quem arbitra a corrida; sem check-then-act
+);
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/references/locking.md" bytes=7989 sha256=a6bc57b3feb112765a243e018de10a076b4aaf8d8b815abe6e7976db14ddafc0 codificacao=texto quebra_final=sim
+Leia este arquivo quando houver risco de lost update, conflito de escrita concorrente, reserva de estoque, deadlock, necessidade de `@Version`, lock pessimista, isolamento ou timeout de transação.
+
+## Locking otimista
+
+Para evitar *lost update* (duas transações leem o mesmo registro e a segunda grava por cima da
+primeira sem saber que ele mudou), adicione `@Version` na entidade:
+
+```java
+// infrastructure/persistence/Produto.java
+@Entity
+@Table(name = "produtos")
+@Getter
+@Setter
+@NoArgsConstructor
+public class Produto {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Version
+    private Long versao;
+
+    private String nome;
+    private BigDecimal preco;
+
+    public void validar() {
+        if (preco == null || preco.signum() <= 0) {
+            throw new BusinessException("Preco do produto deve ser maior que zero");
+        }
+    }
+}
+```
+
+O Hibernate incrementa `versao` a cada `UPDATE` e compara o valor lido com o valor atual no banco; se
+divergirem, lança `OptimisticLockingFailureException`. **Atenção ao momento:** a verificação acontece no
+*flush*, que normalmente ocorre no commit — **depois** do `return` do método `@Transactional`. Um `try/catch`
+em volta de `save(...)` dentro da transação não pega o conflito. Duas opções corretas:
+
+```java
+// Opção 1 — forçar o flush dentro do try (o conflito aparece aqui)
+@Transactional
+public Produto atualizar(Produto produto) {
+    try {
+        return repository.saveAndFlush(produto);
+    } catch (OptimisticLockingFailureException conflito) {
+        throw new ConflitoDeConcorrencia("Produto foi alterado por outro processo", conflito);
+    }
+}
+
+// Opção 2 — traduzir fora da transação, no handler central de erros (infrastructure/web)
+@ExceptionHandler(OptimisticLockingFailureException.class)
+ProblemDetail conflito(OptimisticLockingFailureException erro) {
+    return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "Recurso alterado por outra requisição; releia e tente de novo.");
+}
+```
+
+Conflito de concorrência é **409** (ver `api-rest-design`); o cliente relê e decide. Repetir automaticamente
+só é seguro se a operação for recalculada a partir do estado novo (releitura + reaplicação), com tentativas
+limitadas.
+
+### Atualização (PUT) com `@Version`
+
+`@Version` só protege o PUT se a versão que o **cliente leu** chegar até a comparação. O cliente devolve essa
+versão no corpo (`versao`) ou em `If-Match` (ETag). A atualização **carrega a entidade gerenciada**, confere a
+versão, copia os campos editáveis e deixa o dirty checking gerar `UPDATE ... WHERE id = ? AND versao = ?`.
+
+```java
+// ANTES - monta uma entidade nova a partir do DTO e chama save
+repository.save(mapper.paraEntidade(new Produto(id, nome, preco)));
+// Long versao == null → Spring Data trata como nova → persist de entidade com id: o PUT falha.
+// long versao == 0    → merge com versão 0 → todo PUT depois do primeiro dá conflito.
+// Nenhum dos dois compara com a versão que o cliente leu: o lost update continua possível.
+```
+
+```java
+// DEPOIS - carrega, confere a versão recebida, altera a entidade gerenciada
+@Transactional
+public Produto atualizar(Long id, long versaoLida, AtualizarProduto comando) {
+    Produto produto = repository.findById(id).orElseThrow(() -> new ProdutoNaoEncontrado(id));   // 404
+    if (produto.getVersao() != versaoLida) {           // alguém gravou depois da leitura do cliente
+        throw new ConflitoDeConcorrencia("Produto alterado por outra requisição; releia e tente de novo.");
+    }
+    produto.setNome(comando.nome());                    // só campos editáveis; nunca id nem versao
+    produto.setPreco(comando.preco());
+    return repository.saveAndFlush(produto);            // UPDATE com versao no WHERE; devolve a versão nova
+}
+```
+
+A comparação explícita pega o conflito entre a leitura do cliente e a requisição. O `WHERE versao = ?` do flush
+pega a corrida entre o `findById` e o commit (`OptimisticLockingFailureException`). Os dois viram **409**; com
+`If-Match`, a divergência pode ser **412**. `saveAndFlush` devolve a versão já incrementada, que vai na resposta
+(ou no `ETag`) para o próximo PUT. Criação continua com `save` de entidade com `id` e `versao` nulos (`persist`).
+
+## Locking pessimista, isolamento e timeouts
+
+Use lock pessimista quando o conflito é frequente e repetir é caro (ex.: reservar a última unidade de estoque):
+
+```java
+// infrastructure/persistence — SELECT ... FOR UPDATE com espera limitada (sem timeout, espera indefinida)
+@Lock(LockModeType.PESSIMISTIC_WRITE)
+@QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "2000"))
+@Query("select e from EstoqueEntity e where e.sku = :sku")
+Optional<EstoqueEntity> travarPorSku(@Param("sku") String sku);
+```
+
+- O suporte ao hint de timeout varia por banco/dialeto (o PostgreSQL não tem `FOR UPDATE WAIT n`; lá, garanta o
+  limite com `lock_timeout` por papel ou `SET LOCAL lock_timeout` na transação). Confira o SQL gerado e teste
+  a espera com duas transações concorrentes.
+- Trave sempre na **mesma ordem** (ex.: por id crescente) para evitar deadlock; o banco aborta uma das
+  transações em deadlock — trate como conflito transitório com retry limitado.
+- Transação curta: nada de chamada HTTP, fila ou espera de backoff com lock/conexão seguros.
+- Atualização condicional atômica dispensa lock explícito em muitos casos:
+  `update estoque set quantidade = quantidade - :qtd where sku = :sku and quantidade >= :qtd` (linhas afetadas
+  = 0 → sem estoque).
+- `@Transactional(timeout = 5)` (segundos) e `statement_timeout`/`setQueryTimeout` limitam a duração; o
+  nível de isolamento padrão (READ COMMITTED no PostgreSQL, REPEATABLE READ no MySQL/InnoDB) muda quais
+  anomalias são possíveis — documente quando depender de um nível específico.
+
+
+## Antes/depois: check-then-act vs atualização condicional atômica
+
+```java
+// ANTES - lê, decide em memória e grava: duas transações leem 1 unidade e ambas "vendem"
+@Transactional
+public void reservar(String sku, int qtd) {
+    EstoqueEntity estoque = repository.findBySku(sku).orElseThrow();
+    if (estoque.getQuantidade() < qtd) {
+        throw new SemEstoque(sku);
+    }
+    estoque.setQuantidade(estoque.getQuantidade() - qtd); // lost update sem @Version nem lock
+}
+```
+
+```java
+// DEPOIS - o banco arbitra: UPDATE condicional atômico, sem lock explícito nem releitura
+public interface EstoqueRepository extends JpaRepository<EstoqueEntity, Long> {
+
+    @Modifying
+    @Query("update EstoqueEntity e set e.quantidade = e.quantidade - :qtd "
+            + "where e.sku = :sku and e.quantidade >= :qtd")
+    int baixar(@Param("sku") String sku, @Param("qtd") int qtd);
+}
+
+@Transactional
+public void reservar(String sku, int qtd) {
+    if (repository.baixar(sku, qtd) == 0) { // 0 linhas afetadas = sem estoque (ou sku inexistente)
+        throw new SemEstoque(sku);
+    }
+}
+```
+
+## Antes/depois: espera de lock ilimitada no PostgreSQL
+
+```sql
+-- ANTES - sem limite: uma transação lenta segura todas as demais atrás do SELECT ... FOR UPDATE
+SELECT * FROM estoque WHERE sku = 'ABC-1' FOR UPDATE;
+
+-- DEPOIS - espera limitada na própria transação; estourou, o banco aborta e a aplicação trata como conflito
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SELECT * FROM estoque WHERE sku = 'ABC-1' FOR UPDATE;
+COMMIT;
+```
+
+Para investigar quem está bloqueando quem em produção, use a consulta de locks de
+[diagnostico-postgresql.sql](../../banco-de-dados-performance/assets/diagnostico-postgresql.sql).
+
+## Execução comprovada
+
+Corrida de 16 conexões reais contra PostgreSQL arbitrada por restrição única (nenhuma duplicata passa, nem
+sem lock explícito):
+[`ProcessadorIdempotenteExternoIT`](../assets/exemplos/ProcessadorIdempotenteExternoIT.java);
+versão local sem container: [`ProcessadorIdempotenteTest`](../assets/exemplos/ProcessadorIdempotenteTest.java).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/references/migrations-expand-contract.md" bytes=2642 sha256=7c8ee59adb0c897e16948afec5a62639613542febe323622a9d6801282e1777e codificacao=texto quebra_final=sim
+Leia este arquivo quando for mudar o schema com a aplicação rodando em várias versões ao mesmo tempo (rolling deploy), planejar rollback ou criar índice em tabela grande dentro de uma migration.
+
+## Migrations: expand/contract e rollback
+
+Regra verificável: `DAD-MIG-01`.
+
+Mudança de schema com aplicação rodando em várias versões ao mesmo tempo (rolling deploy):
+
+1. **Expand** — adicionar coluna/tabela **compatível** (nullable ou com default), sem remover nada.
+2. **Migrar** — aplicação nova escreve nos dois formatos; backfill em lotes pequenos, com pausa e medição de lag.
+3. **Contract** — remover o formato antigo só depois que nenhuma versão antiga roda (e após janela de rollback).
+
+Rollback de aplicação precisa funcionar com o schema já expandido; rollback de schema destrutivo (drop) não
+existe na prática — por isso o drop vem por último. Índices em tabelas grandes seguem
+`banco-de-dados-performance` (`CONCURRENTLY` no PostgreSQL, Online DDL no MySQL; migration não transacional).
+
+
+## Antes/depois: renomear coluna sem derrubar a versão antiga
+
+Renomear `nome` para `nome_completo` num único passo quebra as réplicas ainda na versão anterior durante o
+rolling deploy. Em três migrations (Flyway), cada uma compatível com a aplicação em execução:
+
+```sql
+-- ANTES - quebra a versão antiga da aplicação no instante em que roda
+ALTER TABLE clientes RENAME COLUMN nome TO nome_completo;
+```
+
+```sql
+-- V10__expand_nome_completo.sql  (EXPAND: aditiva, nullable, nada removido)
+ALTER TABLE clientes ADD COLUMN nome_completo VARCHAR(200);
+
+-- V11__backfill_nome_completo.sql  (MIGRAR: em lotes pequenos; repita até 0 linhas)
+UPDATE clientes SET nome_completo = nome
+WHERE id IN (SELECT id FROM clientes WHERE nome_completo IS NULL ORDER BY id LIMIT 5000);
+
+-- V12__contract_nome.sql  (CONTRACT: só depois que nenhuma versão antiga roda e a janela de rollback passou)
+ALTER TABLE clientes DROP COLUMN nome;
+```
+
+Entre V10 e V12 a aplicação nova escreve nos **dois** campos (e lê do novo, com fallback no antigo):
+
+```java
+// Java 25 - fase "migrar": escreve nos dois formatos para que o rollback da aplicação continue funcionando
+public void atualizarNome(ClienteEntity cliente, String nome) {
+    cliente.setNome(nome);          // formato antigo (será removido no contract)
+    cliente.setNomeCompleto(nome);  // formato novo
+}
+```
+
+Índices em tabela grande dentro de uma migration: `CREATE INDEX CONCURRENTLY` não roda em transação, então
+a migration precisa ser marcada como não transacional (veja
+[indices](../../banco-de-dados-performance/references/indices.md)).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/persistencia-jpa/references/n-mais-um.md" bytes=6869 sha256=e95d50e1e75e76419bd0113234aa527dd3849a69609eda6d9872286cd00ab464 codificacao=texto quebra_final=sim
+Leia este arquivo quando uma listagem dispara muitas queries, quando houver `LazyInitializationException`, ao decidir entre `JOIN FETCH`, `@EntityGraph` e projeção, ou ao revisar `FetchType.EAGER`, `findAll()` sem paginação e `open-in-view`.
+
+## N+1 em detalhe
+
+Regra verificável: `DAD-NMU-01`.
+
+> O problema de performance mais comum em JPA/Hibernate.
+
+```java
+// infrastructure/persistence/Pedido.java
+@Entity
+@Table(name = "pedidos")
+@Getter
+@Setter
+@NoArgsConstructor
+public class Pedido {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @OneToMany(mappedBy = "pedido", fetch = FetchType.LAZY)
+    private List<ItemPedido> itens;
+}
+```
+
+```java

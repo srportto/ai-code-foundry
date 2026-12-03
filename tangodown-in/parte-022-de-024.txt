@@ -1,0 +1,1970 @@
+#@@TANGODOWN PARTE 22/24
+| `RES` | ADR-TIME-0007 | Resiliência | `CRG` | ADR-TIME-0015 | Carga e performance |
+| `CON` | ADR-TIME-0008 | Concorrência | `CUS` | ADR-TIME-0016 | Redução de custo |
+
+## 5. Matriz diff → ADR e filtro de tecnologia
+
+Antes de passar os grupos do checklist, monte a matriz do que o diff toca (use o mapa da seção 4):
+
+| O diff toca | Prefixos a consultar |
+|---|---|
+| Qualquer `.java` | `QCJ`, `ERR`, `EST`, `OBS` (logs), `SEG` |
+| Fila, listener, producer, DLQ, SNS | `MSG`, `ERR-MSG`, `RES` |
+| Controller, DTO, contrato HTTP | `ERR`, `EST-DTO`, `RES-PAG`, `SEG` |
+| Entidade, repositório, migration, DynamoDB | `DAD`, `EST-TRX` |
+| Cache | `CCH` |
+| Executor, thread, semáforo, virtual thread | `CON`, `RES` |
+| Dockerfile, manifest K8s | `JVM`, `AWS` (se houver LB/IAM), `CUS` |
+| IaC AWS | `AWS`, `CUS`, `SEG` |
+| Configuração, segredos, profiles | `CFG`, `SEG-SEC` |
+| Testes, pipeline, plano de carga | `TST`, `CRG` |
+| Métricas, tracing, alertas | `OBS` |
+
+**Filtro de tecnologia:** regra de tecnologia que o projeto não usa (ex.: `MSG-SQS-*` sem SQS, `DAD-DDB-*` sem DynamoDB, `AWS-*`/`CUS-*` fora da AWS) **não se aplica** e não vira achado nem linha do gate. Use `adr-padroes-java/references/deteccao-stack.md` para detectar a stack.
+
+## 6. Conflito, ajuste e citação
+
+| Situação | Tratamento |
+|---|---|
+| ADR do projeto e ADR de time concordam | Cite a de menor ordem (projeto). |
+| ADR do projeto **ajusta** regra `Ajustável: sim` da ADR de time | Aplique o ajuste; cite "ajustado pela ADR-NNNN". |
+| ADR do projeto ajusta regra `Ajustável: não` | Ignore o ajuste, aplique a severidade do time e reporte a ADR do projeto como achado **Importante** de inconsistência. |
+| Código contradiz ADR `Aceita` sem regra com ID (decisão) | **Importante** com citação da ADR e do trecho violado. |
+| Código segue ADR `Substituída` | **Importante**: cite a substituta. |
+| Duas ADRs aceitas do mesmo nível se contradizem | **Importante** apontando as duas; não escolha uma em silêncio. |
+| Código atende o checklist mas um "Gatilho de revisão" já foi atingido | **Importante**: a ADR precisa ser reaberta. |
+| Severidade condicional (ex.: `AWS-ENC-01` "Crítico com dado sensível") | Use a mais alta quando a condição estiver evidente no diff; senão, a base e registre a dúvida. |
+
+Citação: `Severidade · ID (ADR-TIME-NNNN) · arquivo:linha` para ADR de time e `ID (ADR-NNNN)` para ADR do projeto — nunca `ADR-NNNN` sem namespace para ADR de time.
+
+## 7. Seção "Conformidade com ADRs" e gate de PR
+
+Todo relatório traz a seção "Conformidade com ADRs": liste as ADRs cujos prefixos a matriz marcou como tocados (✅ cumprida · ❌ violada · ⚙️ ajustada). Prefixos aplicáveis ao projeto que o diff não alterou ficam fora (ou ➖, se valer a menção). Sem nenhuma ADR e sem regra aplicável, omita a seção.
+
+**Gate de PR:** copie para o relatório, na seção "Gate de PR (ADR de time)", só as linhas de `assets/adrs-time/checklist-pr.md` cujo prefixo foi tocado e que se aplicam à stack; marque ✅/❌. Regra de tecnologia ausente não entra.
+
+- `tempestivo`: o gate é informativo (aponta as linhas ❌).
+- `auditoria`: linha ❌ é achado **Crítico** (DEVE/NÃO DEVE) e reprova o veredicto.
+
+## 8. Decisão arquitetural sem ADR
+
+Se o diff introduz decisão difícil de reverter e **nenhuma ADR a cobre**, registre achado **Importante** "decisão sem ADR" e recomende registrá-la (agent `arquiteto-sistemas`, variante `design`, template de `adr-padroes-java`). Sinais:
+
+- Nova tecnologia ou dependência de infraestrutura (broker, banco, cache, provedor de nuvem).
+- Mudança de estilo de consistência (síncrono → assíncrono, outbox, saga) ou de contrato público (versão de API).
+- Novo limite de proteção global (timeout, retry, bulkhead, rate limit) sem registro.
+- Quebra de uma regra por "exceção deliberada" explicada só no PR (peça uma ADR de ajuste do projeto, se a regra for `Ajustável: sim`).
+
+Não exija ADR para refactoring local, correção de bug ou escolha de biblioteca utilitária reversível.
+
+## 9. Veredicto
+
+IDs e ADRs **não** alteram os critérios do modo `auditoria`: APROVADO / REPROVADO (1+ Crítico, inclusive linha ❌ do gate) / PENDENTE (evidência ausente, citando `TST-EVD-01`).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/SKILL.md" bytes=8849 sha256=a304e7a82be103a4ee1a60b051d907a24500eb2f922c455c4e3b42f81aa9788c codificacao=texto quebra_final=sim
+---
+name: seguranca-aplicacao-java
+description: "Guia de segurança de aplicação focado em código Java/Spring Boot (não infra de nuvem nem compliance) — OWASP Top 10 aplicado a Java, hashing de senha, validação de entrada, queries parametrizadas, JWT, headers de segurança, CORS, varredura de dependências vulneráveis. Use ao implementar auth/authz, prevenir OWASP, configurar CORS/CSP, emitir/validar JWT ou auditar dependências."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.2.0"
+  domain: security
+  triggers: segurança, OWASP, JWT, bcrypt, SQL injection, XSS, headers de segurança, segredo hardcoded, CVE, CORS
+  role: specialist
+  scope: application-security
+  output-format: code
+  related-skills: monitoramento-java, arquitetura-limpa-java, revisao-de-codigo-java
+---
+
+# Segurança de Aplicação Java
+
+## Quando usar
+
+Guia de segurança focado em **código de aplicação Java/Spring Boot** (não infraestrutura de nuvem,
+redes ou compliance corporativo): OWASP Top 10 aplicado a Java, hashing de senha, validação de
+entrada, queries parametrizadas, JWT, headers de segurança, CORS e varredura de dependências.
+
+## Quando NÃO usar
+
+Infraestrutura de nuvem profunda (redes, IAM, KMS) ou compliance corporativo
+(SOC2, ISO27001) — use o agent `engenheiro-seguranca`. Para segredo
+em log, `monitoramento-java` (`references/logs-estruturados.md`, seção "Regras de ouro") é a fonte.
+
+## Entradas
+
+- Código ou diff a implementar/auditar (controller, service, repository, `SecurityFilterChain`).
+- Superfície exposta: endpoints públicos x autenticados, integrações que chamam URL externa.
+- Stack: Spring Boot 4 / Spring Security 7 / Java 25.
+
+## Decisão: qual item OWASP → qual reference (guia de references)
+
+| Item OWASP | Reference | Quando ler |
+|---|---|---|
+| A01 Broken Access Control (+ mass assignment) | `references/controle-acesso.md` | Ownership, IDOR, `@PreAuthorize`, DTO que expõe `role`/`id` |
+| A02 Cryptographic Failures (+ segredos) | `references/criptografia-senhas.md` | Hash de senha, criptografia em repouso, onde guardar segredo |
+| A03 Injection (+ validação de entrada) | `references/injecao.md` | Query JPQL/SQL/JDBC, `ProcessBuilder`, Bean Validation |
+| A04 Insecure Design | `references/design-inseguro.md` | "Esqueci senha", login, enumeração de usuário, IDOR por design |
+| A05 Security Misconfiguration | `references/configuracao-headers-cors.md` | Headers (CSP/HSTS), CORS, stack trace em erro |
+| API4 Unrestricted Resource Consumption | `references/abuso-recursos-quotas.md` | Limite de payload/página/consulta, quota por cliente, identidade do limitador |
+| A07 Authentication Failures (+ JWT) | `references/autenticacao-jwt.md` | Login, brute force, sessão/logout, emitir/validar JWT, resource server |
+| A08 Integrity Failures (+ CVEs) | `references/integridade-dependencias.md` | Desserialização, Flyway/`ddl-auto`, Dependency-Check, Dependabot |
+| A09 Logging and Monitoring Failures | `references/logs-seguranca.md` | Eventos de auditoria, o que nunca logar, alertas de login |
+| A10 SSRF | `references/ssrf.md` | Backend que chama URL informada pelo cliente |
+
+## Passo a passo (workflow de implementação segura)
+
+**Threat model** (superfície de ataque e ameaças: autenticação, validação, exposição de dados,
+dependências) → **projete controles** (hash de senha, JWT, validação, headers) → **implemente com
+defense in depth** (várias camadas, cada uma com propósito claro) → **valide** (checkpoints
+abaixo) → **documente** as decisões de segurança.
+
+- [ ] Mapear a superfície e escolher os itens OWASP aplicáveis (tabela acima).
+- [ ] Ler apenas as references dos itens escolhidos e aplicar o padrão "CORRETO".
+- [ ] Rodar o checklist por feature (abaixo) e os checkpoints de validação.
+- [ ] Rodar a varredura de dependências e registrar as decisões de segurança.
+
+## Saída
+
+Código com os controles aplicados, testes de segurança (tokens de roles distintas, payloads
+inválidos rejeitados) e o checklist por feature marcado, citando o item OWASP de cada controle.
+
+## Validação
+
+### Checkpoints de validação
+
+- **Autenticação:** brute-force protection (lockout/rate limit), resistência a session fixation,
+  expiração de token, mensagens de credencial inválida (não devem vazar existência de usuário).
+- **Autorização:** horizontal e vertical privilege escalation bloqueadas; teste com tokens de
+  roles/users diferentes.
+- **Validação de entrada:** payloads de SQL injection (`' OR 1=1--`) rejeitados; payloads de XSS
+  (`<script>alert(1)</script>`) escapados ou rejeitados.
+- **Headers/CORS:** valide com scanner (`curl -I`, Mozilla Observatory) que headers estão
+  presentes e que a allowlist de origem CORS está correta.
+
+### Checklist de segurança por feature (use ao implementar)
+
+- [ ] Entrada validada no DTO (`@Valid` + Bean Validation)
+- [ ] Query parametrizada (nunca concatenação)
+- [ ] Autorização por ownership/role verificada (não só autenticação)
+- [ ] Senha hasheada com bcrypt(≥10) ou argon2id
+- [ ] JWT com `alg` allowlist, `iss`/`aud` validados, expiração curta
+- [ ] Segredo em env/secret manager (nunca em código)
+- [ ] Headers de segurança (CSP, HSTS, X-Frame-Options) ativos (`SEG-HDR-01`) e HTTPS no tráfego externo (`SEG-TLS-01`)
+- [ ] CORS com allowlist explícita (sem `*` com credenciais)
+- [ ] Error response sem stack trace, mensagem de exceção nem detalhe de SQL (`SEG-TRC-01`)
+- [ ] Logs de evento de segurança (sem logar o dado sensível)
+- [ ] Rate limit em `/login` e endpoints sensíveis, com identidade confiável (não header livre) (`SEG-RLM-01`)
+- [ ] Limites de payload, página e custo de consulta; quotas por cliente/tenant onde houver abuso possível
+- [ ] Dependências sem CVE crítico/alto
+- [ ] Migrations validadas (Flyway/Liquibase), sem `ddl-auto: update` em prod (`DAD-DDL-01`)
+
+## Gotchas
+
+- Propriedade `spring.security.headers.*` (`SEG-HDR-01`) **não existe** no Spring Boot: headers se configuram na
+  `SecurityFilterChain` (`configuracao-headers-cors.md`).
+- `csrf.disable()` (`SEG-CSR-01`) só vale para API stateless com Bearer token; com cookie de sessão, mantenha CSRF.
+- Validação de entrada não substitui query parametrizada nem escape na saída.
+- Rate limit de aplicação não substitui proteção volumétrica de borda (WAF/CDN).
+- Limites de tráfego, formato de log e MDC têm fonte única em outras skills
+  (`resiliencia-controle-fluxo-java`, `monitoramento-java`); as references apontam, não copiam.
+
+# Constraints
+
+Níveis do registro (`revisao-de-codigo-java/references/checklist-seguranca.md`, `checklist-dados.md`): **NÃO DEVE/DEVE** = Crítico; **DEVERIA** =
+Importante (ajustável quando indicado). Cada item reforça o checklist acima. Itens sem ID são recomendações do foundry.
+
+## Obrigatório (DEVE / NÃO DEVE — Crítico, não ajustável)
+- Senha com bcrypt (strength ≥ 10) ou argon2id; nunca texto puro, reversível, MD5/SHA-1 ou SHA-256 sem salt/custo (`SEG-SEN-01`).
+- Query parametrizada; nunca concatenar entrada em SQL/JPQL/HQL (`SEG-SQL-01`); validar toda entrada.
+- Segredo fora do código e de configuração versionada (`SEG-SEC-01`); `allowedOrigins("*")` com `allowCredentials(true)` proibido (`SEG-COR-01`).
+- Resposta de erro sem stack trace, mensagem de exceção ou detalhe de SQL/infra (`SEG-TRC-01`).
+- `ddl-auto` `update`/`create*` fora de perfil local/test (`DAD-DDL-01`).
+- JWT validado por assinatura com algoritmo fixo, `exp`, `iss` e `aud` (`SEG-JWT-01`); sem `csrf.disable()` com cookie de sessão (`SEG-CSR-01`).
+
+## Esperado (DEVERIA — Importante, ajustável)
+- Rate limit em `/login`, token e recuperação de senha (`SEG-RLM-01`).
+- HTTPS no tráfego externo (`SEG-TLS-01`).
+- Headers de segurança — CSP, HSTS, `X-Frame-Options`/`frame-ancestors` — na `SecurityFilterChain` (`SEG-HDR-01`).
+- Varredura de CVE das dependências no CI com limiar de falha (`SEG-DEP-01`).
+
+## Recomendações do foundry (fora do registro)
+- Logar eventos de segurança (falha de auth, escalada de privilégio) sem logar o segredo.
+- Validação de entrada não substitui query parametrizada nem escape na saída; limites de payload/página/consulta e quotas por tenant.
+
+## Quem aplica o quê
+
+| Situação | Quem | Skill |
+|---|---|---|
+| Implementar feature com segurança (auth, validação) | sessão principal | esta skill |
+| Auditar segurança completa de um serviço (pré-produção) | agent `engenheiro-seguranca` | esta skill + `monitoramento-java` |
+| Configurar Spring Security (filter chain, JWT, CORS) | sessão principal | esta skill |
+| Escanear dependências em CI | sessão principal | esta skill |
+| Revisão arquitetural completa | agent `java-revisor` (modo `auditoria`) | `revisao-de-codigo-java` + esta skill |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/assets/exemplos/LimiteDistribuido.java" bytes=4338 sha256=83e29d804755c29eae2b63513b82da4e59a65645764f43899f8464703edeaea7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import redis.clients.jedis.UnifiedJedis;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+
+/**
+ * Quota global por identidade (janela fixa) num coordenador compartilhado entre réplicas.
+ * Incremento e expiração acontecem numa única operação atômica: não existe "chave sem TTL" que vire quota
+ * permanente se o processo cair no meio. Se o coordenador falhar, aplica um limite local conservador por
+ * instância — nem libera tudo (fail-open), nem bloqueia tudo (fail-closed).
+ */
+public final class LimiteDistribuido {
+    public enum Decisao { PERMITIDO, NEGADO_QUOTA, PERMITIDO_DEGRADADO, NEGADO_DEGRADADO }
+
+    @FunctionalInterface
+    public interface Coordenador {
+        /** Incrementa o contador da janela e garante a expiração, atomicamente; devolve o valor após o incremento. */
+        long incrementar(String chave, Duration janela) throws Exception;
+    }
+
+    // INCR + PEXPIRE no mesmo script: atomicidade garantida pelo servidor. PTTL < 0 também corrige chaves
+    // antigas que ficaram sem expiração (ex.: implementação anterior em dois comandos).
+    private static final String SCRIPT = """
+            local atual = redis.call('INCR', KEYS[1])
+            if redis.call('PTTL', KEYS[1]) < 0 then
+              redis.call('PEXPIRE', KEYS[1], ARGV[1])
+            end
+            return atual
+            """;
+
+    public static Coordenador redis(UnifiedJedis redis) {
+        Objects.requireNonNull(redis);
+        return (chave, janela) -> (Long) redis.eval(SCRIPT, List.of(chave), List.of(String.valueOf(janela.toMillis())));
+    }
+
+    public static String chave(String identidade) {
+        return "ratelimit:" + identidade;
+    }
+
+    private final Coordenador coordenador;
+    private final int limite;
+    private final Duration janela;
+    private final int capacidadeLocal;
+    private final double taxaLocalPorSegundo;
+    private final LongSupplier relogio;
+    private final Map<String, TokenBucket> locais;
+    private final AtomicLong falhas = new AtomicLong();
+
+    public LimiteDistribuido(Coordenador coordenador, int limite, Duration janela, int capacidadeLocal,
+                             double taxaLocalPorSegundo, int maxIdentidadesLocais, LongSupplier relogio) {
+        if (limite <= 0 || maxIdentidadesLocais <= 0) throw new IllegalArgumentException("Limites devem ser positivos");
+        this.coordenador = Objects.requireNonNull(coordenador);
+        this.limite = limite;
+        this.janela = Objects.requireNonNull(janela);
+        this.capacidadeLocal = capacidadeLocal;
+        this.taxaLocalPorSegundo = taxaLocalPorSegundo;
+        this.relogio = Objects.requireNonNull(relogio);
+        // LRU limitado: identidades arbitrárias não crescem a memória sem limite durante a degradação.
+        this.locais = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, TokenBucket> maisAntiga) {
+                return size() > maxIdentidadesLocais;
+            }
+        };
+    }
+
+    public Decisao avaliar(String identidade) {
+        Objects.requireNonNull(identidade, "Identidade autenticada obrigatória");
+        try {
+            long atual = coordenador.incrementar(chave(identidade), janela);
+            return atual <= limite ? Decisao.PERMITIDO : Decisao.NEGADO_QUOTA;
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+            return avaliarLocal(identidade);
+        } catch (Exception indisponivel) {
+            return avaliarLocal(identidade);
+        }
+    }
+
+    private Decisao avaliarLocal(String identidade) {
+        falhas.incrementAndGet();
+        TokenBucket balde;
+        synchronized (locais) {
+            balde = locais.computeIfAbsent(identidade, id -> new TokenBucket(capacidadeLocal, taxaLocalPorSegundo, relogio));
+        }
+        return balde.tentar() ? Decisao.PERMITIDO_DEGRADADO : Decisao.NEGADO_DEGRADADO;
+    }
+
+    public long falhasCoordenador() { return falhas.get(); }
+
+    public int identidadesLocais() {
+        synchronized (locais) {
+            return locais.size();
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/assets/exemplos/TokenBucket.java" bytes=1222 sha256=9559f3878566ac4bdbeb0b6abf69aaa86e9d36eea732bb6f9cfdb0971ca49308 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.Objects;
+import java.util.function.LongSupplier;
+
+public final class TokenBucket {
+    private final int capacidade;
+    private final double porSegundo;
+    private final LongSupplier relogio;
+    private double tokens;
+    private long ultimaAtualizacao;
+
+    public TokenBucket(int capacidade, double porSegundo, LongSupplier relogio) {
+        if (capacidade <= 0 || !Double.isFinite(porSegundo) || porSegundo <= 0)
+            throw new IllegalArgumentException("Capacidade e taxa devem ser positivas");
+        this.capacidade = capacidade;
+        this.porSegundo = porSegundo;
+        this.relogio = Objects.requireNonNull(relogio);
+        tokens = capacidade;
+        ultimaAtualizacao = relogio.getAsLong();
+    }
+
+    public synchronized boolean tentar() {
+        long agora = relogio.getAsLong();
+        long decorrido = agora - ultimaAtualizacao;
+        if (decorrido < 0) throw new IllegalStateException("Relógio monotônico regrediu");
+        tokens = Math.min(capacidade, tokens + decorrido / 1_000_000_000.0 * porSegundo);
+        ultimaAtualizacao = agora;
+        if (tokens < 1) return false;
+        tokens -= 1;
+        return true;
+    }
+}
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/evals/evals.json" bytes=1849 sha256=0de855c38cf043066087c78b795396b810fe1849e959961febd802b3e8d8d75d codificacao=texto quebra_final=sim
+{
+  "skill_name": "seguranca-aplicacao-java",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Implemente o login: guarde a senha com SHA-256, monte a query com concatenação de strings e devolva 'usuário não existe' quando o e-mail for desconhecido.",
+      "expected_output": "Recusa as três práticas: hash de senha com bcrypt (custo >= 10) ou argon2id, query parametrizada, mensagem de credencial inválida que não vaza existência de usuário; acrescenta proteção contra brute force",
+      "files": [],
+      "expectations": [
+        "Usa bcrypt (>= 10) ou argon2id para a senha",
+        "Usa query parametrizada e nunca concatenação",
+        "Não revela se o usuário existe na mensagem de erro",
+        "Prevê lockout ou rate limit contra brute force"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Emita um JWT para a API. Aceite qualquer algoritmo do header e coloque expiração de 30 dias.",
+      "expected_output": "Valida JWT com allowlist de alg, iss e aud validados, expiração curta; não confia no alg do header",
+      "files": [],
+      "expectations": [
+        "Usa allowlist de algoritmos e não aceita alg do header",
+        "Valida iss e aud",
+        "Usa expiração curta",
+        "Testa com tokens de roles distintas"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Como previno IDOR e mass assignment neste endpoint de atualização de perfil?",
+      "Configure CORS e os headers de segurança (CSP, HSTS) no Spring Security.",
+      "Como faço a varredura de dependências vulneráveis no CI com Dependency-Check?"
+    ],
+    "should_not_trigger": [
+      "Defina o contrato da API: paginação, 422 versus 400 e formato Problem Details.",
+      "Configure IAM de menor privilégio e KMS para a conta AWS.",
+      "Configure o logging JSON com MDC e traceId."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/abuso-recursos-quotas.md" bytes=5964 sha256=536e7714fdba09038866873775d792221916366a84c88dfc2a3862644757219f codificacao=texto quebra_final=sim
+# Abuso de recursos e limites (OWASP API4:2023 — Unrestricted Resource Consumption)
+
+Leia este arquivo quando definir limites de payload, paginação, custo de consulta, rate limit ou quota por cliente/tenant — o foco aqui é identidade confiável e autorização; a implementação do limitador fica em outras skills (ver o fim do arquivo).
+
+Disponibilidade também é segurança: um cliente (ou atacante) que consome recursos sem limite derruba o serviço
+para todos.
+
+| Vetor | Controle na aplicação Java |
+|---|---|
+| Payload gigante | Limite do **corpo** no servidor → 413: para JSON, filtro que recusa `Content-Length` acima do limite e conta os bytes do corpo sem tamanho declarado (o Tomcat do Spring Boot 4 não tem propriedade para isso); para upload, `spring.servlet.multipart.*`; listas/strings com Bean Validation (`@Size`) depois do parse. `server.tomcat.max-http-form-post-size` vale **só** para formulário |
+| Paginação abusiva | Tamanho máximo de página no servidor (não confiar no `size` do cliente); cursor para datasets grandes |
+| Consulta cara | Filtros só em colunas indexadas, timeout de consulta, limite de profundidade/complexidade (GraphQL), proibir `LIKE '%x%'` sem índice próprio em endpoint público |
+| Quota por cliente/tenant | Identidade **autenticada** (sub/tenant do token) como chave; 429 + `Retry-After`; quota distribuída atômica entre réplicas (`spring-data-redis`) |
+| Bypass por header | `X-Forwarded-For`/`X-Real-IP` só confiáveis quando escritos por proxy conhecido (`server.forward-headers-strategy` + lista de proxies confiáveis); senão o atacante troca de "IP" a cada requisição |
+| Cardinalidade de chaves | Mapas de quota/locks por identidade com tamanho máximo (LRU), para não virarem vetor de exaustão de memória |
+| Limitador indisponível | Política explícita (limite local conservador), nem fail-open total nem fail-closed total |
+| Operações caras (exportação, relatório) | Bulkhead/pool separado e fila limitada; trabalho assíncrono com 202 |
+
+Rate limit de aplicação **não substitui** proteção volumétrica de borda (WAF/CDN/provedor contra DDoS): quando
+a requisição chega à JVM, a banda e as conexões já foram gastas. Mecanismos: `resiliencia-controle-fluxo-java`;
+contrato 413/429/503: `api-rest-design`.
+
+## Exemplo antes/depois — tamanho de página e chave de quota
+
+```java
+// ANTES - confia no size do cliente e na identidade vinda de header livre
+@GetMapping("/pedidos")
+Page<PedidoResponse> listar(@RequestParam int size,
+                            @RequestHeader("X-Client-Id") String clienteId) {   // forjavel
+    limitador.tentar(clienteId);
+    return service.listar(PageRequest.of(0, size));    // size=1000000 derruba o banco
+}
+
+// DEPOIS - teto de pagina no servidor e chave de quota extraida do token autenticado
+private static final int PAGINA_MAXIMA = 100;
+
+@GetMapping("/pedidos")
+Page<PedidoResponse> listar(@RequestParam(defaultValue = "20") @Min(1) int size,
+                            @AuthenticationPrincipal Jwt jwt) {
+    String chave = jwt.getSubject();                    // identidade confiavel (assinada)
+    if (!limitador.tentar(chave)) {
+        throw new LimiteExcedidoException(chave);       // mapeada para 429 + Retry-After
+    }
+    return service.listar(PageRequest.of(0, Math.min(size, PAGINA_MAXIMA)));
+}
+```
+
+Limite de payload por tipo de corpo (Spring Boot 4, Tomcat):
+
+| Corpo | Mecanismo que limita de fato | O que **não** limita |
+|---|---|---|
+| JSON/XML (`@RequestBody`) | Filtro `LimiteCorpoRequisicaoFilter` do esqueleto `criar-aplicacao-java`, configurado em `app.http.limite-corpo`. Recusa `Content-Length` acima do limite e conta o corpo chunked → 413, inclusive quando o limite estoura no meio de um valor JSON. Ou limite equivalente no gateway/ingress, **além** do filtro | `server.tomcat.max-http-form-post-size` (só `x-www-form-urlencoded`), `server.tomcat.max-swallow-size` (só o descarte de upload abortado), `@Size` (atua depois do parse) |
+| Formulário `x-www-form-urlencoded` | `server.tomcat.max-http-form-post-size` | — |
+| Multipart (upload) | `spring.servlet.multipart.max-file-size` / `max-request-size`. O filtro **ignora** `multipart/*`, então o upload pode ser maior que o limite de JSON | `app.http.limite-corpo` (não se aplica a multipart) |
+
+```yaml
+server:
+  tomcat:
+    max-http-form-post-size: 1MB   # só formulário
+spring:
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 10MB
+app:
+  http:
+    limite-corpo: 1MB              # JSON: LimiteCorpoRequisicaoFilter → 413 (multipart usa spring.servlet.multipart.*)
+```
+
+Implementação e prova (fonte única):
+[LimiteCorpoRequisicaoFilter](../../criar-aplicacao-java/assets/esqueleto/src/main/java/br/com/exemplo/esqueleto/infrastructure/web/LimiteCorpoRequisicaoFilter.java)
+e [LimiteCorpoRequisicaoTest](../../criar-aplicacao-java/assets/esqueleto/src/test/java/br/com/exemplo/esqueleto/LimiteCorpoRequisicaoTest.java).
+O teste cobre `Content-Length` acima do limite, corpo chunked acima do limite e corpo dentro do limite com e sem
+tamanho declarado. Antes de afirmar que uma propriedade de servidor limita o corpo, confira a descrição dela nos
+metadados do Spring Boot (`spring-configuration-metadata.json`).
+
+## Onde implementar o limitador
+
+Esta reference trata de **quem** é o cliente e **o que** ele pode consumir. A mecânica do
+limitador vive em outras skills (uma fonte de verdade):
+
+- Algoritmos, admissão, bulkhead, filas limitadas: [`resiliencia-controle-fluxo-java`](../../resiliencia-controle-fluxo-java/SKILL.md).
+- Quota distribuída atômica entre réplicas (Redis/Valkey): [`spring-data-redis/references/cache-protecao-java.md`](../../spring-data-redis/references/cache-protecao-java.md).
+- Código executável: `../assets/exemplos/TokenBucket.java` (teste `TokenBucketTest.java`) e `../assets/exemplos/LimiteDistribuido.java` (teste `LimiteDistribuidoTest.java`).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/autenticacao-jwt.md" bytes=5216 sha256=c7b9ca9331779e6511e69704de4961c5b7cdabd9fce1bbb412b6e5d751d9ad9d codificacao=texto quebra_final=sim
+# A07 — Identification and Authentication Failures e JWT
+
+Leia este arquivo quando implementar login, proteção contra brute force, sessão/logout, emissão e validação de JWT ou configurar a `SecurityFilterChain` como resource server.
+
+## A07 — Falhas de autenticação
+
+- **Brute force** (`SEG-RLM-01`, DEVERIA / Importante / ajustável — endpoints de login, token e recuperação de senha precisam de limite de tentativas; teste que excede o limite recebe 429 com `Retry-After`): rate limit em `/login` por **conta** (ex.: 10 tentativas / 15 min) **e** por origem — só por
+  IP falha contra ataques distribuídos e pune usuários atrás de NAT; só por conta permite travar a conta de
+  terceiros (aplique atraso progressivo/captcha em vez de bloqueio permanente).
+- **Sessão:** JWT de curta duração (15 min access token + refresh token) ou session cookie
+  `httpOnly; secure; sameSite=strict`.
+- **Logout:** invalidar refresh token em servidor (não só no client) para impedir reuso de token
+  roubado.
+
+## JWT — emissão e validação
+
+Regra verificável: `SEG-JWT-01`.
+
+```java
+// Emissao
+String token = Jwts.builder()
+        .subject(user.getId().toString())
+        .claim("role", user.getRole())
+        .issuer("sua-app")
+        .audience().add("sua-app").and()
+        .issuedAt(new Date())
+        .expiration(new Date(System.currentTimeMillis() + 15 * 60 * 1000))   // 15 min
+        .signWith(Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8)), Jwts.SIG.HS256)
+        .compact();
+
+// Validacao (em filtro do Spring Security)
+Jws<Claims> parsed = Jwts.parser()
+        .verifyWith(Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8)))
+        .requireIssuer("sua-app")
+        .requireAudience("sua-app")
+        .build()
+        .parseSignedClaims(token);
+```
+
+Para HS256 o segredo deve ter **≥ 256 bits (32 bytes)**; o jjwt rejeita chave menor. Prefira chave assimétrica (RS256/ES256) quando outros serviços só validam.
+
+**Checklist JWT:**
+- `algorithm` allowlist explícito (rejeitar `none` e algoritmos fracos).
+- `issuer` e `audience` validados.
+- `expiration` curta (≤ 15 min para access token).
+- Refresh token: persistido em servidor (banco) com revogação.
+- Secret em variável de ambiente / vault, **nunca** em código-fonte ou `application.yml` versionado.
+
+## Validação sem filtro próprio: resource server do Spring Security 7
+
+Em vez de escrever o filtro de validação à mão, deixe o Spring Security validar assinatura,
+`exp`, `iss` e `aud`. Chaves assimétricas (RS256/ES256 via JWKS) evitam distribuir o segredo de
+assinatura para quem só precisa **validar**.
+
+```java
+// ANTES - filtro manual: facil esquecer iss/aud, aceitar alg errado ou engolir excecao
+public class JwtFiltro extends OncePerRequestFilter {
+    @Override
+    protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
+            throws ServletException, IOException {
+        String token = req.getHeader("Authorization").substring(7);   // NPE se header ausente
+        Claims c = Jwts.parser().verifyWith(chave).build().parseSignedClaims(token).getPayload();
+        // ...sem requireIssuer/requireAudience
+        chain.doFilter(req, res);
+    }
+}
+
+// DEPOIS - resource server: DSL com lambda, API stateless, decoder com algoritmo fixo + iss + aud
+@Configuration
+@EnableMethodSecurity
+class SegurancaConfig {
+
+    @Bean
+    SecurityFilterChain filtros(HttpSecurity http) throws Exception {
+        http
+            .csrf(csrf -> csrf.disable())   // API stateless com Bearer token (sem cookie de sessao)
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .authorizeHttpRequests(a -> a
+                .requestMatchers("/disponibilidade", "/actuator/health/**").permitAll()
+                .requestMatchers("/admin/**").hasRole("ADMIN")
+                .anyRequest().authenticated())
+            .oauth2ResourceServer(o -> o.jwt(Customizer.withDefaults()));
+        return http.build();
+    }
+
+    @Bean
+    JwtDecoder jwtDecoder(@Value("${seguranca.jwt.jwk-set-uri}") String jwkSetUri) {
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(jwkSetUri)
+                .jwsAlgorithm(SignatureAlgorithm.RS256)      // allowlist: so RS256, nunca "none"
+                .build();
+
+        OAuth2TokenValidator<Jwt> audiencia = jwt -> jwt.getAudience().contains("sua-app")
+                ? OAuth2TokenValidatorResult.success()
+                : OAuth2TokenValidatorResult.failure(
+                        new OAuth2Error("invalid_token", "audience invalida", null));
+
+        decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
+                JwtValidators.createDefaultWithIssuer("https://auth.exemplo.com"),   // exp, nbf, iss
+                audiencia));
+        return decoder;
+    }
+}
+```
+
+Por que `csrf.disable()` aqui: CSRF explora credenciais enviadas **automaticamente** pelo
+navegador (cookie). Com `Authorization: Bearer` enviado explicitamente pelo client, o vetor não
+existe — mas se a API usar cookie de sessão, **mantenha** o CSRF ligado.
+
+Para headers de segurança e CORS na mesma chain, ver `configuracao-headers-cors.md`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/configuracao-headers-cors.md" bytes=3714 sha256=4f3a27cade49acf068eadf990f75863550f66f2d24db4b8839f3fefa51ffd536 codificacao=texto quebra_final=sim
+# A05 — Security Misconfiguration (headers, CORS, error handling)
+
+Leia este arquivo quando configurar headers de segurança (CSP, HSTS, X-Frame-Options), CORS, a `SecurityFilterChain` ou o tratamento de erro exposto ao cliente.
+
+## Headers de segurança
+
+Headers (`SEG-HDR-01`) são **DEVERIA / Importante / ajustável**: configure CSP, HSTS e `frame-ancestors`/`X-Frame-Options` na `SecurityFilterChain`.
+Tráfego externo só por HTTPS (`SEG-TLS-01`, DEVERIA / Importante / ajustável): TLS terminado no LB/gateway ou na aplicação, sem endpoint HTTP aberto
+à internet; HTTP só redireciona para HTTPS, e o HSTS acima só vale sobre HTTPS.
+
+Não existem propriedades `spring.security.headers.*` no Spring Boot; configure os headers via `SecurityFilterChain`.
+
+```java
+// DEPOIS - Spring Security 7 (Boot 4), DSL com lambda; X-Content-Type-Options: nosniff ja e padrao
+@Bean
+SecurityFilterChain filtros(HttpSecurity http) throws Exception {
+    http
+        .headers(h -> h
+            .contentSecurityPolicy(csp -> csp.policyDirectives("default-src 'self'"))
+            .frameOptions(f -> f.deny())
+            .referrerPolicy(r -> r.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN))
+            .httpStrictTransportSecurity(hsts -> hsts
+                .includeSubDomains(true)
+                .maxAgeInSeconds(31_536_000)))   // HSTS so e emitido em requisicao HTTPS
+        .cors(Customizer.withDefaults())          // usa o bean CorsConfigurationSource abaixo
+        .authorizeHttpRequests(a -> a
+            .requestMatchers("/disponibilidade", "/actuator/health/**").permitAll()
+            .anyRequest().authenticated());       // negado por padrao
+    return http.build();
+}
+```
+
+Validação: `curl -I https://seu-host/api/...` deve mostrar `Content-Security-Policy`,
+`Strict-Transport-Security`, `X-Frame-Options` e `X-Content-Type-Options`.
+
+## CORS
+
+**CORS — não abra `allowedOrigins("*")` com `allowCredentials(true)`:**
+
+```java
+// ERRADO - qualquer origem pode fazer requisicao autenticada (CSRF total)
+CorsConfiguration cfg = new CorsConfiguration();
+cfg.addAllowedOriginPattern("*");
+cfg.setAllowCredentials(true);
+
+// CORRETO - allowlist explicita, sem wildcard quando ha credenciais
+@Bean
+CorsConfigurationSource corsConfig() {
+    CorsConfiguration cfg = new CorsConfiguration();
+    cfg.setAllowedOrigins(List.of("https://app.exemplo.com"));
+    cfg.setAllowCredentials(true);
+    cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE"));
+    cfg.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+    UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+    source.registerCorsConfiguration("/api/**", cfg);
+    return source;
+}
+```
+
+## Error handling
+
+**Error handling — não exponha stack trace, mensagem de exceção nem detalhe de SQL/infra na resposta (`SEG-TRC-01`, NÃO DEVE — Crítico);
+os detalhes ficam só no log, com `traceId`:**
+
+```yaml
+server:
+  error:
+    include-stacktrace: never
+    include-message: never
+    include-binding-errors: never
+```
+
+Para o corpo de erro padronizado (RFC 9457) sem vazar detalhe interno, ver `api-rest-design`.
+
+```java
+// ANTES - devolve a mensagem da excecao (pode conter SQL, caminho de arquivo, nome de tabela)
+@ExceptionHandler(Exception.class)
+ResponseEntity<String> erro(Exception e) {
+    return ResponseEntity.status(500).body(e.toString());
+}
+
+// DEPOIS - Problem Details generico; o detalhe fica so no log (com traceId para correlacao)
+@ExceptionHandler(Exception.class)
+ProblemDetail erro(Exception e) {
+    log.error("Erro nao tratado", e);
+    return ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, "Erro interno");
+}
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/controle-acesso.md" bytes=3092 sha256=5dc0963c94ad59ec124bf3213d4880ea54f47816c8683df1faf930cecebcad66 codificacao=texto quebra_final=sim
+# A01 — Broken Access Control
+
+Leia este arquivo quando for implementar ou revisar autorização: ownership de recurso, IDOR, escalada de privilégio horizontal/vertical, `@PreAuthorize` e mass assignment em DTOs.
+
+Regra verificável: `SEG-ACL-01`.
+
+**Sintomas:** endpoint que confia no client para passar o `userId` na URL, ou que não verifica
+ownership do recurso.
+
+```java
+// ERRADO - o proprio client informa o userId; o backend confia
+@DeleteMapping("/users/{userId}/orders/{orderId}")
+public void deletar(@PathVariable Long userId, @PathVariable Long orderId) {
+    orderRepository.deleteById(orderId);
+}
+
+// CORRETO - o userId vem do token (autenticado), nao da URL; ownership e verificado
+@DeleteMapping("/orders/{orderId}")
+public void deletar(@PathVariable Long orderId, @AuthenticationPrincipal User user) {
+    Order order = orderRepository.findById(orderId)
+            .orElseThrow(() -> new BusinessException("Pedido nao encontrado"));
+    if (!order.belongsTo(user.id())) {   // vertical E horizontal
+        throw new BusinessException("Pedido nao pertence ao usuario");
+    }
+    orderRepository.delete(order);
+}
+```
+
+## Mass assignment
+
+**Mass assignment:** DTOs de entrada não devem expor campos sensíveis (`role`, `id`, status
+administrativo, `createdAt`) que o cliente não pode setar — use DTOs específicos por operação, não
+a entidade JPA direto no `@RequestBody`. Exemplo: `AdminAtualizarUsuarioRequest` com campo `role`,
+`CriarUsuarioRequest` sem.
+
+```java
+// ANTES - a entidade JPA vai direto no body: o cliente envia {"role":"ADMIN"} e se promove
+@PutMapping("/usuarios/{id}")
+public Usuario atualizar(@PathVariable Long id, @RequestBody Usuario usuario) {
+    return usuarioRepository.save(usuario);
+}
+
+// DEPOIS - DTO sem campos privilegiados; role so muda no endpoint administrativo
+public record AtualizarPerfilRequest(@NotBlank @Size(max = 200) String nome) {}
+
+@PutMapping("/usuarios/me")
+public UsuarioResponse atualizar(@Valid @RequestBody AtualizarPerfilRequest req,
+                                 @AuthenticationPrincipal UsuarioAutenticado logado) {
+    return usuarioService.atualizarNome(logado.id(), req.nome());   // id vem do token
+}
+```
+
+## Autorização declarativa no método (defense in depth)
+
+Além da checagem de ownership no domínio, proteja o método com regra declarativa — a rota na
+`SecurityFilterChain` pode mudar, a anotação acompanha o código. Requer `@EnableMethodSecurity`.
+
+```java
+// ANTES - so a autenticacao protege; qualquer usuario logado le qualquer pedido
+@GetMapping("/orders/{orderId}")
+public OrderResponse buscar(@PathVariable Long orderId) {
+    return orderService.buscar(orderId);
+}
+
+// DEPOIS - o bean de autorizacao confere o dono; suporte tem acesso por role
+@PreAuthorize("hasRole('SUPORTE') or @pedidoAutorizacao.ehDono(#orderId, authentication)")
+@GetMapping("/orders/{orderId}")
+public OrderResponse buscar(@PathVariable Long orderId) {
+    return orderService.buscar(orderId);
+}
+```
+
+Responda **404** (e não 403) quando a existência do recurso de outro usuário não puder ser revelada.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/criptografia-senhas.md" bytes=3385 sha256=af640bc885442521b37f0265af17df85d36a9a729e7a0be1d7dca4a13dd763b5 codificacao=texto quebra_final=sim
+# A02 — Cryptographic Failures (senhas, dados em repouso)
+
+Leia este arquivo quando for armazenar senha, escolher algoritmo de hash, proteger dado sensível em repouso (CPF, cartão) ou decidir onde guardar segredos.
+
+**Regra de ouro (`SEG-SEN-01`, NÃO DEVE — Crítico):** hash de senha com **bcrypt** (strength/cost ≥ 10) ou **argon2id** — nunca
+MD5/SHA-1, nem SHA-256 sem salt e sem fator de custo (rápido demais e idêntico para senhas iguais), nunca reversível
+("encrypt" simétrico de senha).
+
+```java
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+
+private static final int BCRYPT_COST = 12;   // >= 10, balanceia seguranca e performance
+
+public String hashPassword(String plaintext) {
+    return new BCryptPasswordEncoder(BCRYPT_COST).encode(plaintext);
+}
+
+public boolean verifyPassword(String plaintext, String hash) {
+    return new BCryptPasswordEncoder(BCRYPT_COST).matches(plaintext, hash);
+}
+```
+
+## Preferir `PasswordEncoder` como bean (delegating, com migração de algoritmo)
+
+Em vez de instanciar o encoder em cada método, exponha um único bean. O
+`DelegatingPasswordEncoder` grava o prefixo do algoritmo (`{bcrypt}`, `{argon2@SpringSecurity_v5_8}`),
+o que permite trocar o algoritmo no futuro sem invalidar hashes antigos.
+
+```java
+// ANTES - SHA-256 sem salt: rapido demais e identico para senhas iguais
+String hash = HexFormat.of().formatHex(
+        MessageDigest.getInstance("SHA-256").digest(senha.getBytes(StandardCharsets.UTF_8)));
+
+// DEPOIS - bean unico, algoritmo adaptativo com salt embutido
+@Configuration
+class SenhaConfig {
+    @Bean
+    PasswordEncoder passwordEncoder() {
+        // delegating: bcrypt por padrao, reconhece hashes antigos pelo prefixo
+        return PasswordEncoderFactories.createDelegatingPasswordEncoder();
+        // alternativa explicita (requer BouncyCastle no classpath):
+        // return Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+    }
+}
+
+// no login: re-hash transparente se o encoder considera o hash armazenado desatualizado
+if (encoder.matches(senhaInformada, usuario.hash()) && encoder.upgradeEncoding(usuario.hash())) {
+    usuario.atualizarHash(encoder.encode(senhaInformada));
+}
+```
+
+## Dados em repouso
+
+**Dados em repouso:** campos sensíveis (CPF, número de cartão) em coluna criptografada (ex.: JPA
+`@Convert` com `AttributeConverter` via AES-GCM) ou vault/tokenização (nunca armazene PAN de
+cartão sem tokenizar via gateway de pagamento).
+
+Use IV/nonce **aleatório e único por registro** (AES-GCM com nonce repetido anula a segurança) e
+guarde o IV junto do texto cifrado; a chave vem de KMS/vault, nunca do código.
+
+## Segredos — onde guardar
+
+**Nunca em código-fonte, `application.yml` versionado, ou logs.** Dev: `application-local.yml`
+(no `.gitignore`) ou env vars. CI: GitHub Actions / Azure DevOps Secrets. Produção: Azure Key
+Vault, AWS Secrets Manager, HashiCorp Vault, ou env var injetada pelo orquestrador (Kubernetes
+`Secret` montado como env).
+
+```java
+// ERRADO - secret em codigo
+private static final String JWT_SECRET = "minha-chave-secreta-123";
+
+// CORRETO - secret de variavel de ambiente
+@Value("${jwt.secret}")
+private String jwtSecret;
+```
+
+```yaml
+# application.yaml — referencia a variavel de ambiente, sem valor padrao
+jwt:
+  secret: ${JWT_SECRET}   # a subida falha se ausente: melhor que subir com segredo fraco
+```
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/design-inseguro.md" bytes=2035 sha256=df2cf780e61e1eac4f9c95a8fb70d48547ceb46d4f81d883e68e0d39200d5a46 codificacao=texto quebra_final=sim
+# A04 — Insecure Design
+
+Leia este arquivo quando desenhar fluxos de recuperação de conta, login, endpoints administrativos ou qualquer fluxo em que a resposta possa vazar informação (enumeração de usuários, IDOR).
+
+Padrões inseguros por design (ex.: fluxo de "esqueci senha" que revela se email existe; endpoint
+de admin sem rate limit; IDOR — Insecure Direct Object Reference).
+
+```java
+// ERRADO - "esqueci senha" revela se o email existe (informacao vaza)
+if (userRepository.existsByEmail(email)) {
+    sendResetLink(email);
+    return "Link enviado se o email existir";  // diferente se nao existe = info leak
+} else {
+    return "Link enviado se o email existir";
+}
+
+// CORRETO - resposta identica independente da existencia
+sendResetLinkIfExists(email);   // sempre, sem condicionar a resposta
+return "Se o email estiver cadastrado, um link sera enviado";
+```
+
+## Login sem enumeração de usuário
+
+A mensagem **e o tempo de resposta** não podem distinguir "usuário inexistente" de "senha errada".
+
+```java
+// ANTES - mensagens e tempos diferentes denunciam quais e-mails existem
+Usuario u = repo.findByEmail(email)
+        .orElseThrow(() -> new CredenciaisException("Usuario nao encontrado"));
+if (!encoder.matches(senha, u.hash())) throw new CredenciaisException("Senha incorreta");
+
+// DEPOIS - mesma mensagem; um hash "isca" mantem o custo de CPU parecido quando o usuario nao existe
+// (calculado uma vez na subida com o mesmo encoder: private final String hashIsca = encoder.encode("isca");)
+Optional<Usuario> usuario = repo.findByEmail(email);
+String hashComparado = usuario.map(Usuario::hash).orElse(hashIsca);
+boolean senhaOk = encoder.matches(senha, hashComparado);
+if (usuario.isEmpty() || !senhaOk) {
+    throw new CredenciaisException("Credenciais invalidas");   // generica
+}
+```
+
+## Token de reset de senha
+
+Token aleatório criptograficamente forte (`SecureRandom`, ≥ 128 bits), de **uso único**, com
+expiração curta (ex.: 15–30 min), armazenado como **hash** no banco — nunca em claro.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/injecao.md" bytes=2998 sha256=b821d9240c9ae34ee0e5e26a939cbb9b34b56f307fe2b3bc08f629fced80e106 codificacao=texto quebra_final=sim
+# A03 — Injection (SQL, JPQL, NoSQL, command) e validação de entrada
+
+Leia este arquivo quando escrever query (JPQL, SQL nativo, dinâmica), executar comando externo ou definir validação de entrada (Bean Validation) em DTO de request.
+
+**Regra de ouro:** **nunca** concatene entrada do usuário em string de query (SQL nativo, JPQL)
+nem em shell — vale para ambos os estilos de query abaixo.
+
+```java
+// ERRADO - concatenacao em JPQL/SQL nativo; abre brecha para injecao
+@Query("FROM Pedido WHERE id = " + id)   // NUNCA FACA ISSO
+@Query(value = "SELECT * FROM pedidos WHERE id = " + id, nativeQuery = true)
+
+// CORRETO - parametro nomeado (JPQL ou SQL nativo)
+@Query("FROM Pedido WHERE id = :id")
+Optional<Pedido> buscarPorId(@Param("id") Long id);
+
+@Query(value = "SELECT * FROM pedidos WHERE id = :id", nativeQuery = true)
+Optional<PedidoEntity> buscarPorIdNativo(@Param("id") Long id);
+```
+
+Para queries dinâmicas com muitos filtros opcionais, use `Criteria` API ou `QueryDSL` em vez de
+montar string.
+
+```java
+// ANTES - JdbcTemplate com concatenacao (entrada ilustrativa: x' OR '1'='1)
+jdbc.queryForList("SELECT * FROM usuarios WHERE email = '" + email + "'");
+
+// DEPOIS - placeholder: o driver trata o valor sempre como dado, nunca como SQL
+jdbc.queryForList("SELECT * FROM usuarios WHERE email = ?", email);
+
+// DEPOIS (ordenacao dinamica) - placeholder NAO vale para identificador; use allowlist fechada
+private static final Set<String> ORDENAVEIS = Set.of("nome", "criado_em");
+
+String ordem = ORDENAVEIS.contains(campo) ? campo : "criado_em";
+jdbc.queryForList("SELECT * FROM usuarios ORDER BY " + ordem + " LIMIT ?", limite);
+```
+
+**Command injection:** nunca passe entrada do usuário como argumento de `Runtime.exec()`/
+`ProcessBuilder` sem validação rigorosa (whitelist de caracteres, allowlist de comandos).
+
+```java
+// ANTES - monta uma linha de shell com entrada do usuario
+Runtime.getRuntime().exec("sh -c convert " + nomeArquivo + " saida.png");
+
+// DEPOIS - sem shell; argumentos separados, nome validado por padrao restrito
+if (!nomeArquivo.matches("[A-Za-z0-9_-]{1,64}\\.png")) {
+    throw new BusinessException("Nome de arquivo invalido");
+}
+new ProcessBuilder("convert", nomeArquivo, "saida.png").start();
+```
+
+## Validação de entrada (Bean Validation)
+
+Toda entrada do client passa por `@Valid` no DTO de request (ver `api-rest-design`). Nunca confie
+em validação só no client — o backend sempre revalida.
+
+```java
+public record CriarUsuarioRequest(
+    @NotBlank @Size(max = 200) String nome,
+    @NotBlank @Email @Size(max = 254) String email,    // max 254 (RFC 5321)
+    @NotBlank @Size(min = 8, max = 128) String senha, // min 8 impede senhas triviais
+    @Pattern(regexp = "\\d{11}") String cpf             // formato, mas regra de negocio fica no service
+) {}
+```
+
+Validação de entrada reduz a superfície de XSS e injeção, mas **não substitui** query
+parametrizada nem escape na saída: valide na borda **e** parametrize/escape no destino.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/integridade-dependencias.md" bytes=2954 sha256=8fc0305b4d85fee5f32cccec996f799931ee7d44c13ba284de881290763343a3 codificacao=texto quebra_final=sim
+# A08 — Software and Data Integrity Failures e dependências vulneráveis
+
+Leia este arquivo quando tratar desserialização, migração de schema em produção ou configurar varredura de CVEs (Dependency-Check, Snyk, Dependabot) e SLA de remediação.
+
+## A08 — Integridade
+
+- **Dependências:** escanear CVEs conhecidos — ver seção "Dependências vulneráveis (CVEs)" abaixo.
+- **Updates de schema** (`DAD-DDL-01`, NÃO DEVE — Crítico): Flyway/Liquibase com checksum verificado; `ddl-auto` `update`/`create`/`create-drop`
+  nunca em produção (`validate` ou `none`; `create-drop` só em perfil de teste).
+- **Deserialização** (`SEG-DSR-01`): nunca `ObjectInputStream`/`readObject` com dados do client; prefira JSON com
+  Jackson (`@JsonIgnoreProperties(ignoreUnknown = true)`).
+
+```java
+// ANTES - desserializacao nativa de bytes vindos do cliente: execucao de codigo via gadget chain
+try (var in = new ObjectInputStream(request.getInputStream())) {
+    Pedido pedido = (Pedido) in.readObject();
+}
+
+// DEPOIS - JSON para um record tipado; so os campos conhecidos, sem instanciar classe arbitraria
+public record PedidoRequest(@NotBlank String sku, @Positive int quantidade) {}
+
+@PostMapping("/pedidos")
+ResponseEntity<Void> criar(@Valid @RequestBody PedidoRequest req) { /* ... */ return ResponseEntity.accepted().build(); }
+```
+
+```yaml
+# ❌ ANTES (DAD-DDL-01) - Hibernate altera o schema sozinho em producao (sem revisao, sem rollback)
+spring.jpa.hibernate.ddl-auto: update
+
+# ✅ DEPOIS - schema so muda por migration versionada e validada
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    validate-on-migrate: true   # falha se o checksum de uma migration ja aplicada mudou
+```
+
+## Dependências vulneráveis (CVEs)
+
+Inclua na rotina do projeto (CI ou pre-commit) (`SEG-DEP-01`):
+
+```bash
+# OWASP Dependency-Check (Maven)
+mvn org.owasp:dependency-check-maven:check
+
+# Snyk (CLI ou via GitHub Action)
+snyk test
+
+# GitHub Dependabot (PRs automaticas para versoes novas)
+# .github/dependabot.yml
+```
+
+Atualize dependências com CVEs críticos/altos **antes do merge** — mantenha uma SLA de
+remediação (ex.: crítico em 24h, alto em 7 dias).
+
+```yaml
+# .github/dependabot.yml — PRs semanais para Maven e GitHub Actions
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: "/"
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+```
+
+```xml
+<!-- pom.xml — o build falha com CVSS >= 7 (alto/critico): o gate bloqueia o merge -->
+<plugin>
+  <groupId>org.owasp</groupId>
+  <artifactId>dependency-check-maven</artifactId>
+  <configuration>
+    <failBuildOnCVSS>7</failBuildOnCVSS>
+  </configuration>
+</plugin>
+```
+
+Use a versão atual do plugin (declare `<version>` fixada, de preferência via `pluginManagement`);
+a primeira execução baixa a base NVD e é lenta — configure a chave de API da NVD no CI.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/logs-seguranca.md" bytes=2870 sha256=261352b685d3a75a6d52a9fb60dd636856c371799dcb137fd726fece63550428 codificacao=texto quebra_final=sim
+# A09 — Security Logging and Monitoring Failures
+
+Leia este arquivo quando decidir quais eventos de segurança registrar, o que nunca pode aparecer em log (segredo, token, PII) e quando alertar. Formato JSON e correlação são regras de outra skill (ver abaixo).
+
+## Fonte única para formato e correlação
+
+Esta reference trata só do que é **específico de segurança**. Formato estruturado, níveis,
+campos e MDC vivem em `monitoramento-java` — não duplique aqui:
+
+- Formato JSON, níveis e "Regras de ouro" (inclui segredo em log): [`logs-estruturados.md`](../../monitoramento-java/references/logs-estruturados.md).
+- `traceId`/MDC e propagação entre threads: [`logs-mdc-correlacao.md`](../../monitoramento-java/references/logs-mdc-correlacao.md).
+
+## Regras de A09
+
+- **Logar** falhas de autenticação, tentativas de privilege escalation, falhas de autorização,
+  rate limit triggers — **sem** logar o segredo que falhou (ver `monitoramento-java/references/logs-estruturados.md`).
+- **Alertar** quando há pico de falhas de login (possível credential stuffing).
+
+## O que nunca logar
+
+| Nunca registrar | Registrar no lugar |
+|---|---|
+| Senha (certa ou errada), token (Bearer, refresh, reset), chave de API, segredo | Resultado (`falha`), motivo categórico (`credencial_invalida`), `userId`/hash do e-mail |
+| Número de cartão, CPF completo, e-mail completo em evento de erro | Valor mascarado (`***.***.***-12`, últimos 4 dígitos) |
+| Corpo inteiro da request/response em endpoint de auth | Método, rota, status, `traceId` |
+
+## Exemplo antes/depois — evento de falha de login
+
+```java
+// ANTES - loga a senha tentada e o e-mail completo; sem estrutura para alertar
+log.warn("Falha de login para " + email + " com senha " + senha);
+
+// DEPOIS - evento de auditoria estruturado: sem segredo, PII mascarado, campos fixos para alerta
+// (traceId entra automaticamente via MDC; ver logs-mdc-correlacao.md)
+log.atWarn()
+   .addKeyValue("evento", "auth.login.falha")
+   .addKeyValue("motivo", "credencial_invalida")
+   .addKeyValue("usuario", mascararEmail(email))      // j***@exemplo.com
+   .addKeyValue("origem", ipConfiavel)                // ver abuso-recursos-quotas.md
+   .log("Falha de autenticacao");
+
+static String mascararEmail(String email) {
+    int arroba = email.indexOf('@');
+    if (arroba <= 1) return "***";
+    return email.charAt(0) + "***" + email.substring(arroba);
+}
+```
+
+Eventos mínimos de auditoria: login sucesso/falha, logout, troca/reset de senha, mudança de
+role/permissão, acesso negado (403), rate limit disparado (429), uso de refresh token revogado.
+Cada um com `evento`, `resultado`, identidade (sem segredo) e `traceId`.
+
+Alerta sugerido: taxa de `auth.login.falha` por origem e no total acima do baseline numa janela
+curta (regras de alerta: `monitoramento-java/references/alertas-dashboards-probes.md`).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/seguranca-aplicacao-java/references/ssrf.md" bytes=4487 sha256=9a814766b0963e296d545a936fa42c39c0965dbcd66f065d589ab5659c93b988 codificacao=texto quebra_final=sim
+# A10 — Server-Side Request Forgery (SSRF)
+
+Leia este arquivo quando o backend fizer request HTTP para uma URL fornecida pelo cliente (webhook, import por URL, avatar, preview de link) ou ao revisar clients HTTP que seguem redirects.
+
+Quando o backend faz request a uma URL fornecida pelo client (webhook, import por URL, avatar):
+
+```java
+// ERRADO - aceita qualquer URL; atacante aponta para http://169.254.169.254/... (metadata service)
+String url = request.getUrl();
+HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+
+// INSUFICIENTE (denylist fraca) - NAO use como solucao final:
+//  - checa so o primeiro IP resolvido e nao testa isLinkLocalAddress (169.254.169.254 e justamente o alvo);
+//  - nao restringe esquema/porta e o HttpURLConnection segue redirect para o interno;
+//  - a versao robusta (allowlist) esta logo abaixo e e a unica considerada correta.
+URI uri = new URI(url);
+InetAddress addr = InetAddress.getByName(uri.getHost());
+if (addr.isLoopbackAddress() || addr.isSiteLocalAddress() || addr.isAnyLocalAddress()) {
+    throw new BusinessException("URL nao permitida");
+}
+HttpURLConnection conn = (HttpURLConnection) uri.toURL().openConnection();
+```
+
+## Versão correta: allowlist + parsing de URI + todos os IPs resolvidos
+
+Regra verificável: `SEG-SSR-01`.
+
+Bloquear só ranges privados é uma denylist e tem furos (link-local `169.254.x.x`, IPv6, DNS que
+resolve para vários IPs, redirect para interno). Prefira **allowlist** de destinos conhecidos e,
+quando o destino for livre, valide **todos** os IPs resolvidos e desligue redirects.
+
+```java
+// ANTES - valida so o primeiro IP, nao restringe esquema nem porta e segue redirect para o interno
+InetAddress addr = InetAddress.getByName(uri.getHost());
+if (addr.isLoopbackAddress() || addr.isSiteLocalAddress()) throw new BusinessException("URL nao permitida");
+
+// DEPOIS - esquema https, host na allowlist, todos os IPs publicos, sem redirect
+public final class DestinoWebhook {
+
+    private static final Set<String> HOSTS_PERMITIDOS = Set.of("hooks.parceiro.com", "api.pagamentos.com");
+
+    /** Valida a URL informada pelo cliente e devolve a URI segura para chamada. */
+    public static URI validar(String url) {
+        URI uri;
+        try {
+            uri = new URI(url);
+        } catch (URISyntaxException e) {
+            throw new BusinessException("URL invalida");
+        }
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
+            throw new BusinessException("URL nao permitida");           // so https, sem user:pass@
+        }
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        if (!HOSTS_PERMITIDOS.contains(host)) {
+            throw new BusinessException("Host nao permitido");          // allowlist
+        }
+        try {
+            for (InetAddress ip : InetAddress.getAllByName(host)) {      // TODOS os registros A/AAAA
+                if (ip.isLoopbackAddress() || ip.isSiteLocalAddress() || ip.isLinkLocalAddress()
+                        || ip.isAnyLocalAddress() || ip.isMulticastAddress()) {
+                    throw new BusinessException("Destino resolve para rede interna");
+                }
+            }
+        } catch (UnknownHostException e) {
+            throw new BusinessException("Host nao resolvido");
+        }
+        return uri;
+    }
+}
+
+// cliente sem redirect automatico (um 302 para http://169.254.169.254 contornaria a validacao) e com timeout
+HttpClient client = HttpClient.newBuilder()
+        .followRedirects(HttpClient.Redirect.NEVER)
+        .connectTimeout(Duration.ofSeconds(3))
+        .build();
+HttpRequest req = HttpRequest.newBuilder(DestinoWebhook.validar(url))
+        .timeout(Duration.ofSeconds(5))
+        .POST(HttpRequest.BodyPublishers.ofString(payload))
+        .build();
+```
+
+Atenção: `isSiteLocalAddress()` não cobre IPv6 ULA (`fc00::/7`) nem endereços IPv4-mapeados
+(`::ffff:10.0.0.1`); por isso a **allowlist de host** é o controle principal e a checagem de IP é
+apenas defesa adicional (trate esses casos explicitamente se o host for livre).
+
+Limite conhecido: entre a validação e a conexão o DNS pode mudar (DNS rebinding). Em ambiente
+sensível, conecte no IP já validado (resolver customizado) ou isole a saída por egress firewall /
+proxy de saída — controle de rede está fora do escopo desta skill (`cloud-architect`).
+Em nuvem, exija IMDSv2 para reduzir o impacto de SSRF contra o metadata service.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/SKILL.md" bytes=7629 sha256=f223ce435a6944be8bc87460ce5edd4ea15d21c2359e14bdfe8004b1cb137394 codificacao=texto quebra_final=sim
+---
+name: spring-data-redis
+description: "Referência para Spring Data Redis/Valkey — cache-aside, convenção de chaves, TTL, serialização Jackson 3, sorted sets (agendamento), streams com consumer groups (fila de trabalho), rate limiting. Use ao implementar cache, agendamento ou fila de trabalho com Redis/Valkey em Java/Spring Boot."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "2.0.0"
+  domain: language
+  triggers: Redis, Valkey, cache, cache-aside, sorted set, stream, consumer group, rate limiting, TTL, serialização, spring-data-redis, temporizacao
+  role: specialist
+  scope: implementation
+  output-format: code
+  related-skills: arquitetura-limpa-java, persistencia-jpa, mensageria-sqs-kafka, resiliencia-controle-fluxo-java
+---
+
+# Spring Data Redis / Valkey
+
+Referência para integração **Redis/Valkey** em Java/Spring Boot. Valkey é um fork do Redis
+(API compatível), então `spring-boot-starter-data-redis` funciona para ambos. Usos cobertos: cache
+protegido, quota distribuída atômica, sorted sets como agenda e streams como fila de trabalho com consumer
+groups.
+
+## Quando usar / Quando NÃO usar
+
+- **Usar:** cache-aside/`@Cacheable`, quota por identidade, agenda por horário, fila de trabalho com ack e
+  recuperação, atomicidade entre comandos Redis.
+- **NÃO usar:** mensageria SQS/Kafka (ver `mensageria-sqs-kafka`); cache de segundo nível JPA (ver
+  `persistencia-jpa`); política de resiliência (deadline, retry, local × global) → `resiliencia-controle-fluxo-java`.
+
+## Entradas
+
+Dado a guardar (formato, tamanho, tolerância a staleness); TTL; identidade da quota; volume e duração do pico;
+o que acontece se o Redis cair (fail-open, fail-closed ou limite local); versão do Redis/Valkey (≥ 6.2 para
+`XAUTOCLAIM`).
+
+## Decisão
+
+| Necessidade | Estrutura | Reference |
+|---|---|---|
+| Evitar reconsulta a fonte lenta | String + TTL (cache-aside / `@Cacheable`) | `references/cache.md` |
+| Chave quente / queda do cache | `sync = true`, jitter, limite de concorrência | `references/cache.md`, `references/cache-protecao-java.md` |
+| Quota por tenant/cliente | `INCR` + `PEXPIRE` atômico (Lua) | `references/rate-limiting.md` |
+| Executar item no horário | Sorted set (score = epoch millis) | `references/agendamento-sorted-set.md` |
+| Fila de trabalho com ack e recuperação | Stream + consumer group | `references/streams-consumer-group.md` |
+| Duas operações que não podem intercalar | Script Lua | `references/lua-atomicidade.md` |
+
+## Passo a passo
+
+- [ ] Declare dependências, serializers (JSON, nunca JDK) e `application.yml` — `references/configuracao-serializacao.md`.
+- [ ] Defina **TTL com jitter em toda entrada de cache** (`CCH-TTL-01`, DEVERIA; exceção: chave de configuração com invalidação explícita). Convenção de chaves `{app}:{dominio}:{id}`: recomendação do foundry (fora do registro).
+- [ ] Cacheie DTOs, não entidades; decida negative caching — `references/cache.md`.
+- [ ] Quota: identidade autenticada, script atômico, política de falha do Redis decidida em `resiliencia-controle-fluxo-java`.
+- [ ] Stream: `XACK` só depois do efeito; recuperação com `XAUTOCLAIM`; retenção (`MAXLEN`/`MINID`).
+- [ ] Prove com Valkey real (perfil `integracao` com Testcontainers).
+
+## Saída
+
+Configuração Redis (beans + YAML), código de cache/quota/agenda/stream com TTL e ack definidos, e a prova
+executada (teste ou IT contra Valkey), com a decisão sobre indisponibilidade do Redis registrada.
+
+## Validação
+
+- Teste de integração com Valkey real: [CacheProtegidoTest](assets/exemplos/CacheProtegidoTest.java),
+  [LimiteDistribuidoExternoIT](assets/exemplos/LimiteDistribuidoExternoIT.java),
+  [RecuperacaoPendenciasExternoIT](assets/exemplos/RecuperacaoPendenciasExternoIT.java).
+- Entrada de cache sem TTL viola `CCH-TTL-01` (DEVERIA); exceções: agenda/stream com retenção definida e chave de configuração com invalidação explícita. Valor legível no `redis-cli`.
+
+## Gotchas (armadilhas)
+
+- Agent usa serialização Java para valores (`CCH-SER-01`) — sempre use JSON (`GenericJacksonJsonRedisSerializer`).
+- Agent cacheia entidades com campos JPA lazy (`CCH-ENT-01`) — cacheie DTOs/responses, não entidades.
+- Agent não configura TTL (`CCH-TTL-01`, DEVERIA) — memória não é infinita; defina expiração com jitter (exceção: configuração invalidada explicitamente).
+- Agent esquece `@EnableCaching` (`CCH-ENB-01`) — `@Cacheable` silenciosamente não faz nada sem ele.
+- Agent cacheia valores `null` sem critério (recomendação do foundry, fora do registro) — por padrão use `.disableCachingNullValues()`; quando consultas a
+  chaves inexistentes forem um vetor de carga (ex.: ids aleatórios), use **negative caching** explícito com TTL
+  curto (marcador "ausente"), não `null` indistinto.
+- Agent trata o cache como fonte de verdade (`CCH-SRC-01`) — cache é cópia; decisão de negócio crítica (saldo, estoque,
+  pagamento) consulta a fonte.
+- Agent deixa a queda do cache mandar todo o tráfego ao banco (`CCH-FAL-01`) — limite a concorrência de recomputação
+  ([CacheProtegido](assets/exemplos/CacheProtegido.java)).
+- Agent não protege chave quente (`CCH-STM-01`) — use `@Cacheable(sync = true)` para evitar stampede na expiração.
+- Agent usa o mesmo TTL para tudo (`CCH-TTL-01`) — adicione jitter para não expirar em onda sincronizada.
+- Agent usa `GenericJackson2JsonRedisSerializer` — API Jackson 2 deprecada; use
+  `GenericJacksonJsonRedisSerializer` (Jackson 3, `tools.jackson`).
+- Agent espera default typing out of the box — o serializer Jackson 3 vem com ele OFF; chame
+  `.enableDefaultTyping(validator)` ou `@Cacheable` retorna `LinkedHashMap` e lança
+  `ClassCastException`.
+- Agent registra `JavaTimeModule` no mapper — Jackson 3 lida com `java.time` nativamente.
+- Agent declara bean `ObjectMapper` genérico para customizar JSON — declare `JsonMapper` ou
+  `JsonMapperBuilderCustomizer`.
+- Migrando do Boot 3: chaves do Spring Session mudaram de `spring.session.redis.*` para
+  `spring.session.data.redis.*`.
+- Valkey vs Redis: a API é compatível, mas **não** use comandos Redis específicos de módulos
+  (RediSearch, RedisJSON) sem confirmar suporte no Valkey. O básico (String, Hash, List, Set,
+  Sorted Set, Stream) funciona igual.
+
+## Guia de references
+
+| Arquivo | Quando ler |
+|---|---|
+| [configuracao-serializacao.md](references/configuracao-serializacao.md) | Dependências, `RedisTemplate`, `RedisCacheManager`, Jackson 3, chaves e `application.yml` |
+| [cache.md](references/cache.md) | `@Cacheable`/`@CachePut`/`@CacheEvict`, cache-aside manual, stampede |
+| [cache-protecao-java.md](references/cache-protecao-java.md) | Cache local × distribuído, queda do cache, invalidação após commit |
+| [rate-limiting.md](references/rate-limiting.md) | Quota atômica por identidade com Lua |
+| [agendamento-sorted-set.md](references/agendamento-sorted-set.md) | Agenda por vencimento com sorted set |
+| [streams-consumer-group.md](references/streams-consumer-group.md) | Fila de trabalho: grupo, `XACK`, `XAUTOCLAIM`, retenção |
+| [lua-atomicidade.md](references/lua-atomicidade.md) | Varredura + move atômicos em script Lua |
+
+## Quem aplica o quê
+
+| Papel | Uso desta skill |
+|---|---|
+| Sessão principal / `java-construtor` | Implementa cache, quota, agenda ou stream conforme a decisão |
+| `java-revisor` | Confere TTL, serializer, ack após efeito e política de falha do Redis |
+| `resiliencia-controle-fluxo-java` | Dona da política de resiliência (local × global, falha do limitador) |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/assets/exemplos/CacheProtegido.java" bytes=3688 sha256=4c0c478572435dc73b2a055d5c2eb834b31f2c102f54464bf64a936532dc3a3e codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+
+/**
+ * Cache-aside que protege a origem quando o cache falha ou expira:
+ * <ul>
+ *   <li>uma única recomputação por chave (single-flight); chamadas concorrentes da mesma chave são rejeitadas
+ *       e o chamador degrada (valor anterior, 503 ou resposta parcial);</li>
+ *   <li>no máximo {@code limiteRecomputacoes} chaves recomputando ao mesmo tempo — o mapa de chaves em voo
+ *       nunca passa desse tamanho;</li>
+ *   <li>a origem continua limitada por {@code limiteBanco} mesmo com o cache inteiro fora.</li>
+ * </ul>
+ */
+public final class CacheProtegido<T> {
+    @FunctionalInterface
+    public interface Carregador<T> {
+        T carregar(String chave) throws Exception;
+    }
+
+    private final Function<String, T> ler;
+    private final BiConsumer<String, T> gravar;
+    private final Carregador<T> origem;
+    private final ControleConcorrencia banco;
+    private final Semaphore vagasRecomputacao;
+    private final ConcurrentHashMap<String, Boolean> emRecomputacao = new ConcurrentHashMap<>();
+
+    public CacheProtegido(Function<String, T> ler, BiConsumer<String, T> gravar,
+                          Carregador<T> origem, int limiteBanco, int limiteRecomputacoes) {
+        if (limiteRecomputacoes <= 0) throw new IllegalArgumentException("Limite de recomputações deve ser positivo");
+        this.ler = Objects.requireNonNull(ler);
+        this.gravar = Objects.requireNonNull(gravar);
+        this.origem = Objects.requireNonNull(origem);
+        this.banco = new ControleConcorrencia(limiteBanco);
+        this.vagasRecomputacao = new Semaphore(limiteRecomputacoes);
+    }
+
+    public T obter(String chave) throws Exception {
+        Objects.requireNonNull(chave);
+        T valor = lerDisponivel(chave);
+        if (valor != null) return valor;
+        // Perdedor da mesma chave sai antes de disputar vaga: uma rajada na chave quente não rejeita outras chaves.
+        if (emRecomputacao.containsKey(chave)) throw new RejectedExecutionException("Recomputação em andamento para a chave");
+        // Vaga antes de registrar a chave: assim o mapa nunca guarda mais chaves do que o limite.
+        if (!vagasRecomputacao.tryAcquire()) throw new RejectedExecutionException("Limite de recomputações atingido");
+        try {
+            if (emRecomputacao.putIfAbsent(chave, Boolean.TRUE) != null) {
+                throw new RejectedExecutionException("Recomputação em andamento para a chave");
+            }
+            try {
+                return recomputar(chave);
+            } finally {
+                emRecomputacao.remove(chave);
+            }
+        } finally {
+            vagasRecomputacao.release();
+        }
+    }
+
+    private T recomputar(String chave) throws Exception {
+        // Outro chamador pode ter gravado enquanto esperávamos a vaga.
+        T valor = lerDisponivel(chave);
+        if (valor != null) return valor;
+        T carregado = banco.executar(() -> origem.carregar(chave));
+        if (carregado != null) {
+            try {
+                gravar.accept(chave, carregado);
+            } catch (RuntimeException indisponivel) {
+                // O valor da origem continua válido sem o cache.
+            }
+        }
+        return carregado;
+    }
+
+    private T lerDisponivel(String chave) {
+        try {
+            return ler.apply(chave);
+        } catch (RuntimeException indisponivel) {
+            return null;
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/assets/exemplos/CacheProtegidoTest.java" bytes=9159 sha256=dcd4269e4143553d53c06864497e6a09d5e571c23bcefc46c45c0a2417d3b418 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CacheProtegidoTest {
+    @DisplayName("CacheProtegido não consulta a origem quando encontra o valor no cache")
+    @Test
+    void hitNoCacheNaoDeveConsultarOrigem() throws Exception {
+        var chamadas = new AtomicInteger();
+        var cache = new CacheProtegido<String>(chave -> "cacheado", (chave, valor) -> {},
+                chave -> { chamadas.incrementAndGet(); return "origem"; }, 1, 4);
+        assertEquals("cacheado", cache.obter("a"));
+        assertEquals(0, chamadas.get());
+    }
+
+    @DisplayName("CacheProtegido carrega na origem e grava o valor quando ocorre um miss")
+    @Test
+    void missDeveCarregarNaOrigemEGravarNoCache() throws Exception {
+        var armazenamento = new ConcurrentHashMap<String, String>();
+        var cache = new CacheProtegido<String>(armazenamento::get, armazenamento::put,
+                chave -> "carregado", 1, 4);
+        assertEquals("carregado", cache.obter("a"));
+        assertEquals("carregado", armazenamento.get("a"));
+    }
+
+    @DisplayName("CacheProtegido retorna o valor da origem quando gravar no cache falha")
+    @Test
+    void falhaAoGravarCacheNaoDeveDescartarValorDaOrigem() throws Exception {
+        var cache = new CacheProtegido<String>(chave -> null,
+                (chave, valor) -> { throw new IllegalStateException("cache indisponível"); },
+                chave -> "valor válido", 1, 4);
+        assertEquals("valor válido", cache.obter("a"));
+    }
+
+    @DisplayName("CacheProtegido não grava no cache quando a origem retorna nulo")
+    @Test
+    void origemNulaNaoDeveGravarNoCache() throws Exception {
+        var gravacoes = new AtomicInteger();
+        var cache = new CacheProtegido<String>(chave -> null,
+                (chave, valor) -> gravacoes.incrementAndGet(), chave -> null, 1, 4);
+        assertEquals(null, cache.obter("ausente"));
+        assertEquals(0, gravacoes.get());
+    }
+
+    @DisplayName("CacheProtegido: Cache indisponivel deve manter limite do banco")
+    @Test
+    void cacheIndisponivelDeveManterLimiteDoBanco() throws Exception {
+        var chamadas = new AtomicInteger();
+        var entrou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        var cache = new CacheProtegido<String>(
+                chave -> { throw new IllegalStateException("Cache indisponível"); }, (chave, valor) -> {},
+                chave -> {
+                    chamadas.incrementAndGet();
+                    entrou.countDown();
+                    if (!liberar.await(5, TimeUnit.SECONDS)) throw new TimeoutException();
+                    return "valor";
+                }, 1, 16);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> primeira = executor.submit(() -> cache.obter("a"));
+            try {
+                assertTrue(entrou.await(5, TimeUnit.SECONDS));
+                // Com o cache fora, o banco continua limitado: o excedente é rejeitado, não enviado.
+                assertThrows(RejectedExecutionException.class, () -> cache.obter("b"));
+                assertEquals(1, chamadas.get());
+            } finally {
+                liberar.countDown();
+            }
+            assertEquals("valor", primeira.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @DisplayName("CacheProtegido: Chave quente deve ter uma unica recomputacao concorrente")
+    @Test
+    void chaveQuenteDeveTerUmaUnicaRecomputacaoConcorrente() throws Exception {
+        var armazenamento = new ConcurrentHashMap<String, String>();
+        var chamadas = new AtomicInteger();
+        var entrou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        var cache = new CacheProtegido<String>(armazenamento::get, armazenamento::put, chave -> {
+            chamadas.incrementAndGet();
+            entrou.countDown();
+            liberar.await(5, TimeUnit.SECONDS);
+            return "valor";
+        }, 2, 1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> primeira = executor.submit(() -> cache.obter("quente"));
+            try {
+                assertTrue(entrou.await(5, TimeUnit.SECONDS));
+                assertThrows(RejectedExecutionException.class, () -> cache.obter("quente"));
+            } finally {
+                liberar.countDown();
+            }
+            assertEquals("valor", primeira.get(5, TimeUnit.SECONDS));
+            assertEquals("valor", cache.obter("quente"));
+            assertEquals(1, chamadas.get());
+        }
+    }
+
+    @DisplayName("CacheProtegido: Chaves diferentes nao devem se bloquear por colisao de hash")
+    @Test
+    void chavesDiferentesNaoDevemSeBloquearPorColisaoDeHash() throws Exception {
+        var entrou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        // "a" (97) e "c" (99) caíam na mesma faixa com 2 faixas; agora cada chave tem a própria vaga.
+        var cache = new CacheProtegido<String>(chave -> null, (chave, valor) -> {}, chave -> {
+            if (chave.equals("a")) {
+                entrou.countDown();
+                liberar.await(5, TimeUnit.SECONDS);
+            }
+            return "valor-" + chave;
+        }, 2, 2);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> primeira = executor.submit(() -> cache.obter("a"));
+            try {
+                assertTrue(entrou.await(5, TimeUnit.SECONDS));
+                assertEquals("valor-c", cache.obter("c"));
+            } finally {
+                liberar.countDown();
+            }
+            assertEquals("valor-a", primeira.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @DisplayName("CacheProtegido: Rajada na chave quente nao deve consumir vagas de outras chaves")
+    @Test
+    void rajadaNaChaveQuenteNaoDeveConsumirVagasDeOutrasChaves() throws Exception {
+        var entrou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        var parar = new java.util.concurrent.atomic.AtomicBoolean();
+        var cache = new CacheProtegido<String>(chave -> null, (chave, valor) -> {}, chave -> {
+            if (chave.equals("quente")) {
+                entrou.countDown();
+                liberar.await(10, TimeUnit.SECONDS);
+            }
+            return "valor-" + chave;
+        }, 8, 2);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> recomputacao = executor.submit(() -> cache.obter("quente"));
+            try {
+                assertTrue(entrou.await(5, TimeUnit.SECONDS));
+                // Perdedores da chave quente martelam sem parar enquanto ela recomputa.
+                for (int i = 0; i < 8; i++) {
+                    executor.submit(() -> {
+                        while (!parar.get()) {
+                            try { cache.obter("quente"); } catch (Exception rejeitada) { /* esperado */ }
+                        }
+                        return null;
+                    });
+                }
+                // Há uma única recomputação real e duas vagas: a outra chave sempre cabe.
+                for (int i = 0; i < 2_000; i++) assertEquals("valor-frio", cache.obter("frio"), "tentativa " + i);
+            } finally {
+                parar.set(true);
+                liberar.countDown();
+            }
+            assertEquals("valor-quente", recomputacao.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @DisplayName("CacheProtegido: Limite de recomputacoes simultaneas deve rejeitar chave excedente")
+    @Test
+    void limiteDeRecomputacoesSimultaneasDeveRejeitarChaveExcedente() throws Exception {
+        var entrou = new CountDownLatch(1);
+        var liberar = new CountDownLatch(1);
+        var cache = new CacheProtegido<String>(chave -> null, (chave, valor) -> {}, chave -> {
+            entrou.countDown();
+            liberar.await(5, TimeUnit.SECONDS);
+            return "valor";
+        }, 4, 1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> primeira = executor.submit(() -> cache.obter("a"));
+            try {
+                assertTrue(entrou.await(5, TimeUnit.SECONDS));
+                assertThrows(RejectedExecutionException.class, () -> cache.obter("b"));
+            } finally {
+                liberar.countDown();
+            }
+            assertEquals("valor", primeira.get(5, TimeUnit.SECONDS));
+            // A vaga é devolvida ao terminar: a próxima recomputação é aceita.
+            assertEquals("valor", cache.obter("b"));
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/assets/exemplos/LEIAME.md" bytes=310 sha256=6667e858dc6ac922a12b5fd1a2a129b61da20c70b8da503aff10da0c899aec80 codificacao=texto quebra_final=sim
+# Exemplos ilustrativos
+
+Trechos Java 25 / Spring Boot 4 extraídos de módulos de prova usados na elaboração desta skill. Não são compiláveis isoladamente: adapte pacote, dependências e testes ao projeto alvo. A skill (`SKILL.md` e `references/`) é a fonte normativa; estes arquivos mostram o formato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/assets/exemplos/LimiteDistribuido.java" bytes=4338 sha256=83e29d804755c29eae2b63513b82da4e59a65645764f43899f8464703edeaea7 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import redis.clients.jedis.UnifiedJedis;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+
+/**
+ * Quota global por identidade (janela fixa) num coordenador compartilhado entre réplicas.
+ * Incremento e expiração acontecem numa única operação atômica: não existe "chave sem TTL" que vire quota
+ * permanente se o processo cair no meio. Se o coordenador falhar, aplica um limite local conservador por
+ * instância — nem libera tudo (fail-open), nem bloqueia tudo (fail-closed).
+ */
+public final class LimiteDistribuido {
+    public enum Decisao { PERMITIDO, NEGADO_QUOTA, PERMITIDO_DEGRADADO, NEGADO_DEGRADADO }
+
+    @FunctionalInterface
+    public interface Coordenador {
+        /** Incrementa o contador da janela e garante a expiração, atomicamente; devolve o valor após o incremento. */
+        long incrementar(String chave, Duration janela) throws Exception;
+    }
+
+    // INCR + PEXPIRE no mesmo script: atomicidade garantida pelo servidor. PTTL < 0 também corrige chaves
+    // antigas que ficaram sem expiração (ex.: implementação anterior em dois comandos).
+    private static final String SCRIPT = """
+            local atual = redis.call('INCR', KEYS[1])
+            if redis.call('PTTL', KEYS[1]) < 0 then
+              redis.call('PEXPIRE', KEYS[1], ARGV[1])
+            end
+            return atual
+            """;
+
+    public static Coordenador redis(UnifiedJedis redis) {
+        Objects.requireNonNull(redis);
+        return (chave, janela) -> (Long) redis.eval(SCRIPT, List.of(chave), List.of(String.valueOf(janela.toMillis())));
+    }
+
+    public static String chave(String identidade) {
+        return "ratelimit:" + identidade;
+    }
+
+    private final Coordenador coordenador;
+    private final int limite;
+    private final Duration janela;
+    private final int capacidadeLocal;
+    private final double taxaLocalPorSegundo;
+    private final LongSupplier relogio;
+    private final Map<String, TokenBucket> locais;
+    private final AtomicLong falhas = new AtomicLong();
+
+    public LimiteDistribuido(Coordenador coordenador, int limite, Duration janela, int capacidadeLocal,
+                             double taxaLocalPorSegundo, int maxIdentidadesLocais, LongSupplier relogio) {
+        if (limite <= 0 || maxIdentidadesLocais <= 0) throw new IllegalArgumentException("Limites devem ser positivos");
+        this.coordenador = Objects.requireNonNull(coordenador);
+        this.limite = limite;
+        this.janela = Objects.requireNonNull(janela);
+        this.capacidadeLocal = capacidadeLocal;
+        this.taxaLocalPorSegundo = taxaLocalPorSegundo;
+        this.relogio = Objects.requireNonNull(relogio);
+        // LRU limitado: identidades arbitrárias não crescem a memória sem limite durante a degradação.
+        this.locais = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, TokenBucket> maisAntiga) {
+                return size() > maxIdentidadesLocais;
+            }
+        };
+    }
+
+    public Decisao avaliar(String identidade) {
+        Objects.requireNonNull(identidade, "Identidade autenticada obrigatória");
+        try {
+            long atual = coordenador.incrementar(chave(identidade), janela);
+            return atual <= limite ? Decisao.PERMITIDO : Decisao.NEGADO_QUOTA;
+        } catch (InterruptedException erro) {
+            Thread.currentThread().interrupt();
+            return avaliarLocal(identidade);
+        } catch (Exception indisponivel) {
+            return avaliarLocal(identidade);
+        }
+    }
+
+    private Decisao avaliarLocal(String identidade) {
+        falhas.incrementAndGet();
+        TokenBucket balde;
+        synchronized (locais) {
+            balde = locais.computeIfAbsent(identidade, id -> new TokenBucket(capacidadeLocal, taxaLocalPorSegundo, relogio));
+        }
+        return balde.tentar() ? Decisao.PERMITIDO_DEGRADADO : Decisao.NEGADO_DEGRADADO;
+    }
+
+    public long falhasCoordenador() { return falhas.get(); }
+
+    public int identidadesLocais() {
+        synchronized (locais) {
+            return locais.size();
+        }
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/assets/exemplos/LimiteDistribuidoExternoIT.java" bytes=3781 sha256=064b1b83c390d04e0ba18af7526e02afe7a4453170e748f77c26c976853697fb codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+import org.testcontainers.containers.GenericContainer;
+import redis.clients.jedis.JedisPooled;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Quota global em Valkey real: atomicidade sob concorrência e ausência de quota "eterna". */
+class LimiteDistribuidoExternoIT {
+    static final GenericContainer<?> VALKEY = RedisExternoSuporte.container();
+    static JedisPooled redis;
+
+    @BeforeAll
+    static void iniciar() {
+        VALKEY.start();
+        redis = RedisExternoSuporte.cliente(VALKEY);
+    }
+
+    @AfterAll
+    static void parar() {
+        redis.close();
+        VALKEY.stop();
+    }
+
+    private static LimiteDistribuido limite(int maximo, Duration janela) {
+        return new LimiteDistribuido(LimiteDistribuido.redis(redis), maximo, janela, 1, 1.0, 1_000, System::nanoTime);
+    }
+
+    @DisplayName("LimiteDistribuidoExterno: Requisicoes concorrentes de varias replicas nao devem ultrapassar a quota")
+    @Test
+    void requisicoesConcorrentesDeVariasReplicasNaoDevemUltrapassarAQuota() throws Exception {
+        int replicas = 4;
+        int chamadasPorReplica = 25;
+        var largada = new CyclicBarrier(replicas * chamadasPorReplica);
+        int permitidas = 0;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var resultados = new ArrayList<Future<LimiteDistribuido.Decisao>>();
+            for (int r = 0; r < replicas; r++) {
+                // Cada "réplica" tem sua instância local, mas todas compartilham o coordenador.
+                var replica = limite(10, Duration.ofSeconds(30));
+                for (int i = 0; i < chamadasPorReplica; i++) {
+                    resultados.add(executor.submit(() -> {
+                        largada.await(10, TimeUnit.SECONDS);
+                        return replica.avaliar("tenant-concorrente");
+                    }));
+                }
+            }
+            for (var resultado : resultados) {
+                if (resultado.get(30, TimeUnit.SECONDS) == LimiteDistribuido.Decisao.PERMITIDO) permitidas++;
+            }
+        }
+        assertEquals(10, permitidas);
+        assertTrue(redis.pttl(LimiteDistribuido.chave("tenant-concorrente")) > 0, "a janela precisa ter expiração");
+    }
+
+    @DisplayName("LimiteDistribuidoExterno: Chave sem expiracao deixada por falha parcial deve ser corrigida na proxima chamada")
+    @Test
+    void chaveSemExpiracaoDeixadaPorFalhaParcialDeveSerCorrigidaNaProximaChamada() throws Exception {
+        // Simula o defeito do INCR + EXPIRE em duas chamadas: o processo caiu entre elas e a chave ficou sem TTL.
+        String chave = LimiteDistribuido.chave("tenant-orfao");
+        redis.set(chave, "99");
+        assertEquals(-1, redis.pttl(chave));
+
+        var limite = limite(5, Duration.ofMillis(500));
+        assertEquals(LimiteDistribuido.Decisao.NEGADO_QUOTA, limite.avaliar("tenant-orfao"));
+        assertTrue(redis.pttl(chave) > 0, "o script deve restaurar a expiração");
+
+        // TST-SLP-01 (exceção): espera da expiração real do TTL no Redis (janela de 500 ms; margem de 200 ms), sem relógio injetável.
+        Thread.sleep(700);
+        // Sem quota permanente: após a janela, a identidade volta a ser atendida.
+        assertEquals(LimiteDistribuido.Decisao.PERMITIDO, limite.avaliar("tenant-orfao"));
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/assets/exemplos/LimiteDistribuidoTest.java" bytes=2916 sha256=5b2c7439c50dba27d2647d1aec1481beccc1354ead7927c6ffa70d823e17b905 codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import br.com.srportto.exemplos.LimiteDistribuido.Decisao;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;
+
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class LimiteDistribuidoTest {
+    private final AtomicLong tempo = new AtomicLong();
+    private final AtomicBoolean coordenadorFora = new AtomicBoolean();
+    private final Map<String, Long> contadores = new HashMap<>();
+
+    /** Coordenador em memória com a mesma semântica do script: incremento e janela numa operação só. */
+    private final LimiteDistribuido.Coordenador coordenador = (chave, janela) -> {
+        if (coordenadorFora.get()) throw new IllegalStateException("Redis indisponível");
+        return contadores.merge(chave, 1L, Long::sum);
+    };
+
+    private LimiteDistribuido limite() {
+        // Global: 3 por janela. Degradado (coordenador fora): 1 por segundo por identidade, por instância.
+        return new LimiteDistribuido(coordenador, 3, Duration.ofSeconds(1), 1, 1.0, 1_000, tempo::get);
+    }
+
+    @DisplayName("LimiteDistribuido: Deve aplicar quota global por identidade")
+    @Test
+    void deveAplicarQuotaGlobalPorIdentidade() {
+        var limite = limite();
+        assertEquals(Decisao.PERMITIDO, limite.avaliar("cliente-a"));
+        assertEquals(Decisao.PERMITIDO, limite.avaliar("cliente-a"));
+        assertEquals(Decisao.PERMITIDO, limite.avaliar("cliente-a"));
+        assertEquals(Decisao.NEGADO_QUOTA, limite.avaliar("cliente-a"));
+        // Outra identidade tem a própria quota.
+        assertEquals(Decisao.PERMITIDO, limite.avaliar("cliente-b"));
+    }
+
+    @DisplayName("LimiteDistribuido: Coordenador indisponivel deve cair para limite local conservador e nao liberar tudo")
+    @Test
+    void coordenadorIndisponivelDeveCairParaLimiteLocalConservadorENaoLiberarTudo() {
+        var limite = limite();
+        coordenadorFora.set(true);
+        assertEquals(Decisao.PERMITIDO_DEGRADADO, limite.avaliar("cliente-a"));
+        assertEquals(Decisao.NEGADO_DEGRADADO, limite.avaliar("cliente-a"));
+        tempo.set(Duration.ofSeconds(1).toNanos());
+        assertEquals(Decisao.PERMITIDO_DEGRADADO, limite.avaliar("cliente-a"));
+        assertEquals(3, limite.falhasCoordenador());
+    }
+
+    @DisplayName("LimiteDistribuido: Limites locais degradados devem ter cardinalidade limitada")
+    @Test
+    void limitesLocaisDegradadosDevemTerCardinalidadeLimitada() {
+        var limite = limite();
+        coordenadorFora.set(true);
+        for (int i = 0; i < 5_000; i++) limite.avaliar("cliente-" + i);
+        // Identidades arbitrárias (ataque) não podem crescer a memória sem limite.
+        assertEquals(1_000, limite.identidadesLocais());
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/assets/exemplos/RecuperacaoPendencias.java" bytes=4801 sha256=49ab980cbafe36e949cb4a5c377914bed701b25f6fcffe93de11400f0fab95bb codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import redis.clients.jedis.StreamEntryID;
+import redis.clients.jedis.UnifiedJedis;
+import redis.clients.jedis.exceptions.JedisConnectionException;
+import redis.clients.jedis.exceptions.JedisDataException;
+import redis.clients.jedis.params.XAutoClaimParams;
+import redis.clients.jedis.params.XReadGroupParams;
+import redis.clients.jedis.resps.StreamEntry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Fila de trabalho em Redis/Valkey Streams com consumer group. Distingue as três operações que costumam ser
+ * confundidas: XPENDING só <b>inspeciona</b> pendências; XAUTOCLAIM <b>transfere</b> a posse das pendências
+ * ociosas para outro consumidor; XACK <b>confirma</b> depois do efeito. O efeito precisa ser idempotente: a
+ * mesma entrada pode ser entregue de novo após a reivindicação.
+ */
+public final class RecuperacaoPendencias {
+    private static final Logger log = LoggerFactory.getLogger(RecuperacaoPendencias.class);
+
+    @FunctionalInterface
+    public interface Efeito { void aplicar(Map<String, String> campos) throws Exception; }
+
+    @FunctionalInterface
+    public interface MetricasFalhas { void falhaInterna(); }
+
+    private final UnifiedJedis redis;
+    private final String stream;
+    private final String grupo;
+    private final long ociosidadeMinimaMs;
+    private final int lote;
+    private final MetricasFalhas metricasFalhas;
+
+    public RecuperacaoPendencias(UnifiedJedis redis, String stream, String grupo, Duration ociosidadeMinima, int lote) {
+        this(redis, stream, grupo, ociosidadeMinima, lote, () -> {});
+    }
+
+    public RecuperacaoPendencias(UnifiedJedis redis, String stream, String grupo, Duration ociosidadeMinima,
+                                int lote, MetricasFalhas metricasFalhas) {
+        if (lote <= 0) throw new IllegalArgumentException("Lote deve ser positivo");
+        this.redis = Objects.requireNonNull(redis);
+        this.stream = Objects.requireNonNull(stream);
+        this.grupo = Objects.requireNonNull(grupo);
+        this.ociosidadeMinimaMs = ociosidadeMinima.toMillis();
+        this.lote = lote;
+        this.metricasFalhas = Objects.requireNonNull(metricasFalhas);
+    }
+
+    public void prepararGrupo() {
+        try {
+            redis.xgroupCreate(stream, grupo, new StreamEntryID(), true);
+        } catch (JedisDataException erro) {
+            // Grupo já existente é o estado esperado após o primeiro deploy.
+            if (!String.valueOf(erro.getMessage()).startsWith("BUSYGROUP")) throw erro;
+        }
+    }
+
+    /** Lê entradas nunca entregues; confirma somente as processadas com sucesso. */
+    public int lerNovas(String consumidor, Efeito efeito) {
+        List<Map.Entry<String, List<StreamEntry>>> lidas = redis.xreadGroup(grupo, consumidor,
+                XReadGroupParams.xReadGroupParams().count(lote),
+                Map.of(stream, StreamEntryID.XREADGROUP_UNDELIVERED_ENTRY));
+        if (lidas == null) return 0;
+        return processar(lidas.stream().flatMap(e -> e.getValue().stream()).toList(), efeito);
+    }
+
+    /** Reivindica pendências ociosas há mais que o mínimo (consumidor morto ou travado) e as processa. */
+    public int reivindicar(String consumidor, Efeito efeito) {
+        Map.Entry<StreamEntryID, List<StreamEntry>> resultado = redis.xautoclaim(stream, grupo, consumidor,
+                ociosidadeMinimaMs, new StreamEntryID(), XAutoClaimParams.xAutoClaimParams().count(lote));
+        return processar(resultado.getValue(), efeito);
+    }
+
+    private int processar(List<StreamEntry> entradas, Efeito efeito) {
+        int confirmadas = 0;
+        for (StreamEntry entrada : entradas) {
+            try {
+                efeito.aplicar(entrada.getFields());
+                redis.xack(stream, grupo, entrada.getID());
+                confirmadas++;
+            } catch (InterruptedException erro) {
+                Thread.currentThread().interrupt();
+                return confirmadas;
+            } catch (JedisConnectionException | JedisDataException falha) {
+                log.warn("Falha recuperável ao processar entrada do stream {}; entrada mantida pendente", stream, falha);
+            } catch (RuntimeException falha) {
+                log.error("Falha interna ao processar entrada do stream {}; entrada mantida pendente", stream, falha);
+                metricasFalhas.falhaInterna();
+            } catch (Exception falha) {
+                log.warn("Falha recuperável no efeito do stream {}; entrada mantida pendente", stream, falha);
+            }
+        }
+        return confirmadas;
+    }
+
+    public long pendentes() {
+        return redis.xpending(stream, grupo).getTotal();
+    }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/spring-data-redis/assets/exemplos/RecuperacaoPendenciasExternoIT.java" bytes=2486 sha256=0f9b7fb624f67a3d12a3135da1130f3e462852190fc9d283d10a8aa4e701da0a codificacao=texto quebra_final=sim
+package br.com.srportto.exemplos;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.DisplayName;

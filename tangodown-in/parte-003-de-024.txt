@@ -1,0 +1,1544 @@
+#@@TANGODOWN PARTE 3/24
+    entrada = evento.get("tool_input") or {}
+    comando = entrada.get("command", "") if isinstance(entrada, dict) else ""
+    for padrao, motivo in PERIGOSOS:
+        if re.search(padrao, comando, re.IGNORECASE):
+            bloquear(f"foundry: comando bloqueado ({motivo}). Peça confirmação explícita ao usuário ou use uma alternativa segura.")
+
+
+if __name__ == "__main__":
+    main()
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="hooks/lembrete_revisao.py" bytes=708 sha256=86542f484e84be2ed8c5fab043eb45cd3bacc4de387367577e37c48170c8559b codificacao=texto quebra_final=sim
+"""PostToolUse (edit): ao editar .java, lembra da revisão guiada por ADR. Só lembrete, nunca bloqueia."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from _comum import campo_arquivo, ler_evento, responder_contexto  # noqa: E402
+
+
+def main():
+    evento = ler_evento()
+    arquivo = campo_arquivo(evento.get("tool_input"))
+    if arquivo.endswith(".java"):
+        responder_contexto(
+            "PostToolUse",
+            "foundry: código Java alterado. Antes de concluir, peça revisão ao subagent java-revisor — "
+            "a revisão consulta as ADRs do projeto e aponta decisão arquitetural sem ADR.",
+        )
+
+
+if __name__ == "__main__":
+    main()
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="hooks/teste_hooks.py" bytes=3281 sha256=1069c06eba7f1186fbe9b1cb152cd995f2e55037d90bc6e5055c8fdfc724c4a0 codificacao=texto quebra_final=sim
+"""Testes dos hooks (stdlib). Executar: python -m unittest discover -s hooks -p "teste_*.py"."""
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+AQUI = Path(__file__).parent
+
+
+def rodar(script, evento, env_extra=None):
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", **(env_extra or {}))
+    return subprocess.run([sys.executable, str(AQUI / script)], input=json.dumps(evento), capture_output=True,
+                          text=True, encoding="utf-8", env=env)
+
+
+class TesteHooks(unittest.TestCase):
+    def test_guarda_bloqueia_push_forcado_main(self):
+        r = rodar("guarda_exec.py", {"tool_input": {"command": "git push --force origin main"}})
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(json.loads(r.stdout)["decision"], "block")
+
+    def test_guarda_libera_build_normal(self):
+        r = rodar("guarda_exec.py", {"tool_input": {"command": "mvn clean verify"}})
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+
+    def test_guarda_tolera_evento_vazio(self):
+        r = rodar("guarda_exec.py", {})
+        self.assertEqual(r.returncode, 0)
+
+    def test_skip_tests_gera_contexto(self):
+        r = rodar("evidencia_build.py", {"tool_input": {"command": "mvn verify -DskipTests"}})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("TST-EVD-01", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+
+    def test_edicao_java_gera_lembrete(self):
+        r = rodar("lembrete_revisao.py", {"tool_input": {"file_path": "src/A.java"}})
+        self.assertIn("java-revisor", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+
+    def test_edicao_nao_java_fica_quieta(self):
+        r = rodar("lembrete_revisao.py", {"tool_input": {"file_path": "README.md"}})
+        self.assertEqual(r.stdout, "")
+
+    def test_sessao_lista_adrs_aceitas(self):
+        raiz = AQUI.parent
+        r = rodar("contexto_adrs.py", {}, {"DEVIN_PROJECT_DIR": str(raiz)})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("ADR-0001", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+
+
+    def test_sessao_lista_adrs_de_time_embutidas_sem_pasta_no_projeto(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            r = rodar("contexto_adrs.py", {}, {"DEVIN_PROJECT_DIR": d})
+            ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("ADR-TIME", ctx)
+            self.assertIn("ADR-TIME-0005", ctx)
+
+    def test_sessao_inclui_adrs_de_time_somente_aceitas(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            pasta = Path(d) / "docs" / "ADrsTeam"
+            pasta.mkdir(parents=True)
+            (pasta / "0001-a.md").write_text("# ADR-0001: Aceita\n\n- **Status:** Aceita\n", encoding="utf-8")
+            (pasta / "0002-b.md").write_text("# ADR-0002: Proposta\n\n- **Status:** Proposta\n", encoding="utf-8")
+            r = rodar("contexto_adrs.py", {}, {"DEVIN_PROJECT_DIR": d})
+            ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("ADR-0001", ctx)
+            self.assertNotIn("ADR-0002", ctx)
+
+
+if __name__ == "__main__":
+    unittest.main()
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/changes/archive/2026-12-02-adrs-de-time/design.md" bytes=168 sha256=601ada606b05b0d60b6126441be16f1751675521e237202d6c5270f7d2578ee9 codificacao=texto quebra_final=sim
+## Decisões
+Ver docs/ADRs/0008-adrs-de-time.md. ADRs geradas a partir dos checklist-*.md (163 regras), defaults sem ajustes, Status Proposta até aprovação do time.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/changes/archive/2026-12-02-adrs-de-time/proposal.md" bytes=414 sha256=18791ebd32391634ec7eb4f52d726bcb8e13a1581e47c4180488a765eea3a8b8 codificacao=texto quebra_final=sim
+## Why
+Formalizar, a nível de time, os combinados de codificação como ADRs que o code review cobra.
+
+## What Changes
+- docs/ADrsTeam: 16 ADRs de padrão (Proposta), índice e checklist-pr
+- docs/ADRs/0008 registra a decisão
+- Validador detecta deriva ADR de time ↔ registro; hook de sessão lê ADrsTeam (só Aceita)
+
+## Impact
+Spec geracao-adr-padroes ampliada; revisao-guiada-por-adr aceita docs/ADrsTeam.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/changes/archive/2026-12-02-adrs-de-time/tasks.md" bytes=285 sha256=2d9a29c6387c1e12fd00b8f0532a405b6ad7e25b736d2e7d45c848da095c01d1 codificacao=texto quebra_final=sim
+## 1. ADRs
+- [x] 1.1 Gerar 16 ADRs, índice e checklist-pr
+- [x] 1.2 ADR-0008 do repo
+
+## 2. Ferramentas
+- [x] 2.1 Validador de deriva
+- [x] 2.2 Hook e testes
+
+## 3. Verificação
+- [x] 3.1 validar.py, testes de hooks, openspec validate
+- [ ] 3.2 Time aprova e muda Status para Aceita
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/changes/archive/2026-12-02-alinhar-skills-adrs-time/design.md" bytes=69 sha256=1cd83a070e0e09bba6a78bf647ab4f42054a601709ec3d46d1779a98ef6d06da codificacao=texto quebra_final=sim
+## Decisões
+Ver docs/ADRs/0010-adrs-de-time-embutidas-no-review.md.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/changes/archive/2026-12-02-alinhar-skills-adrs-time/proposal.md" bytes=634 sha256=d5a8cb560b1325ce14b2dd3b5ed0a451ee2a6fcaf7e208dc2dbd4aaa62f1e839 codificacao=texto quebra_final=sim
+## Why
+Auditoria mostrou skills e fluxo de review divergentes das ADRs de time; o review não alcançava as ADRs de time.
+
+## What Changes
+- Registro: JVM-SIG-01 corrigida, exceções em TST-EVD-01/TST-SLP-01, regras novas SEG-TRC/RLM/TLS, DAD-DDL, OBS-SMP, JVM-MGT
+- ADRs de time Aceita, citação ADR-TIME-NNNN, cópia embutida na skill de review, gate de PR
+- Hook lista ADRs de time; validador checa índice, checklist-pr, exemplos e cópia embutida
+- Skills, esqueleto e assets alinhados ao registro (vocabulário DEVE/DEVERIA/RECOMENDADO)
+
+## Impact
+revisao-de-codigo-java, java-revisor, ~25 skills, esqueleto, specs, ADR-0010.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/changes/archive/2026-12-02-alinhar-skills-adrs-time/tasks.md" bytes=216 sha256=cc50d5a7877fc8abb5015f9a87d7ae9308b15349e1e390443f1d2837dc58899a codificacao=texto quebra_final=sim
+## 1. Registro e ADRs
+- [x] A1-A7
+## 2. Review
+- [x] B1-B7
+## 3. Skills
+- [x] C (4 lotes)
+## 4. Verificação
+- [x] validar.py, hooks, openspec; mvn verify do esqueleto (21 testes)
+- [ ] Smoke test no Devin CLI real
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/changes/archive/2026-12-02-restruturar-para-devin/design.md" bytes=339 sha256=831bcbcc583fdce32c79c6740a9918aac1e5c40938f5328e95bccf6d23b9476b codificacao=texto quebra_final=sim
+## Decisões
+Ver `docs/ADRs/0001` a `0007`. Fontes do Devin: https://docs.devin.ai/cli/extensibility, /skills/overview, /subagents, /hooks/overview, /plugins/overview, /rules.
+
+## Riscos
+Formato exato de `hooks.json` de plugin, `allowed-tools` em lista e aliases de `model` precisam de smoke test no CLI real (ver `docs/devin-compat.md`).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/changes/archive/2026-12-02-restruturar-para-devin/proposal.md" bytes=931 sha256=b8839e01c1fd92f3010644dadb8c23711a50141726758ec535181a82e86ed9f8 codificacao=texto quebra_final=sim
+## Why
+O repositório era o "catálogo EXJ" (Java/Spring, Maven, comandos `/exj:*`). O foco passou a ser distribuir skills, agents, hooks e rules compatíveis com o Devin CLI corporativo.
+
+## What Changes
+- Plugin Devin (`foundry`): `.devin-plugin/plugin.json`, `rules/`, `hooks.json` + `hooks/`.
+- Agents reescritos no formato Devin (`name`, `description`, `model`, `allowed-tools`).
+- Comandos viram skills (`revisar`, `refatorar`, `criar-app`, `feature`, `adr`).
+- Remoção de `examples/`, `validation/java`, `docs/catalogo`, `docs/superpowers`, `.docs`, histórico OpenSpec do catálogo.
+- Skills autocontidas (exemplos em `assets/exemplos/`), frontmatter padronizado.
+- ADRs consolidadas em `docs/ADRs/` (template único) e code review guiado por ADR.
+- Validador `scripts/validar.py` e testes de hooks.
+
+## Impact
+Skills, agents, specs OpenSpec (`plugin-devin` nova; `revisao-guiada-por-adr` ampliada), documentação raiz.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/changes/archive/2026-12-02-restruturar-para-devin/tasks.md" bytes=624 sha256=ac5925ab9950d5e70ec66ced8ba6751ac847418427ec9f3f29aa2b201de1092b codificacao=texto quebra_final=sim
+## 1. Estrutura
+- [x] 1.1 Inicializar OpenSpec e remover histórico do catálogo
+- [x] 1.2 Remover examples/, validation/, docs/catalogo, docs/superpowers, .docs
+- [x] 1.3 Plugin, rules, hooks e testes de hooks
+
+## 2. Conteúdo
+- [x] 2.1 Embutir exemplos em assets/exemplos e remover links legados
+- [x] 2.2 Padronizar frontmatter das skills
+- [x] 2.3 Reescrever agents no formato Devin
+- [x] 2.4 Comandos viram skills
+- [x] 2.5 ADRs consolidadas e code review guiado por ADR
+
+## 3. Verificação
+- [x] 3.1 python scripts/validar.py e testes de hooks
+- [ ] 3.2 Smoke test com o Devin CLI real (pendente: CLI não instalado)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/config.yaml" bytes=1114 sha256=5554a14f70f44766461df36fa9426aac8819304bdeed1bf56a28f12287b02be8 codificacao=texto quebra_final=sim
+schema: spec-driven
+
+# Contexto injetado nos artefatos de cada change.
+context: |
+  Repositório: ai-code-foundry — plugin "foundry" do Devin CLI (skills, subagents, rules, hooks).
+  Idioma: português (PT-BR); termos técnicos, nomes de campos e exemplos nativamente em inglês ficam em inglês.
+  Estrutura: skills/<nome>/SKILL.md, agents/<nome>.md (formato Devin), rules/, hooks.json + hooks/, docs/ADRs/,
+  scripts/validar.py (validador), .devin-plugin/plugin.json.
+  Decisões: docs/ADRs/ (template único em 0000-template.md).
+  Verificação: python scripts/validar.py e python -m unittest discover -s hooks -p "teste_*.py".
+
+rules:
+  proposal:
+    - Diga o impacto sobre skills, agents, hooks e compatibilidade com o Devin CLI.
+    - Se houver decisão difícil de reverter, planeje uma ADR em docs/ADRs/.
+  specs:
+    - Requisitos verificáveis por scripts/validar.py ou por teste de hook, quando possível.
+  design:
+    - Cite a página da documentação do Devin que sustenta a escolha (https://docs.devin.ai/cli).
+  tasks:
+    - A última tarefa sempre roda scripts/validar.py e os testes de hooks.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/aws-rede/spec.md" bytes=3792 sha256=c6dc221f54b82eeab4e3339062dd43f704b130e4a5dafcfb568eb24507862225 codificacao=texto quebra_final=sim
+# aws-rede Specification
+
+## Purpose
+Mecanismo de entrada de tráfego AWS (API Gateway → VPC link → NLB interno → serviço) na skill `cloud-architect` e as
+regras verificáveis `AWS-NET` e `AWS-OWN`, com filtro na geração de ADRs e garantia pela validação.
+
+## Requirements
+### Requirement: Mecanismo de entrada de tráfego AWS
+A skill `cloud-architect` SHALL ter a reference `rede-entrada-aws.md` com: caminho API Gateway → VPC link → NLB
+interno → serviço, LB interno em subnets privadas, security groups encadeados, timeouts por salto, health check HTTP
+na readiness, `deregistration_delay` coerente com o graceful shutdown, throttling e access log no stage, `default_tags`
+e dono da infraestrutura da fila SQS. A reference MUST NOT repetir `probes-graceful-shutdown.md` de `devops-cicd` nem
+`sns-fanout.md` de `mensageria-sqs-kafka`: linka.
+
+#### Scenario: Pedido de exposição de serviço
+- **WHEN** alguém pede "exponha o serviço de pedidos no ECS por API Gateway"
+- **THEN** a resposta usa VPC link para NLB interno, SG do serviço aceitando só do NLB, health check na readiness,
+  drenagem coerente com o shutdown e stage com throttling e access log
+
+### Requirement: Regras de rede AWS (AWS-NET, AWS-OWN)
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-runtime-cloud.md` as regras abaixo, com skill
+dona `cloud-architect`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `AWS-NET-01` | Serviço atrás de API Gateway sem LB ou IP público que contorne o gateway | Crítico | não |
+| `AWS-NET-02` | Security group do serviço sem entrada de `0.0.0.0/0` | Crítico | não |
+| `AWS-NET-03` | Timeout de integração maior que o deadline do serviço e menor que o do cliente | Importante | não |
+| `AWS-NET-04` | Health check do target group em HTTP na readiness | Importante | não |
+| `AWS-NET-05` | `deregistration_delay` maior ou igual ao tempo de encerramento da aplicação | Importante | não |
+| `AWS-NET-06` | Stage do API Gateway com throttling e access log | Importante | sim |
+| `AWS-OWN-01` | Fila SQS ponto a ponto e DLQ no repositório do consumidor | Importante | sim |
+
+#### Scenario: NLB público atrás do gateway
+- **WHEN** o Terraform cria o `aws_lb` alvo do VPC link com `internal = false`
+- **THEN** o `java-revisor` reporta Crítico citando `AWS-NET-01`
+
+#### Scenario: Health check TCP
+- **WHEN** o `aws_lb_target_group` do serviço HTTP usa `health_check { protocol = "TCP" }`
+- **THEN** o achado é Importante citando `AWS-NET-04`
+
+#### Scenario: SG aberto só no LB público de internet
+- **WHEN** o único `ingress` de `0.0.0.0/0` está no SG de um ALB público de internet e o SG do serviço aceita só desse SG
+- **THEN** não há achado `AWS-NET-02`
+
+### Requirement: Filtro de rede AWS na geração de ADRs
+`adr-padroes-java/references/deteccao-stack.md` SHALL ativar `AWS-NET-*` só com API Gateway ou load balancer no IaC
+(`AWS-NET-03` e `AWS-NET-06` só com API Gateway) e `AWS-OWN-*` só com fila SQS.
+
+#### Scenario: Serviço AWS sem gateway nem LB
+- **WHEN** o `arquiteto-sistemas` (variante `padroes`) gera ADRs para serviço com Terraform só de SQS e DynamoDB
+- **THEN** a ADR de AWS inclui `AWS-OWN-01` e não cita nenhum ID `AWS-NET` com número (curinga `AWS-NET-*` permitido)
+
+#### Scenario: Serviço exposto por API Gateway
+- **WHEN** as ADRs são geradas para serviço com `aws_api_gateway_vpc_link`, `aws_lb` e `aws_lb_target_group`
+- **THEN** a ADR de AWS inclui `AWS-NET-01` a `AWS-NET-06`
+
+### Requirement: Registro AWS-NET e AWS-OWN garantido pela validação
+`RegrasVerificaveisTest` SHALL exigir a definição dos 7 IDs.
+
+#### Scenario: ID removido
+- **WHEN** a linha de `AWS-NET-01` é apagada
+- **THEN** `python scripts/validar.py` falha apontando o ID ausente
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/carga-performance/spec.md" bytes=3757 sha256=e7f4212686c971faaa3d1ad193288c7d636fd8fbf67466c12799edfa055efe9c codificacao=texto quebra_final=sim
+# carga-performance Specification
+
+## Purpose
+Carga e performance (`CRG`): método de ensaio em `testes-sistemas-java/references/carga-performance.md` (perfis, modelo aberto, aquecimento, histograma, aceite pelo SLO, limites no limite + 1, regressão) e as regras `CRG` em `checklist-carga.md`.
+
+## Requirements
+### Requirement: Método de ensaio de carga
+A skill `testes-sistemas-java` SHALL ter a reference `carga-performance.md` com: perfis de ensaio (baseline, pico
+acima da capacidade com fase de retorno, resistência/soak, estresse até a quebra), modelo aberto (taxa oferecida),
+aquecimento da JVM excluído da medição, latência por histograma com p50/p95/p99/máximo e contagem de oferecidas,
+aceitas, rejeitadas e concluídas, critério de aceite derivado do SLO, limites de entrada testados no limite e no
+limite + 1, e regressão contra baseline versionado com tolerância. A reference MUST NOT repetir a fórmula de
+capacidade de `design-system-architecture` nem os controles de abuso de `seguranca-aplicacao-java`: linka.
+
+#### Scenario: Pedido de ensaio de carga
+- **WHEN** alguém pede "faça um teste de carga do endpoint de pedidos"
+- **THEN** a skill define perfis com taxa oferecida, aquecimento descartado, percentis e critério de aceite ligado
+  ao SLO, sem concluir capacidade a partir de loop fechado
+
+### Requirement: Regras de carga e performance (CRG)
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-carga.md` as regras abaixo, com skill
+dona `testes-sistemas-java`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `CRG-GER-01` | Capacidade concluída a partir de gerador em loop fechado (coordinated omission) | Importante | não |
+| `CRG-PCT-01` | Resultado com histograma (p50/p95/p99/máximo) e oferecidas/aceitas/rejeitadas/concluídas; nunca só média | Importante | não |
+| `CRG-WRM-01` | Aquecimento da JVM excluído da medição | Importante | sim |
+| `CRG-SLO-01` | Critério de aceite do ensaio derivado do SLO declarado; número de laboratório não vira SLO | Importante | sim |
+| `CRG-PER-01` | Ensaio de serviço exposto cobre pico acima da capacidade com retorno e resistência | Importante | sim |
+| `CRG-BND-01` | Limite de entrada (corpo, itens por lista ou lote, página) provado no limite e no limite + 1 | Importante | não |
+| `CRG-REG-01` | Mudança em caminho quente comparada a baseline versionado com tolerância | Menor (escala a Importante quando há SLO de latência) | sim |
+
+#### Scenario: Média sem percentil
+- **WHEN** o relatório de carga de um PR informa só "latência média 80 ms"
+- **THEN** o `java-revisor` reporta Importante citando `CRG-PCT-01`
+
+#### Scenario: Limite sem prova no limite
+- **WHEN** o diff introduz `@Size(max = 100)` na lista de itens e só testa 3 itens
+- **THEN** o achado cita `CRG-BND-01` e pede teste com 100 e 101 itens
+
+### Requirement: ADR 15 deixa de ser pendente
+`adr-padroes-java/references/deteccao-stack.md` SHALL declarar o filtro: `CRG-*` exige serviço exposto (web ou
+consumidor de mensageria); `CRG-REG-*` exige perfil ou módulo de carga versionado no repositório. Com as regras, a
+ADR 15 deixa de ser "pendente no registro de regras"; só `CUS` continua pendente.
+
+#### Scenario: Serviço exposto
+- **WHEN** o `arquiteto-sistemas` (variante `padroes`) gera ADRs para um serviço REST sem módulo de carga
+- **THEN** a ADR de carga é gerada com `CRG-GER-01`, `CRG-PCT-01` e `CRG-BND-01` e não cita `CRG-REG-01` pelo ID exato
+
+### Requirement: Registro CRG garantido pela validação
+`RegrasVerificaveisTest` SHALL exigir a definição dos 7 IDs `CRG`.
+
+#### Scenario: ID removido
+- **WHEN** a linha de `CRG-PCT-01` é apagada
+- **THEN** `python scripts/validar.py` falha apontando o ID ausente
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/configuracao-segredos/spec.md" bytes=5076 sha256=2f2a25b8effb37215cce968a7a14999a2e496efe5d7b667dd486923e66853045 codificacao=texto quebra_final=sim
+# configuracao-segredos Specification
+
+## Purpose
+Configuração e segredos (`CFG`): skill `configuracao-java` (onde cada valor mora, perfis com `SPRING_PROFILES_ACTIVE` explícito em produção, placeholders sem default, propriedades tipadas e validadas, segredos AWS, Actuator), as regras `CFG` em `checklist-configuracao.md` e o repositório alinhado a elas.
+
+## Requirements
+### Requirement: Skill `configuracao-java`
+O repositório SHALL ter a skill `configuracao-java`, seguindo o contrato e a anatomia de `AGENTS.md`,
+com uma tabela de decisão "onde o valor mora": constante de código (não varia por ambiente nem por operação),
+`application.yml` com valor literal (igual em todos os ambientes), placeholder **sem default** (varia por ambiente),
+`application-local.yml`/`application-test.yml` (valores de desenvolvimento e teste) e secret manager (segredo). A
+skill MUST NOT repetir a regra de segredo literal no código (`SEG-SEC-01`, `seguranca-aplicacao-java`): cita o ID.
+
+#### Scenario: Pergunta de onde colocar um endpoint
+- **WHEN** alguém pergunta onde configurar o endpoint do emulador SQS local e o endpoint real
+- **THEN** a skill indica `application-local.yml` para o emulador e nenhum override de endpoint em produção (o SDK
+  usa o padrão da região), sem `${SQS_ENDPOINT:}` no `application.yml` base
+
+#### Scenario: Skill registrada
+- **WHEN** `python scripts/validar.py` roda
+- **THEN** a skill aparece no inventário do `README.md`, toda reference é linkada com "quando ler" e o `SKILL.md`
+  tem no máximo 500 linhas
+
+### Requirement: Regras de configuração (CFG)
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-configuracao.md` as regras abaixo, com
+skill dona `configuracao-java`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `CFG-DEF-01` | Placeholder com default (`${X:default}`) em configuração ativa em produção | Crítico | não |
+| `CFG-PRF-01` | Com `spring.profiles.default` declarado, manifest de produção sem `SPRING_PROFILES_ACTIVE` explícito | Crítico | não |
+| `CFG-LOC-01` | Valor de desenvolvimento (localhost, emulador, credencial de teste) fora de `application-local.yml`/`application-test.yml` | Importante (escala a Crítico se for credencial) | não |
+| `CFG-PRP-01` | Configuração da aplicação em `@ConfigurationProperties` (record) com `@Validated`; sem `@Value` espalhado | Importante | sim |
+| `CFG-IMP-01` | `spring.config.import` de Parameter Store/Secrets Manager com `optional:` em produção | Importante | não |
+| `CFG-ACT-01` | Actuator expondo `env`, `configprops`, `heapdump` ou `*` sem proteção | Crítico | não |
+
+#### Scenario: Default em produção
+- **WHEN** o `application.yml` base tem `password: ${DB_PASSWORD:}` ou `host: ${VALKEY_HOST:localhost}`
+- **THEN** o `java-revisor` reporta Crítico citando `CFG-DEF-01` e propõe placeholder sem default no base e o valor
+  local em `application-local.yml`
+
+#### Scenario: Default em perfil local
+- **WHEN** `application-local.yml` tem `host: ${VALKEY_HOST:localhost}`
+- **THEN** não há achado de `CFG-DEF-01`
+
+#### Scenario: Perfil implícito em produção
+- **WHEN** a aplicação declara `spring.profiles.default: local` e o Deployment de produção não define
+  `SPRING_PROFILES_ACTIVE`
+- **THEN** o achado é Crítico e cita `CFG-PRF-01`
+
+### Requirement: Catálogo alinhado ao contrato de configuração
+Nenhum exemplo de configuração do repositório (`skills/**`, `skills/**/assets/exemplos/**`) SHALL usar placeholder com default em
+arquivo que valha para produção; valores de desenvolvimento SHALL ficar em `application-local.yml`. Os manifests de
+`devops-cicd` SHALL declarar `SPRING_PROFILES_ACTIVE`.
+
+#### Scenario: Busca por default em placeholder
+- **WHEN** se procura `${...:...}` em `application.yml` (sem sufixo de perfil) e em blocos YAML de base das skills
+- **THEN** não há ocorrência fora de perfis `local`/`test`, exceto referência a propriedade do próprio Spring sem
+  default
+
+### Requirement: ADR 02 deixa de ser pendente
+A skill `adr-padroes-java` SHALL mapear o assunto 02 (`CFG`) para `configuracao-java` e declarar em
+`references/deteccao-stack.md` o filtro: `CFG-PRF-*` exige manifest de deploy ou `spring.profiles.default`;
+`CFG-IMP-*` exige `spring.config.import` remoto ou starter Spring Cloud AWS de Parameter Store/Secrets Manager;
+`CFG-ACT-*` exige Actuator; demais `CFG-*` sempre.
+
+#### Scenario: Geração para serviço sem AWS
+- **WHEN** o `arquiteto-sistemas` (variante `padroes`) gera ADRs para um serviço com Actuator e sem Spring Cloud AWS
+- **THEN** a ADR de configuração é gerada (não "pendente no registro de regras") com `CFG-DEF-01`, `CFG-LOC-01`, `CFG-PRP-01` e
+  `CFG-ACT-01`, sem citar `CFG-IMP-01` pelo ID exato
+
+### Requirement: Registro da fase 2 (configuração) garantido pela validação
+`RegrasVerificaveisTest` SHALL exigir a definição dos 6 IDs `CFG`.
+
+#### Scenario: ID removido
+- **WHEN** a linha de `CFG-DEF-01` é apagada do checklist
+- **THEN** `python scripts/validar.py` falha apontando o ID ausente
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/contrato-erro-validacao/spec.md" bytes=2949 sha256=48f93c49a95a9c04077616e9e1c6f3c01f0ea4e7edda9bb1667b972634b6a58b codificacao=texto quebra_final=sim
+# contrato-erro-validacao Specification
+
+## Purpose
+Contrato de erro HTTP das aplicações geradas pelo repositório (`ERR-HTTP-01`): 422 para validação de campo e regra de negócio, 400 para requisição ilegível, 413 para corpo excedido e 500 para erro técnico, sempre em Problem Details (RFC 9457), com o repositório coerente sobre essa divisão.
+
+## Requirements
+### Requirement: Validação de campo responde 422
+Aplicações geradas pelo repositório SHALL responder **422** com Problem Details (RFC 9457) quando a requisição é
+sintaticamente válida mas um campo viola restrição de Bean Validation: `MethodArgumentNotValidException`,
+`HandlerMethodValidationException` e `ConstraintViolationException`. O corpo MUST listar os campos inválidos.
+
+#### Scenario: Campo obrigatório ausente no JSON
+- **WHEN** `POST` recebe JSON válido sem o campo `nome` anotado com `@NotBlank`
+- **THEN** a resposta é 422, `Content-Type: application/problem+json`, com o campo `nome` listado
+
+#### Scenario: Restrição em parâmetro de método
+- **WHEN** um `@RequestParam @Min(1)` recebe `0`
+- **THEN** a resposta é 422 com Problem Details
+
+### Requirement: Erro de sintaxe responde 400
+Aplicações geradas pelo repositório SHALL responder **400** com Problem Details quando a requisição não pode ser
+lida: corpo JSON malformado (`HttpMessageNotReadableException` sem causa de limite de corpo), header obrigatório
+ausente (`MissingRequestHeaderException`) e tipo incompatível (`MethodArgumentTypeMismatchException`). Corpo
+acima do limite continua respondendo 413.
+
+#### Scenario: JSON malformado
+- **WHEN** `POST` recebe `{"nome": `
+- **THEN** a resposta é 400 com Problem Details
+
+#### Scenario: Corpo acima do limite
+- **WHEN** o corpo excede o limite configurado e a leitura falha no meio do JSON
+- **THEN** a resposta continua 413
+
+### Requirement: Regra de negócio e erro técnico mantidos
+`BusinessException` SHALL continuar respondendo 422 e `ApplicationException` 500 sem vazar a causa. A distinção
+entre validação de campo e regra de negócio, ambas 422, MUST ser carregada pelo corpo (lista de campos × código
+de erro de negócio).
+
+#### Scenario: Regra de negócio
+- **WHEN** o use case lança `BusinessException`
+- **THEN** a resposta é 422 com o código de erro de negócio e sem lista de campos
+
+### Requirement: Catálogo coerente sobre o contrato de erro
+O repositório SHALL descrever um único mapeamento (422 para validação de campo e negócio, 400 para sintaxe, 500
+técnico) em `revisao-de-codigo-java`, `api-rest-design`, `criar-aplicacao-java`, `arquitetura-limpa-java` e nos
+evals dessas skills. Os arquivos do repositório MUST NOT afirmar que falha de Bean Validation responde 400.
+
+#### Scenario: Busca por contradição
+- **WHEN** se busca nas skills e evals por Bean Validation/`@Valid` associado a 400
+- **THEN** não há ocorrência; a regra `ERR-HTTP-01` é a única definição do mapeamento
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/dynamodb-java/spec.md" bytes=3774 sha256=8ec6e5de90f3976711592f52fd52c34f8e39d28a6b6d39b8e222569f3c20f8bb codificacao=texto quebra_final=sim
+# dynamodb-java Specification
+
+## Purpose
+DynamoDB em Java (`DAD-DDB`): skill `dynamodb-java` (modelagem por padrões de acesso, acesso por `GetItem`/`Query` sem `Scan`, escrita condicional, batch, consistência de GSI, operação e capacidade) e as regras `DAD-DDB` em `checklist-dados.md`.
+
+## Requirements
+### Requirement: Skill dynamodb-java
+O repositório SHALL ter a skill `dynamodb-java` com as references `modelagem-acesso.md`, `consistencia-escrita.md` e
+`operacao-capacidade.md`, cobrindo modelagem por padrões de acesso, acesso por `GetItem`/`Query` sem `Scan`,
+paginação por `LastEvaluatedKey`, escrita condicional, transações, batch com `UnprocessedItems`, consistência de GSI,
+chave sem partição quente, TTL, PITR e prova local. A skill MUST NOT repetir deadline, retry e custo: linka
+`resiliencia-controle-fluxo-java` e `cloud-architect`.
+
+#### Scenario: Listagem por status
+- **WHEN** alguém pede "liste os pedidos PENDENTE da tabela pedidos no DynamoDB"
+- **THEN** a resposta usa `Query` num GSI com padrão de acesso explícito e paginação por cursor, sem `Scan`, e
+  trata a cardinalidade baixa do status (GSI esparso ou chave composta) em vez de pôr `status` como PK da tabela
+
+### Requirement: Regras de DynamoDB (DAD-DDB)
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-dados.md` as regras abaixo, com skill dona
+`dynamodb-java`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `DAD-DDB-01` | Sem `Scan` no código da aplicação; acesso por `GetItem`/`Query` | Crítico | não |
+| `DAD-DDB-02` | `Query` paginada por `LastEvaluatedKey` com `Limit` | Importante | não |
+| `DAD-DDB-03` | Criação única e atualização concorrente com escrita condicional | Crítico | não |
+| `DAD-DDB-04` | Batch reprocessa `UnprocessedItems` com backoff e limite | Crítico | não |
+| `DAD-DDB-05` | Sem leitura de GSI para decisão que exige read-your-writes | Importante | não |
+| `DAD-DDB-06` | Chave de partição com cardinalidade alta e distribuição uniforme | Importante | sim |
+| `DAD-DDB-07` | Tabela de produção com PITR e deletion protection; TTL para dado expirável | Importante | sim |
+
+#### Scenario: Scan em endpoint
+- **WHEN** o diff adiciona `table.scan()` com filtro em memória num endpoint de busca
+- **THEN** o `java-revisor` reporta Crítico citando `DAD-DDB-01`
+
+#### Scenario: Batch ignorando itens não processados
+- **WHEN** o diff chama `batchWriteItem` e descarta o resultado
+- **THEN** o achado é Crítico citando `DAD-DDB-04`
+
+#### Scenario: GSI para exibição
+- **WHEN** uma listagem de tela consulta um GSI e tolera atraso de segundos
+- **THEN** não há achado `DAD-DDB-05`
+
+### Requirement: Filtro de DynamoDB na geração de ADRs
+`adr-padroes-java/references/deteccao-stack.md` SHALL declarar que `DAD-DDB-*` exige DynamoDB, que as demais áreas
+`DAD-*` exigem persistência relacional, e detectar DynamoDB também por `aws_dynamodb_table` no IaC.
+
+#### Scenario: Serviço só DynamoDB
+- **WHEN** o `arquiteto-sistemas` (variante `padroes`) gera ADRs para serviço com `software.amazon.awssdk:dynamodb`
+  e sem JPA/JDBC
+- **THEN** a ADR 10 é gerada com `DAD-DDB-01` e `DAD-DDB-03` e não cita pelo ID exato regras relacionais
+  (`DAD-NMU-01`, `DAD-MIG-01`, `DAD-POL-01`)
+
+#### Scenario: Serviço só relacional
+- **WHEN** as ADRs são geradas para serviço com JPA e PostgreSQL, sem DynamoDB
+- **THEN** a ADR 10 não cita nenhum ID `DAD-DDB` com número (curinga `DAD-DDB-*` permitido)
+
+### Requirement: Registro DAD-DDB garantido pela validação
+`RegrasVerificaveisTest` SHALL exigir a definição dos 7 IDs `DAD-DDB`.
+
+#### Scenario: ID removido
+- **WHEN** a linha de `DAD-DDB-01` é apagada
+- **THEN** `python scripts/validar.py` falha apontando o ID ausente
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/geracao-adr-padroes/spec.md" bytes=6498 sha256=b7da2574ad7c39dcd80b6f88a2782cf764ae3120e3973b783cfb7e25c6a5d982 codificacao=texto quebra_final=sim
+# geracao-adr-padroes Specification
+
+## Purpose
+Geração, no projeto alvo, de ADRs de padrão de engenharia Java por assunto (16 prefixos) pela skill `adr-padroes-java` e pelo agent `arquiteto-sistemas` (variante `padroes`), usando só regras verificáveis do repositório, com índice, checklist de PR e conformidade atual em forma de indícios.
+
+## Requirements
+### Requirement: Skill de geração de ADR de padrão
+O repositório SHALL ter a skill `adr-padroes-java`, seguindo a anatomia de `AGENTS.md`, contendo:
+o template de ADR de padrão, o mapa das 16 ADRs de assunto (prefixo, título, skills donas do mecanismo,
+gatilho de stack) e as instruções de geração. A skill MUST NOT copiar o conteúdo das regras: ela referencia as
+tabelas "Regras verificáveis" pelo ID e as skills donas pelo caminho.
+
+#### Scenario: Mapa completo
+- **WHEN** a skill `adr-padroes-java` é carregada
+- **THEN** o mapa lista os 16 assuntos (01 qualidade de código, 02 configuração e segredos, 03 estrutura central,
+  04 erro nas bordas, 05 mensageria, 06 cache, 07 resiliência, 08 concorrência, 09 runtime JVM em container,
+  10 dados, 11 AWS, 12 observabilidade, 13 segurança, 14 testes, 15 carga e performance, 16 redução de custo),
+  cada um com prefixo, skills donas e gatilho de stack
+
+#### Scenario: Regra não duplicada
+- **WHEN** a skill de geração descreve a regra `MSG-SQS-01`
+- **THEN** ela cita o ID e o link da tabela que o define, sem reproduzir a linha da regra
+
+### Requirement: Template de ADR de padrão
+O template SHALL conter as seções: Status/Data/Responsáveis, Contexto, Decisão (regras aplicáveis por ID, com
+nível e severidade), Exemplos ❌/✅ com as classes do projeto alvo, Alternativas descartadas, Consequências,
+Ajustes do projeto (tabela `ID | Ajuste | Motivo`), Conformidade atual, Como é verificado e Gatilhos de revisão.
+
+#### Scenario: Ajuste registrado
+- **WHEN** o projeto alvo decide rebaixar uma regra ajustável
+- **THEN** a ADR gerada registra a linha em "Ajustes do projeto" com o ID, o novo critério e o motivo
+
+### Requirement: Geração orientada pela stack do projeto alvo
+A geração SHALL ler `pom.xml` ou `build.gradle` (e, quando existirem, `Dockerfile`, manifests Kubernetes e IaC)
+do projeto alvo e gerar apenas as ADRs cujo gatilho de stack está presente. Dentro de uma ADR, as regras de
+uma tecnologia ausente MUST ser omitidas. ADRs sem gatilho aparecem no índice como "não aplicável" com o motivo.
+
+#### Scenario: Projeto só com Kafka
+- **WHEN** o projeto alvo declara `spring-kafka` e não declara SQS nem SNS
+- **THEN** a ADR de mensageria contém regras `MSG-KAF-*` e nenhuma regra `MSG-SQS-*` ou `MSG-SNS-*`
+
+#### Scenario: Projeto sem cache
+- **WHEN** o projeto alvo não declara Redis nem `spring-boot-starter-cache`
+- **THEN** a ADR 06 não é gerada e o índice a lista como "não aplicável: sem dependência de cache"
+
+### Requirement: Nenhuma regra inventada
+A geração SHALL usar somente regras definidas nas tabelas "Regras verificáveis" do repositório. Um assunto cujo
+prefixo ainda não tem regra definida MUST aparecer no índice como "pendente no registro de regras", sem ADR gerada.
+
+#### Scenario: Assunto sem regras
+- **WHEN** o prefixo `CUS` não tem nenhuma regra definida no repositório
+- **THEN** a ADR de redução de custo não é gerada e o índice registra "pendente no registro de regras"
+
+### Requirement: Saída no projeto alvo
+A geração SHALL escrever em `docs/ADRs/` do projeto alvo: um arquivo `NNNN-padrao-<assunto>.md` por ADR, o
+índice `docs/ADRs/README.md` (número da ADR ↔ prefixo de assunto) e `docs/ADRs/checklist-pr.md`, com somente as
+regras de nível `DEVE`/`NÃO DEVE` aplicáveis, como caixas de seleção com o ID. A numeração continua a partir
+da maior ADR existente e nunca reutiliza número. A geração MUST propor (não aplicar sem confirmação) uma linha
+no `CLAUDE.md` ou `AGENTS.md` do alvo apontando para `docs/ADRs/` e pedindo a citação do ID na revisão.
+
+#### Scenario: Projeto com ADRs anteriores
+- **WHEN** `docs/ADRs/` do alvo já contém `0007-persistir-pedidos.md`
+- **THEN** a primeira ADR de padrão gerada é `0008-padrao-<assunto>.md` e a 0007 não é alterada
+
+#### Scenario: Checklist de PR
+- **WHEN** a geração termina
+- **THEN** `docs/ADRs/checklist-pr.md` lista cada regra `DEVE`/`NÃO DEVE` aplicável como `- [ ] <ID> — <regra>
+  (ADR-NNNN)`, e nenhuma regra `DEVERIA` ou `RECOMENDADO`
+
+### Requirement: Conformidade atual com indícios
+Cada ADR gerada SHALL ter a seção "Conformidade atual", preenchida com a busca do sinal "Como detectar" de cada
+regra no código do alvo e apresentada como indícios com `arquivo:linha`. A seção MUST declarar que o veredicto
+cabe ao `java-revisor` (modo `auditoria`).
+
+#### Scenario: Indício encontrado
+- **WHEN** o alvo contém `produto.get()` sobre um `Optional` sem checagem
+- **THEN** a ADR 01 lista `QCJ-OPT-01` com o `arquivo:linha` como indício e remete o veredicto ao `java-revisor`
+
+### Requirement: Dono da geração e roteamento
+O agent `arquiteto-sistemas` SHALL ter a variante `padroes`, que carrega `adr-padroes-java` e gera as ADRs de
+padrão; a variante `design` continua dona das ADRs de decisão arquitetural, usando o template único de `adr-padroes-java`.
+
+#### Scenario: Pedido de padrão
+- **WHEN** o usuário pede ADRs de padrões de mensageria do serviço ao `arquiteto-sistemas`
+- **THEN** o agent usa a variante `padroes`
+
+#### Scenario: Pedido de decisão
+- **WHEN** o usuário pede uma ADR para escolher entre SQS e Kafka
+- **THEN** o agent usa a variante `design` com o template único
+
+### Requirement: ADRs de padrão do time
+O repositório SHALL manter em `docs/ADrsTeam/` uma ADR de padrão por assunto (16, mesma numeração e prefixos do registro), um índice e um `checklist-pr.md` com as regras `DEVE`/`NÃO DEVE`. As ADRs MUST adotar nível, severidade e `Ajustável` do registro sem divergência e só valer como regra quando `Aceita`; uma cópia MUST ficar embutida em `skills/revisao-de-codigo-java/assets/adrs-time/`. Ajuste em regra `Ajustável: não` MUST ser rejeitado pelo validador.
+
+#### Scenario: Deriva do registro
+- **WHEN** uma ADR de time declara `MSG-ACK-01` como `DEVERIA`
+- **THEN** `python scripts/validar.py` falha apontando a divergência com o registro
+
+#### Scenario: Cópia embutida divergente
+- **WHEN** `skills/revisao-de-codigo-java/assets/adrs-time` difere de `docs/ADrsTeam`
+- **THEN** `python scripts/validar.py` falha
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/mensageria-sns/spec.md" bytes=3795 sha256=3c43d227291f0a66370f76491db0613f19ae09341d0c1c11fe30fd2033bbf3d9 codificacao=texto quebra_final=sim
+# mensageria-sns Specification
+
+## Purpose
+Mensageria SNS (`MSG-SNS`): publicação e fan-out SNS → SQS em `mensageria-sqs-kafka/references/sns-fanout.md` (DLQ da assinatura, policy da fila, filtro, envelope, FIFO, dono da infraestrutura) e as regras `MSG-SNS` em `checklist-mensageria.md`.
+
+## Requirements
+### Requirement: Mecanismo de publicação e fan-out SNS
+A skill `mensageria-sqs-kafka` SHALL ter a reference `sns-fanout.md` com: publicação em tópico SNS por porta de saída
+e relay da outbox, atributos de mensagem, assinatura SQS com DLQ própria, policy da fila restrita ao tópico,
+`filter_policy`, `raw_message_delivery`, tópico FIFO com `MessageGroupId` e deduplicação, idempotência do consumidor
+e dono da infraestrutura (consumidor declara fila, DLQ, assinatura e policy). A reference MUST NOT repetir o conteúdo
+de `sqs-dlq-redrive.md` nem de `idempotencia-outbox-replay-java.md`: linka.
+
+#### Scenario: Pedido de fan-out
+- **WHEN** alguém pede "publique o evento PedidoCriado para três serviços via SNS"
+- **THEN** a resposta usa um tópico com uma fila por consumidor, cada assinatura com DLQ própria, policy da fila
+  restrita ao ARN do tópico e infraestrutura da fila no repositório de cada consumidor
+
+### Requirement: Regras de SNS (MSG-SNS)
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-mensageria.md` as regras abaixo, com skill
+dona `mensageria-sqs-kafka`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `MSG-SNS-01` | Assinatura SQS de tópico SNS tem DLQ própria (`redrive_policy`) | Crítico | não |
+| `MSG-SNS-02` | Policy da fila aceita `sns:SendMessage` só do tópico assinado (`aws:SourceArn`) | Importante | não |
+| `MSG-SNS-03` | Filtro por `filter_policy` na assinatura em vez de descarte no consumidor | Importante | sim |
+| `MSG-SNS-04` | Formato entregue coerente com a desserialização (`raw_message_delivery` ou desembrulho explícito) | Importante | não |
+| `MSG-SNS-05` | Tópico FIFO com `MessageGroupId` = id de negócio e deduplicação definida | Importante | sim |
+| `MSG-SNS-06` | Fila, DLQ, assinatura e policy no repositório do consumidor | Importante | sim |
+
+#### Scenario: Assinatura sem DLQ
+- **WHEN** o Terraform cria `aws_sns_topic_subscription` com `protocol = "sqs"` sem `redrive_policy`
+- **THEN** o `java-revisor` reporta Crítico citando `MSG-SNS-01`
+
+#### Scenario: Policy da fila aberta
+- **WHEN** a `aws_sqs_queue_policy` libera `sns.amazonaws.com` sem condição `aws:SourceArn`
+- **THEN** o achado é Importante citando `MSG-SNS-02`
+
+#### Scenario: Consumidor que processa todos os tipos
+- **WHEN** a assinatura não tem `filter_policy` e o consumidor processa todos os tipos publicados no tópico
+- **THEN** não há achado `MSG-SNS-03`
+
+### Requirement: Filtro de SNS na geração de ADRs
+`adr-padroes-java/references/deteccao-stack.md` SHALL detectar SNS também por `aws_sns_topic`,
+`aws_sns_topic_subscription` ou `SnsClient`, e declarar que `MSG-SNS-05` exige tópico FIFO.
+
+#### Scenario: Serviço só com Kafka
+- **WHEN** o `arquiteto-sistemas` (variante `padroes`) gera ADRs para serviço com Kafka e sem SNS
+- **THEN** a ADR de mensageria não cita nenhum ID `MSG-SNS` com número (curinga `MSG-SNS-*` permitido)
+
+#### Scenario: Consumidor de fan-out padrão
+- **WHEN** as ADRs são geradas para serviço com Terraform de fila SQS assinada em tópico SNS standard
+- **THEN** a ADR de mensageria inclui `MSG-SNS-01` e `MSG-SQS-01` e não cita `MSG-SNS-05` pelo ID exato
+
+### Requirement: Registro MSG-SNS garantido pela validação
+`RegrasVerificaveisTest` SHALL exigir a definição dos 6 IDs `MSG-SNS`.
+
+#### Scenario: ID removido
+- **WHEN** a linha de `MSG-SNS-01` é apagada
+- **THEN** `python scripts/validar.py` falha apontando o ID ausente
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/plugin-devin/spec.md" bytes=2050 sha256=dc918667cbcf84821a4ba925d703cce68f0b3689d6d4fef78a7bbd5cd5a95cfc codificacao=texto quebra_final=sim
+# plugin-devin Specification
+
+## Purpose
+O repositório é um plugin do Devin CLI (`foundry`) que distribui skills, subagents, rules e hooks, sem vínculo com catálogos anteriores.
+
+## Requirements
+### Requirement: Manifesto do plugin
+O repositório SHALL ter `.devin-plugin/plugin.json` com `name` em minúsculas (`foundry`) e `skills` apontando para um caminho existente.
+
+#### Scenario: Manifesto válido
+- **WHEN** `python scripts/validar.py` roda
+- **THEN** não reporta erro de `plugin.json`
+
+### Requirement: Skills no padrão do Devin
+Cada `skills/<nome>/SKILL.md` MUST ter `name` igual à pasta, `description` com até 1024 caracteres dizendo quando usar, no máximo 500 linhas, e todo arquivo de `references/` (um nível) linkado a partir do `SKILL.md`. Skills de workflow SHALL usar `triggers: [user]`.
+
+#### Scenario: Reference órfã
+- **WHEN** existe `references/x.md` sem link no `SKILL.md`
+- **THEN** o validador falha apontando o arquivo
+
+### Requirement: Subagents no formato do Devin
+Cada `agents/<nome>.md` SHALL declarar somente `name`, `description`, `model` e `allowed-tools`, com ferramentas em `read|edit|grep|glob|exec`, e citar as skills relevantes no corpo. Todo agent de análise MUST seguir o menor privilégio.
+
+#### Scenario: Campo não suportado
+- **WHEN** um agent declara `permissionMode`
+- **THEN** o validador falha apontando o campo
+
+### Requirement: Hooks portáveis e inofensivos
+`hooks.json` SHALL usar apenas eventos do Devin e scripts existentes em `hooks/`. Hooks MUST ler JSON do stdin, tolerar entrada vazia e só bloquear (exit 2) comandos destrutivos óbvios.
+
+#### Scenario: Push forçado para main
+- **WHEN** `guarda_exec.py` recebe `git push --force origin main`
+- **THEN** sai com código 2 e `decision: block`
+
+### Requirement: Sem resquícios do catálogo anterior
+Skills, agents, rules e hooks MUST NOT citar `exj`, `examples/java`, `validation/java`, `docs/catalogo` nem `.claude/skills`.
+
+#### Scenario: Link legado
+- **WHEN** uma skill linka `examples/java/...`
+- **THEN** o validador falha
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/reducao-custo/spec.md" bytes=3608 sha256=5fc0218f421c16011cfc24499ea7afa565bef7a93083ed8a229cadc89fc56ace codificacao=texto quebra_final=sim
+# reducao-custo Specification
+
+## Purpose
+Redução de custo (`CUS`): controles de custo do repositório do serviço em `cloud-architect/references/custo-por-servico.md` (retenção, lifecycle, endpoints, teto de escala, requests, gp3, Graviton, desligamento de não produtivo) e as regras `CUS` em `checklist-custo.md`.
+
+## Requirements
+### Requirement: Controles de custo no repositório do serviço
+A skill `cloud-architect` SHALL ter a reference `custo-por-servico.md` com os controles de custo que vivem no
+repositório de um serviço (IaC e manifests): retenção de log group, lifecycle de S3 e ECR, gateway endpoint para S3 e
+DynamoDB em vez de NAT, teto de autoscaling, `requests` dimensionados por medição, gp3, Graviton/ARM64 e
+desligamento de ambiente não produtivo, cada um com antes/depois e forma de medir. A reference MUST NOT repetir o
+conteúdo amplo de `cost.md`: linka.
+
+#### Scenario: Pedido de redução de custo de um serviço
+- **WHEN** alguém pede "reduza o custo AWS deste serviço" com o Terraform do serviço anexado
+- **THEN** a resposta prioriza o que está no repositório (retenção, lifecycle, endpoints, teto de escala, requests) com
+  forma de medir por tag, sem recomendar compra de savings plan como mudança de código
+
+### Requirement: Regras de redução de custo (CUS)
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-custo.md` as regras abaixo, com skill dona
+`cloud-architect`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `CUS-RET-01` | Log group sem retenção definida (`retention_in_days`) | Importante | não |
+| `CUS-LIF-01` | Bucket S3 de dados temporários, logs ou artefatos, ou repositório ECR, sem lifecycle | Importante | não |
+| `CUS-ESC-01` | Autoscaling sem teto coerente com o downstream (KEDA sem `maxReplicaCount`; teto sem conta) | Importante | não |
+| `CUS-NAT-01` | Tráfego de subnet privada para S3/DynamoDB via NAT, sem gateway endpoint | Importante | sim |
+| `CUS-RSZ-01` | `requests` de CPU/memória sem base em medição (p95 + margem) | Menor | sim |
+| `CUS-EBS-01` | Volume EBS `gp2` onde `gp3` atende | Menor | sim |
+| `CUS-NPR-01` | Ambiente não produtivo ligado 24×7 sem justificativa | Menor | sim |
+
+#### Scenario: Log group sem retenção
+- **WHEN** o Terraform cria `aws_cloudwatch_log_group` sem `retention_in_days`
+- **THEN** o `java-revisor` reporta Importante citando `CUS-RET-01`
+
+#### Scenario: KEDA sem máximo
+- **WHEN** o diff adiciona um `ScaledObject` sem `maxReplicaCount` (default 100)
+- **THEN** o achado cita `CUS-ESC-01`
+
+### Requirement: ADR 16 deixa de ser pendente
+`adr-padroes-java/references/deteccao-stack.md` SHALL declarar o filtro: `CUS-*` exige IaC AWS no repositório;
+`CUS-RET-*` exige log group; `CUS-LIF-*` exige S3 ou ECR; `CUS-NAT-*` exige VPC/NAT no IaC; `CUS-ESC-*` e
+`CUS-RSZ-*` exigem autoscaling ou manifests; `CUS-EBS-*` exige EBS; `CUS-NPR-*` exige mais de um ambiente no IaC.
+Com as regras, nenhuma ADR sai "pendente no registro de regras".
+
+#### Scenario: Serviço com SQS e log group, sem VPC no repositório
+- **WHEN** o `arquiteto-sistemas` (variante `padroes`) gera ADRs para um serviço com Terraform de SQS e log group,
+  sem VPC nem EBS no repositório
+- **THEN** a ADR de custo inclui `CUS-RET-01` e não cita `CUS-NAT-01` nem `CUS-EBS-01` pelo ID exato
+
+### Requirement: Registro CUS garantido pela validação
+`RegrasVerificaveisTest` SHALL exigir a definição dos 7 IDs `CUS`.
+
+#### Scenario: ID removido
+- **WHEN** a linha de `CUS-RET-01` é apagada
+- **THEN** `python scripts/validar.py` falha apontando o ID ausente
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/regras-codigo-estrutura/spec.md" bytes=7984 sha256=8447d5f5e7bbd72a7ed633c09313e024969936bf083f0c5f241bad25d561d466 codificacao=texto quebra_final=sim
+# regras-codigo-estrutura Specification
+
+## Purpose
+Regras verificáveis da fase 1, grupo 1 — qualidade de código (`QCJ`), estrutura central (`EST`), erro nas bordas (`ERR`), testes (`TST`) e paginação REST (`RES-PAG-01`): quais existem, em que checklist de `revisao-de-codigo-java` vivem, que skill dona ensina cada uma e como entram nas ADRs geradas (filtro por tecnologia).
+
+## Requirements
+### Requirement: Regras de qualidade de código (QCJ) da fase 1
+O registro SHALL definir, além das regras `QCJ` da fase 0, as regras abaixo, promovidas das skills donas
+indicadas. Nenhuma delas MUST introduzir critério ausente da skill dona.
+
+| ID | Resumo | Severidade base | Ajustável | Checklist | Skill dona |
+|---|---|---|---|---|---|
+| `QCJ-SWT-01` | `switch` sobre `sealed`/`enum` do domínio exaustivo, sem `default` | Importante | sim | correcao | `java-moderno` |
+| `QCJ-IMU-02` | Record com componente mutável faz cópia defensiva | Importante | sim | correcao | `java-moderno` |
+| `QCJ-PRV-01` | Feature preview do JDK não é usada | Importante | não | correcao | `java-moderno` |
+| `QCJ-ENT-01` | Entrypoint Spring Boot com `public static void main(String[] args)` | Crítico | não | correcao | `java-moderno` |
+| `QCJ-TIP-01` | Assinatura recebe/retorna interface, não implementação concreta | Menor | sim | estilo | `qualidade-codigo-java` |
+| `QCJ-VAR-01` | `var` só em variável local com tipo evidente | Menor | sim | estilo | `java-moderno` |
+| `QCJ-PAD-01` | Padrão GoF só diante de problema concreto | Menor | sim | estilo | `padroes-de-projeto-java` |
+
+#### Scenario: Switch com default sobre tipo selado
+- **WHEN** o `java-revisor` revisa um `switch` sobre a interface `sealed Pagamento` que termina em `default ->`
+- **THEN** o achado é Importante e cita `QCJ-SWT-01`
+
+#### Scenario: Entrypoint com main de instância
+- **WHEN** a classe `@SpringBootApplication` declara `void main()` sem `static` e sem `String[] args`
+- **THEN** o achado é Crítico e cita `QCJ-ENT-01`
+
+#### Scenario: Var em variável local evidente
+- **WHEN** o diff contém `var pedidos = new ArrayList<Pedido>()`
+- **THEN** não há achado de `QCJ-VAR-01`, porque o tipo está no lado direito
+
+### Requirement: Regras de erro nas bordas (ERR) da fase 1
+O registro SHALL definir as regras `ERR` abaixo, além das da fase 0.
+
+| ID | Resumo | Severidade base | Ajustável | Checklist | Skill dona |
+|---|---|---|---|---|---|
+| `ERR-EXC-01` | Erro de domínio é exceção específica não checada; sem `RuntimeException` genérica nem `orElseThrow()` mudo | Importante | sim | correcao | `qualidade-codigo-java` |
+| `ERR-CAT-01` | `catch` de `Exception`/`Throwable` só no ponto central | Importante (escala a Crítico se engole a falha) | não | correcao | `qualidade-codigo-java` |
+| `ERR-VAL-01` | Entrada validada com Bean Validation no record de request (`@Valid`) | Importante | sim | contrato-http | `api-rest-design` |
+| `ERR-HTTP-03` | Quota → 429, saturação → 503, ambos com `Retry-After`; nunca 500 | Importante | sim | contrato-http | `api-rest-design` |
+
+#### Scenario: Catch amplo que engole a falha
+- **WHEN** um use case faz `catch (Exception e) { log.warn(...); }` e segue como sucesso
+- **THEN** o achado é Crítico e cita `ERR-CAT-01`
+
+#### Scenario: Catch amplo no handler central
+- **WHEN** o `@RestControllerAdvice` trata `Exception` para responder 500 em Problem Details
+- **THEN** não há achado de `ERR-CAT-01`
+
+#### Scenario: Validação na entidade JPA
+- **WHEN** as restrições `@NotBlank` estão na classe `@Entity` e o `@RequestBody` não usa `@Valid`
+- **THEN** o achado é Importante e cita `ERR-VAL-01`
+
+### Requirement: Regras de estrutura central (EST) da fase 1
+O registro SHALL definir as regras `EST` abaixo, além das da fase 0.
+
+| ID | Resumo | Severidade base | Ajustável | Checklist | Skill dona |
+|---|---|---|---|---|---|
+| `EST-DTO-02` | Entidade JPA não é corpo de request/response HTTP | Importante | não | contrato-http | `arquitetura-limpa-java` |
+| `EST-TRX-01` | `@Transactional` no use case, não em controller/listener | Importante | sim | logs-arquitetura | `arquitetura-limpa-java` |
+| `EST-PRT-02` | `port/in` = o que a aplicação oferece; `port/out` = o que ela precisa | Menor | sim | logs-arquitetura | `arquitetura-limpa-java` |
+
+#### Scenario: Controller devolvendo entidade
+- **WHEN** um controller retorna `ResponseEntity<PedidoJpaEntity>`
+- **THEN** o achado é Importante e cita `EST-DTO-02`
+
+#### Scenario: Camadas clássicas com ajuste
+- **WHEN** o projeto alvo registra em ADR o ajuste de `EST-TRX-01` para "`@Transactional` no `service`"
+- **THEN** o `java-revisor` aceita a transação no `service` e cita o ajuste
+
+### Requirement: Paginação de listagem REST
+O registro SHALL definir `RES-PAG-01` — listagem REST paginada com tamanho padrão e teto de página
+(`max-page-size`), cursor para feed/export grande — na tabela de `checklist-contrato-http.md`, ensinada por
+`api-rest-design` (`references/paginacao.md`). Severidade base Importante, `Ajustável: sim` (o valor do teto é
+do projeto; a ausência de teto não é). O prefixo é `RES` porque o risco prevenido é sobrecarga.
+
+#### Scenario: Tamanho de página livre
+- **WHEN** um controller recebe `@RequestParam int size` e monta `PageRequest.of(page, size)` sem teto
+- **THEN** o achado é Importante e cita `RES-PAG-01`
+
+#### Scenario: Pageable com teto configurado
+- **WHEN** o endpoint usa `Pageable` com `@PageableDefault` e `spring.data.web.pageable.max-page-size`
+- **THEN** não há achado de `RES-PAG-01`
+
+### Requirement: Regras de testes (TST) da fase 1
+O registro SHALL definir as regras `TST` abaixo, além das da fase 0.
+
+| ID | Resumo | Severidade base | Ajustável | Checklist | Skill dona |
+|---|---|---|---|---|---|
+| `TST-SLP-01` | `Thread.sleep` não sincroniza teste | Importante | sim | testes-resiliencia | `testes-sistemas-java` |
+| `TST-INT-01` | Comportamento de banco/broker provado com o componente real | Importante | não | testes-resiliencia | `testes-sistemas-java` |
+| `TST-EVD-03` | Integração sem Docker falha; nunca vira verde por skip | Crítico | não | testes-resiliencia | `testes-sistemas-java` |
+| `TST-MCK-01` | Teste Spring Boot 4 usa `@MockitoBean`/`@MockitoSpyBean` | Crítico | não | testes-resiliencia | `testes-sistemas-java` |
+| `TST-ARQ-01` | Regra de camadas provada por teste de arquitetura (ArchUnit) | Importante | sim | testes-resiliencia | `testes-sistemas-java` |
+
+#### Scenario: Testcontainers desabilitado sem Docker
+- **WHEN** o diff contém `@Testcontainers(disabledWithoutDocker = true)` numa classe `*ExternoIT`
+- **THEN** o achado é Crítico, cita `TST-EVD-03`, e o veredicto não é APROVADO
+
+#### Scenario: H2 em teste de lógica pura
+- **WHEN** um teste determinístico usa H2 para lógica que não depende do dialeto
+- **THEN** não há achado de `TST-INT-01`
+
+### Requirement: Filtro por tecnologia das áreas novas
+A skill `adr-padroes-java` SHALL declarar em `references/deteccao-stack.md` a tecnologia exigida por cada área
+nova: `ERR-VAL-*` e `EST-DTO-*` exigem camada web (`EST-DTO-02` também persistência JPA); `EST-TRX-*` exige
+persistência transacional; `RES-PAG-*` exige camada web; `TST-INT-*` exige banco ou broker; `TST-MCK-*` exige `spring-boot-starter-test`.
+Demais áreas novas entram sempre que a ADR do prefixo for aplicável.
+
+#### Scenario: Consumidor Kafka sem web
+- **WHEN** o `arquiteto-sistemas` (variante `padroes`) gera ADRs para um consumidor Kafka sem dependência web
+- **THEN** a ADR 04 inclui `ERR-CAT-01` e `ERR-MSG-01` e omite `ERR-VAL-01`, `ERR-HTTP-*` e `EST-DTO-*`
+
+### Requirement: Registro do grupo 1 garantido pela validação
+`RegrasVerificaveisTest` SHALL exigir a definição dos 20 IDs deste grupo, como já exige os 36 da fase 0.
+
+#### Scenario: ID do grupo removido
+- **WHEN** a linha de `TST-EVD-03` é apagada do checklist
+- **THEN** `python scripts/validar.py` falha apontando o ID ausente do registro
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/regras-dados-plataforma/spec.md" bytes=8342 sha256=7244acca074b4b9fa37b0b227ec31bbfd73d98a9f4958773d8584cd80f0d0523 codificacao=texto quebra_final=sim
+# regras-dados-plataforma Specification
+
+## Purpose
+Regras verificáveis da fase 1, grupo 1c — dados (`DAD`), observabilidade (`OBS`), segurança (`SEG`), runtime JVM em container (`JVM`) e AWS (`AWS`): quais existem, em que checklist de `revisao-de-codigo-java` vivem (`checklist-dados.md`, `checklist-seguranca.md`, `checklist-observabilidade.md`, `checklist-runtime-cloud.md`, `checklist-logs-arquitetura.md`), a skill dona e o filtro por tecnologia na geração de ADR.
+
+## Requirements
+### Requirement: Regras de dados (DAD) da fase 1
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-dados.md` as regras abaixo. Skills donas:
+`persistencia-jpa` e `banco-de-dados-performance`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `DAD-NMU-01` | Sem N+1: número de queries não cresce com a lista | Importante | não |
+| `DAD-EAG-01` | Sem `FetchType.EAGER` em coleção nem `@Data` em entidade | Importante | sim |
+| `DAD-PAG-01` | `JOIN FETCH` de coleção com `Pageable` (paginação em memória) | Importante | não |
+| `DAD-TRX-01` | `@Transactional` chamado por auto-invocação é ignorado | Importante (escala a Crítico se a atomicidade protege dinheiro ou estoque) | não |
+| `DAD-UNQ-01` | Unicidade arbitrada por unique constraint, não por `existsBy` + `save` | Crítico | não |
+| `DAD-LCK-01` | Atualização concorrente com `@Version` ou lock, conflito mapeado (409) | Importante | não |
+| `DAD-RPL-01` | Leitura de réplica em decisão de negócio ou read-your-writes | Crítico | não |
+| `DAD-MIG-01` | Migration expand/contract compatível com a versão em execução; sem `ddl-auto: update` em produção | Importante (escala a Crítico se remove coluna usada pela versão em execução) | não |
+| `DAD-POL-01` | Σ réplicas máximas × pool + jobs ≤ orçamento do banco; timeout de aquisição | Importante | não |
+| `DAD-IDX-01` | Índice em tabela existente sem `CONCURRENTLY` (PostgreSQL) ou Online DDL (MySQL) | Importante | não |
+
+#### Scenario: Check-then-act de unicidade
+- **WHEN** o use case faz `if (!repo.existsByEmail(email)) repo.save(cliente)` sem unique constraint
+- **THEN** o achado é Crítico e cita `DAD-UNQ-01`
+
+#### Scenario: Auto-invocação transacional
+- **WHEN** um método público chama `this.debitar(...)` anotado com `@Transactional` na mesma classe
+- **THEN** o achado cita `DAD-TRX-01`
+
+### Requirement: Regras de observabilidade (OBS) da fase 1
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-observabilidade.md` as regras abaixo, além
+de receber `OBS-CRD-01` com ID e conteúdo inalterados. `OBS-LOG-01` a `OBS-LOG-03` continuam em
+`checklist-logs-arquitetura.md`, que também recebe `OBS-LOG-04`. Skill dona: `monitoramento-java`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `OBS-MET-01` | Contagem cumulativa é Counter, não Gauge | Importante | não |
+| `OBS-LOG-04` | Log estruturado JSON com `traceId` e ids de negócio no MDC | Importante | sim |
+| `OBS-TRC-01` | `traceparent` (W3C) propagado entre serviços e mensagens | Importante | sim |
+| `OBS-ALR-01` | Alerta por consumo do orçamento de erro, com `for` e runbook | Importante | sim |
+
+#### Scenario: Gauge como contador
+- **WHEN** o diff registra `Gauge` para "pedidos criados" incrementado a cada pedido
+- **THEN** o achado é Importante e cita `OBS-MET-01`
+
+### Requirement: Regras de segurança (SEG) da fase 1
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-seguranca.md` as regras abaixo. Skill dona:
+`seguranca-aplicacao-java`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `SEG-SQL-01` | Entrada concatenada em SQL/JPQL/HQL | Crítico | não |
+| `SEG-SEN-01` | Senha com hash fraco, reversível ou em texto puro | Crítico | não |
+| `SEG-SEC-01` | Segredo ou credencial no código ou em configuração versionada | Crítico | não |
+| `SEG-COR-01` | `allowedOrigins("*")` com `allowCredentials(true)` | Crítico | não |
+| `SEG-CSR-01` | `csrf.disable()` com autenticação por cookie de sessão | Crítico | não |
+| `SEG-HDR-01` | Headers de segurança configurados na `SecurityFilterChain` | Importante | sim |
+| `SEG-JWT-01` | JWT validado: assinatura, algoritmo fixo, `exp`, `iss` e `aud` | Crítico | não |
+| `SEG-SSR-01` | URL de saída vinda do cliente sem allowlist (SSRF) | Crítico | não |
+| `SEG-ACL-01` | Recurso acessado pelo id da URL sem verificar o dono pelo token (IDOR) | Crítico | não |
+| `SEG-DSR-01` | Desserialização Java (`ObjectInputStream`) de dado do cliente | Crítico | não |
+| `SEG-DEP-01` | Varredura de CVEs no CI com falha acima de limiar | Importante | sim |
+
+#### Scenario: CORS curinga com credenciais
+- **WHEN** a configuração tem `allowedOrigins("*")` e `allowCredentials(true)`
+- **THEN** o achado é Crítico e cita `SEG-COR-01`
+
+#### Scenario: IDOR
+- **WHEN** `GET /pedidos/{id}` devolve o pedido pelo id sem comparar o dono com o usuário do token
+- **THEN** o achado é Crítico e cita `SEG-ACL-01`
+
+### Requirement: Regras de runtime JVM em container (JVM) da fase 1
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-runtime-cloud.md` as regras abaixo, além
+de receber `JVM-PRB-01` com ID e conteúdo inalterados. Skills donas: `devops-cicd` e `monitoramento-java`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `JVM-MEM-01` | Limite de memória do container acima do heap (`MaxRAMPercentage`), sem `-Xmx` acima do limite | Importante | não |
+| `JVM-IMG-01` | Dockerfile multi-stage, runtime sem Maven/JDK | Importante | sim |
+| `JVM-IMG-02` | Imagem final roda com usuário não-root | Importante | não |
+| `JVM-TAG-01` | Tag `latest` em produção | Importante | não |
+| `JVM-SHD-01` | `server.shutdown: graceful` e `terminationGracePeriodSeconds` > `preStop` + fase de shutdown | Importante | não |
+| `JVM-PRB-02` | Readiness acoplada a dependência compartilhada por todas as réplicas ou a métrica de carga | Importante | não |
+| `JVM-PRB-03` | Deployment sem liveness e readiness separadas | Crítico | não |
+| `JVM-RES-01` | Container sem `resources.requests` e `limits` | Importante | não |
+
+#### Scenario: Deployment sem probes
+- **WHEN** o manifest `Deployment` não declara `livenessProbe` nem `readinessProbe`
+- **THEN** o achado é Crítico e cita `JVM-PRB-03`
+
+### Requirement: Regras de AWS (AWS) da fase 1
+O registro SHALL definir em `checklist-runtime-cloud.md` as regras abaixo. Skill dona: `cloud-architect`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `AWS-IAM-01` | Policy da aplicação com `Action` ou `Resource` curinga | Crítico | não |
+| `AWS-ENC-01` | Dado em repouso e em trânsito criptografado (S3, EBS, RDS, SQS) | Importante (escala a Crítico com dado sensível) | não |
+| `AWS-S3-01` | Bucket sem bloqueio de acesso público | Crítico | não |
+| `AWS-TAG-01` | Recurso sem tags de alocação de custo | Importante | sim |
+
+#### Scenario: IAM curinga
+- **WHEN** a policy Terraform da aplicação tem `"Action": "sqs:*"` e `"Resource": "*"`
+- **THEN** o achado é Crítico e cita `AWS-IAM-01`
+
+### Requirement: Filtro por tecnologia das áreas novas
+`adr-padroes-java/references/deteccao-stack.md` SHALL declarar: `DAD-*` exige persistência relacional (`DAD-IDX-*`
+e `DAD-MIG-*` exigem migrations versionadas); `SEG-COR-*`, `SEG-CSR-*`, `SEG-HDR-*`, `SEG-ACL-*` exigem camada web;
+`SEG-JWT-*` exige JWT; `SEG-SEN-*` exige armazenamento de senha; `OBS-MET-*` e `OBS-ALR-*` exigem métricas;
+`OBS-TRC-*` exige chamada ou mensagem entre serviços; `JVM-*` exige container (`JVM-SHD-*`, `JVM-PRB-*`,
+`JVM-RES-*` e `JVM-TAG-*` exigem manifests Kubernetes); `AWS-*` exige AWS (`AWS-S3-*` exige S3).
+
+#### Scenario: Serviço sem Kubernetes
+- **WHEN** o `arquiteto-sistemas` (variante `padroes`) gera ADRs para um serviço com `Dockerfile` e sem manifests
+- **THEN** a ADR 09 inclui `JVM-MEM-01`, `JVM-IMG-01` e `JVM-IMG-02` e não cita `JVM-PRB-03` nem `JVM-RES-01` pelo ID
+  exato
+
+### Requirement: Registro do grupo 1c garantido pela validação
+`RegrasVerificaveisTest` SHALL exigir a definição dos 37 IDs deste grupo.
+
+#### Scenario: ID do grupo removido
+- **WHEN** a linha de `SEG-SQL-01` é apagada do checklist
+- **THEN** `python scripts/validar.py` falha apontando o ID ausente do registro
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/regras-fluxo-mensageria/spec.md" bytes=6744 sha256=a84a8666f2149661c5680aa5f5367ed3ff1472216bcaa7ae28d0b6bb752a21ac codificacao=texto quebra_final=sim
+# regras-fluxo-mensageria Specification
+
+## Purpose
+Regras verificáveis da fase 1, grupo 1b — mensageria (`MSG`), resiliência (`RES`), concorrência (`CON`) e cache (`CCH`): quais existem, em que checklist de `revisao-de-codigo-java` vivem (`checklist-mensageria.md`, `checklist-cache.md`, `checklist-testes-resiliencia.md`), a skill dona e o filtro por tecnologia na geração de ADR.
+
+## Requirements
+### Requirement: Regras de mensageria (MSG) da fase 1
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-mensageria.md` as regras abaixo, além
+de receber as linhas já existentes `MSG-ACK-01`, `MSG-SQS-01`, `MSG-VOO-01` e `ERR-MSG-01` com ID e conteúdo
+inalterados. Skill dona: `mensageria-sqs-kafka`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `MSG-DSC-01` | Mensagem inválida não é descartada sem quarentena durável | Crítico | não |
+| `MSG-KAF-01` | Commit de offset só do último registro concluído em sequência; sem auto-commit com processamento assíncrono | Crítico | não |
+| `MSG-KAF-02` | Produtor `acks=all` com `min.insync.replicas ≥ 2` e `replication.factor=3` | Crítico | não |
+| `MSG-KAF-03` | Chave de partição é o id de negócio cuja ordem importa | Importante | sim |
+| `MSG-SQS-02` | Visibility timeout maior que o processamento típico ou renovado | Importante (escala a Crítico se o efeito não é idempotente) | não |
+| `MSG-OUT-01` | Evento de domínio publicado pela outbox, na transação do efeito | Crítico | não |
+| `MSG-OUT-02` | Relay da outbox não segura conexão durante a publicação e limpa publicados por retenção | Importante | sim |
+| `MSG-RPL-01` | Replay só após a correção, em taxa limitada e com idempotência | Importante | não |
+
+#### Scenario: Auto-commit com handoff assíncrono
+- **WHEN** o consumidor Kafka usa `enable.auto.commit=true` e entrega cada registro a um executor
+- **THEN** o achado é Crítico e cita `MSG-KAF-01`
+
+#### Scenario: Publicação depois do commit
+- **WHEN** o use case grava o pedido, faz commit e só então chama `kafkaTemplate.send(...)`
+- **THEN** o achado é Crítico e cita `MSG-OUT-01`
+
+#### Scenario: Linha movida mantém o ID
+- **WHEN** `MSG-SQS-01` passa de `checklist-testes-resiliencia.md` para `checklist-mensageria.md`
+- **THEN** `python scripts/validar.py` continua verde e nenhuma citação de `MSG-SQS-01` fica órfã
+
+### Requirement: Regras de resiliência (RES) da fase 1
+O registro SHALL definir em `checklist-testes-resiliencia.md` as regras abaixo. Skill dona:
+`resiliencia-controle-fluxo-java` (`RES-QTA-01`: `spring-data-redis`).
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `RES-DLN-01` | Deadline medido com tempo monotônico (`System.nanoTime`) | Importante | não |
+| `RES-INT-01` | Interrupção restaurada, nunca engolida nem convertida em retry | Importante | não |
+| `RES-TMO-01` | Timeout de cada I/O derivado do deadline restante; tentativas cabem no prazo do chamador | Importante | sim |
+| `RES-CBK-01` | Circuit breaker conta só falha técnica, não erro de negócio | Importante | sim |
+| `RES-BLK-01` | Limite por dependência dimensionado pela soma das réplicas | Importante | sim |
+| `RES-EVL-01` | Bloqueio (JDBC, `sleep`, I/O síncrono) em event loop reativo | Importante | não |
+| `RES-QTA-01` | Quota distribuída com operação atômica, identidade confiável e comportamento definido na falha do limitador | Crítico | não |
+
+#### Scenario: Deadline com relógio de parede
+- **WHEN** o prazo é calculado com `System.currentTimeMillis()`
+- **THEN** o achado é Importante e cita `RES-DLN-01`
+
+#### Scenario: Quota por header
+- **WHEN** o limitador usa `X-Forwarded-For` como chave e faz `INCR` e `EXPIRE` em chamadas separadas
+- **THEN** o achado é Crítico e cita `RES-QTA-01`
+
+### Requirement: Regras de concorrência (CON) da fase 1
+O registro SHALL definir em `checklist-testes-resiliencia.md` as regras abaixo. Skills donas: `java-moderno`
+(`virtual-threads.md`) e `resiliencia-controle-fluxo-java`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `CON-VTH-01` | Com virtual threads, recurso escasso (pool, quota) é protegido por admissão com timeout | Importante | não |
+| `CON-TLS-01` | Contexto por tarefa em `ScopedValue`, não em `ThreadLocal` mutável sem `remove()` | Importante | sim |
+| `CON-SHD-01` | Encerramento recusa trabalho novo, drena até um prazo e relata pendências | Importante | não |
+
+#### Scenario: Virtual threads como solução de capacidade
+- **WHEN** o diff habilita virtual threads e aumenta o pool para "acompanhar" as threads
+- **THEN** o achado é Importante, cita `CON-VTH-01` e pede admissão antes do pool
+
+### Requirement: Regras de cache (CCH) da fase 1
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-cache.md` as regras abaixo, além de
+receber `CCH-FAL-01` com ID e conteúdo inalterados. Skill dona: `spring-data-redis`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `CCH-TTL-01` | Toda entrada tem TTL, com jitter | Importante | não |
+| `CCH-SER-01` | Valor serializado em JSON, nunca serialização Java | Importante | não |
+| `CCH-ENT-01` | Cachear DTO/resposta, não entidade JPA | Importante | sim |
+| `CCH-STM-01` | Chave quente protegida contra stampede | Importante | sim |
+| `CCH-SRC-01` | Cache como fonte de decisão crítica (saldo, estoque, pagamento) | Crítico | não |
+| `CCH-ENB-01` | `@Cacheable` com `@EnableCaching` presente | Importante | sim |
+
+#### Scenario: Saldo lido do cache para autorizar
+- **WHEN** a autorização de pagamento compara o valor com o saldo obtido de `@Cacheable`
+- **THEN** o achado é Crítico e cita `CCH-SRC-01`
+
+### Requirement: Filtro por tecnologia das áreas novas
+`adr-padroes-java/references/deteccao-stack.md` SHALL declarar: `MSG-KAF-*` exige Kafka; `MSG-SQS-*` exige SQS;
+`MSG-OUT-*` exige broker publicado pela aplicação e banco; `MSG-DSC-*` e `MSG-RPL-*` exigem broker consumido;
+`RES-EVL-*` exige stack reativa (WebFlux/Reactor); `RES-QTA-*` exige limitador distribuído (Redis/Valkey);
+`CON-VTH-*` exige virtual threads habilitadas; `CCH-*` exige cache.
+
+#### Scenario: Serviço MVC sem Reactor
+- **WHEN** o `arquiteto-sistemas` (variante `padroes`) gera ADRs para um serviço Spring MVC sem Reactor e sem Redis
+- **THEN** a ADR 07 não inclui `RES-EVL-01` nem `RES-QTA-01` e a ADR 06 é "não aplicável"
+
+### Requirement: Registro do grupo 1b garantido pela validação
+`RegrasVerificaveisTest` SHALL exigir a definição dos 24 IDs deste grupo.
+
+#### Scenario: ID do grupo removido
+- **WHEN** a linha de `MSG-OUT-01` é apagada do checklist
+- **THEN** `python scripts/validar.py` falha apontando o ID ausente do registro
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/regras-verificaveis/spec.md" bytes=5593 sha256=b7f1f07d1f06a1b552e30a3dfc946efc669180b02549bb9ba0bde6d325e61f35 codificacao=texto quebra_final=sim
+# regras-verificaveis Specification
+
+## Purpose
+Anatomia das regras cobráveis em code review (pessoa ou IA): ID estável `<PREFIXO>-<AREA>-<NN>`, colunas fixas, nível normativo derivado da severidade, ajustabilidade declarada e garantia de que toda citação de ID aponta para uma definição (`RegrasVerificaveisTest`).
+## Requirements
+### Requirement: Identificador estável de regra
+Toda regra cobrável em revisão SHALL ter um identificador no formato `<PREFIXO>-<AREA>-<NN>`, em que `PREFIXO` é
+um dos 16 prefixos de assunto registrados na skill `adr-padroes-java` (`QCJ`, `CFG`, `EST`, `ERR`, `MSG`, `CCH`,
+`RES`, `CON`, `JVM`, `DAD`, `AWS`, `OBS`, `SEG`, `TST`, `CRG`, `CUS`), `AREA` tem de 2 a 4 caracteres
+maiúsculos ou dígitos e `NN` tem dois dígitos. Um identificador publicado MUST NOT ser reutilizado para outra
+regra; regra descontinuada mantém o ID marcado como descontinuado.
+
+#### Scenario: ID bem formado
+- **WHEN** uma regra é definida com o ID `MSG-SQS-01`
+- **THEN** a validação do repositório aceita o ID, porque o prefixo `MSG` está registrado e o formato confere
+
+#### Scenario: Prefixo desconhecido
+- **WHEN** uma regra é definida com o ID `XYZ-ABC-01`
+- **THEN** `python scripts/validar.py` falha apontando o arquivo e o prefixo não registrado
+
+#### Scenario: ID duplicado
+- **WHEN** duas definições de regra usam o mesmo ID
+- **THEN** a validação falha listando os dois arquivos
+
+### Requirement: Anatomia da regra verificável
+Cada definição de regra SHALL ser uma linha de uma tabela "Regras verificáveis" com as colunas, nesta ordem:
+`ID`, `Regra`, `Nível`, `Severidade`, `Ajustável`, `Como detectar`, `Não é violação`, `Prova`. A célula
+`Como detectar` MUST descrever um sinal observável no diff, no código ou na IaC (padrão de texto, anotação,
+recurso ou configuração). A célula `Não é violação` MUST conter ao menos um caso que se parece com a violação e
+não é.
+
+#### Scenario: Regra completa
+- **WHEN** um revisor (humano ou IA) lê a linha de `QCJ-OPT-01`
+- **THEN** encontra o sinal a procurar (`Optional.get()` sem checagem de presença), um caso que não é violação e
+  a prova esperada, sem precisar abrir outra skill
+
+#### Scenario: Coluna faltando
+- **WHEN** uma tabela "Regras verificáveis" omite a coluna `Não é violação`
+- **THEN** a validação do repositório falha apontando o arquivo da tabela
+
+### Requirement: Nível normativo derivado da severidade
+O `Nível` de uma regra SHALL ser derivado da severidade base: Crítico → `DEVE` ou `NÃO DEVE`; Importante →
+`DEVERIA` ou `NÃO DEVERIA`; Menor → `RECOMENDADO`. A célula `Severidade` MAY declarar uma escalada condicional
+(ex.: "Menor; Importante se o mesmo limite aparece com valores diferentes"), mas o `Nível` segue a severidade
+base. Heurísticas de estilo (Object Calisthenics, número de atributos, biblioteca de asserção) SHALL ter
+severidade base Menor.
+
+#### Scenario: Nível incoerente
+- **WHEN** uma regra declara severidade `Crítico` e nível `RECOMENDADO`
+- **THEN** a validação do repositório falha indicando o ID e o par severidade/nível
+
+#### Scenario: Heurística de estilo
+- **WHEN** a regra de "no máximo dois atributos por classe" é registrada
+- **THEN** sua severidade base é Menor e seu nível é `RECOMENDADO`
+
+### Requirement: Ajustabilidade declarada
+A célula `Ajustável` SHALL conter `sim` ou `não`. Regras cujo risco é perda de dado, efeito duplicado, falha de
+segurança ou custo sem teto MUST ser `não`. Regras de convenção de contrato ou de estilo MAY ser `sim`.
+
+#### Scenario: Regra de perda de dado
+- **WHEN** a regra "ack/commit só depois do efeito durável" é registrada
+- **THEN** sua célula `Ajustável` é `não`
+
+#### Scenario: Valor inválido
+- **WHEN** uma regra declara `Ajustável: talvez`
+- **THEN** a validação do repositório falha apontando o ID
+
+### Requirement: Toda citação aponta para uma definição
+Todo ID citado em skills, agents, comandos, `README.md` ou nos mapas da skill `adr-padroes-java` SHALL ter uma
+definição numa tabela "Regras verificáveis". Citação sem definição MUST falhar a validação.
+
+#### Scenario: Citação órfã
+- **WHEN** o agent `java-revisor` cita `RES-FIL-09` e nenhuma tabela define esse ID
+- **THEN** `python scripts/validar.py` falha apontando o arquivo e o ID órfão
+
+### Requirement: Local de definição das regras
+Toda regra verificável SHALL ser definida numa tabela "Regras verificáveis" de um checklist de
+`revisao-de-codigo-java` (`references/checklist-*.md`). Assunto que ainda não tem checklist MUST ganhar um
+arquivo `references/checklist-<assunto>.md` nessa skill antes de receber a primeira regra. A skill dona do
+mecanismo MUST NOT repetir a definição: ela cita o ID ao lado do trecho que ensina a regra e o checklist linka
+de volta para ela.
+
+#### Scenario: Regra nova de assunto com checklist
+- **WHEN** a regra `ERR-VAL-01` é criada
+- **THEN** sua linha está na tabela "Regras verificáveis" de `checklist-contrato-http.md` e
+  `api-rest-design/references/validacao-borda.md` apenas cita `ERR-VAL-01`
+
+#### Scenario: Definição fora do registro
+- **WHEN** uma skill dona contém uma linha de tabela "Regras verificáveis" que define um ID
+- **THEN** `python scripts/validar.py` falha apontando o arquivo fora de
+  `revisao-de-codigo-java/references/`
+
+#### Scenario: Citação na skill dona
+- **WHEN** um revisor abre `qualidade-codigo-java/references/excecoes.md`
+- **THEN** encontra os IDs `ERR-CAU-01`, `ERR-EXC-01` e `ERR-CAT-01` citados junto ao ensino, sem a tabela de
+  definição
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/revisao-guiada-por-adr/spec.md" bytes=4446 sha256=1236381cdce0639e7d908498b6208fde82539bb577e970c4bfd6f0d84145cdbc codificacao=texto quebra_final=sim
+# revisao-guiada-por-adr Specification
+
+## Purpose
+Revisão de código Java guiada por ADRs: regras identificadas nos checklists, achados citando `ID (ADR-NNNN)`, descoberta e precedência das ADRs do projeto alvo, seção "Conformidade com ADRs", detecção de decisão arquitetural sem ADR e veredicto inalterado pelos IDs.
+
+## Requirements
+### Requirement: Checklist de revisão com regras identificadas
+Os checklists de `revisao-de-codigo-java` (`references/checklist-*.md`) SHALL definir, em tabelas "Regras verificáveis", as regras cobradas por severidade, com ID estável (`PREFIXO-AREA-NN`). Todo ID citado em skills, agents e evals MUST existir nessas tabelas (verificado por `scripts/validar.py`).
+
+#### Scenario: ID órfão
+- **WHEN** uma skill cita `MSG-SQS-99` e o registro não o define
+- **THEN** o validador falha apontando o arquivo
+
+### Requirement: Achado cita o ID e a ADR
+Todo achado que corresponde a uma regra SHALL citar o ID; havendo ADR do projeto com a regra, MUST citar `ID (ADR-NNNN)`. Achado sem regra MAY ser reportado como "sem regra registrada".
+
+#### Scenario: Projeto com ADR
+- **WHEN** o diff cria fila SQS sem `RedrivePolicy` e a ADR-0012 contém `MSG-SQS-01`
+- **THEN** o relatório traz `🚨 Crítico · MSG-SQS-01 (ADR-0012) · <arquivo>:<linha>`
+
+#### Scenario: Projeto sem ADR
+- **WHEN** o mesmo diff ocorre num projeto sem pasta de ADRs
+- **THEN** o relatório traz `MSG-SQS-01` sem número de ADR e informa que o projeto não tem ADRs
+
+### Requirement: Descoberta e validade das ADRs
+O revisor SHALL usar como fontes, em ordem de precedência, as ADRs do projeto (`docs/ADRs/`, `docs/ADrsTeam/`, `docs/adr/`, `adr/`), as ADRs de time embutidas na skill (`assets/adrs-time/`, citadas como `ADR-TIME-NNNN`) e o registro; SHALL ler o índice e considerar como regra somente ADRs `Aceita`. ADR `Substituída` MUST ser ignorada em favor da substituta; `Proposta` serve só de contexto.
+
+#### Scenario: ADR substituída
+- **WHEN** o código segue a ADR-0005, `Substituída por ADR-0009`
+- **THEN** o revisor cita a ADR-0009 e reporta o desvio
+
+### Requirement: Precedência das ADRs do projeto
+Um ajuste em "Ajustes do projeto" SHALL valer somente para regra `Ajustável: sim`. Para `Ajustável: não`, o ajuste MUST ser ignorado, a severidade do foundry aplicada e a ADR reportada como achado Importante de inconsistência.
+
+#### Scenario: Ajuste proibido
+- **WHEN** a ADR declara `MSG-ACK-01` como Menor
+- **THEN** o revisor reporta Crítico e adiciona achado Importante apontando a ADR
+
+### Requirement: Conformidade com ADRs no relatório
+Todo relatório SHALL trazer a seção "Conformidade com ADRs" (ADR, regras tocadas, resultado ✅/❌/⚙️/➖), omitida apenas se não houver ADRs e o diff não exigir uma.
+
+#### Scenario: Relatório com ADR violada
+- **WHEN** o diff viola uma regra da ADR-0012
+- **THEN** a seção marca a ADR-0012 como ❌ violada com `arquivo:linha`
+
+### Requirement: Decisão arquitetural sem ADR
+Quando o diff introduz tecnologia nova, mudança de consistência/contrato ou limite global de proteção sem ADR correspondente, o revisor SHALL reportar achado Importante "decisão sem ADR" recomendando registrar a ADR (agent `arquiteto-sistemas`), sem bloquear o veredicto.
+
+#### Scenario: Novo broker
+- **WHEN** o diff adiciona `spring-kafka` e não há ADR de mensageria
+- **THEN** o relatório recomenda abrir ADR (variante `design`)
+
+### Requirement: Veredicto inalterado pelos IDs
+IDs e ADRs MUST NOT alterar os critérios do modo `auditoria`: APROVADO, REPROVADO (1+ Crítico) e PENDENTE (evidência ausente, citando `TST-EVD-01`).
+
+#### Scenario: Build com testes pulados
+- **WHEN** a única evidência é `mvn verify -DskipTests`
+- **THEN** o veredicto é PENDENTE e cita `TST-EVD-01`
+
+### Requirement: Gate de PR de time
+O relatório SHALL trazer o "Gate de PR (ADR de time)" com as linhas DEVE/NÃO DEVE de `checklist-pr.md` cujo prefixo o diff tocou e que se aplicam à stack. No modo `auditoria`, linha violada MUST reprovar o veredicto; no `tempestivo` é informativa. Regra de tecnologia ausente MUST NOT entrar.
+
+#### Scenario: Projeto sem ADRs
+- **WHEN** o diff cria fila SQS sem `RedrivePolicy` num projeto sem pasta de ADRs
+- **THEN** o achado cita `MSG-SQS-01 (ADR-TIME-0005)` e o gate marca a linha como ❌
+
+#### Scenario: Tecnologia ausente
+- **WHEN** o projeto não usa DynamoDB
+- **THEN** nenhuma regra `DAD-DDB-*` aparece no gate nem nos achados
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="openspec/specs/runtime-jvm/spec.md" bytes=3526 sha256=e851122dfa1b48af9f7f197293444b2482b5f73d4c0407df2191a0cd8c29557f codificacao=texto quebra_final=sim
+# runtime-jvm Specification
+
+## Purpose
+Comportamento da JVM em execução no container (Kubernetes e ECS/Fargate) na skill `devops-cicd` e as regras
+verificáveis `JVM-GC`, `JVM-CPU`, `JVM-OOM`, `JVM-SIG` e `JVM-STA`, com assets em conformidade, filtro na geração de
+ADRs e garantia pela validação.
+
+## Requirements
+### Requirement: Mecanismo de runtime da JVM em container
+A skill `devops-cicd` SHALL ter a reference `runtime-jvm-container.md` com: ergonomia da JVM em container e escolha do
+GC, CPU efetiva e throttling, comportamento em `OutOfMemoryError` e heap dump, sinal de término com PID 1, orçamento
+de subida (`startupProbe`, AOT cache do Java 25 como opção), lugar das flags e o equivalente no ECS/Fargate. A
+reference MUST NOT repetir `probes-graceful-shutdown.md` nem `dockerfile-jvm.md`: linka.
+
+#### Scenario: Pedido de container pequeno
+- **WHEN** alguém pede "Dockerfile e manifest para app Java com 500m de CPU e 512Mi"
+- **THEN** a resposta declara o GC, trata a CPU abaixo de 1 vCPU, usa `-XX:+ExitOnOutOfMemoryError`, mantém o
+  `ENTRYPOINT` em exec form e dimensiona a `startupProbe` pela subida medida
+
+#### Scenario: Pedido no ECS Fargate
+- **WHEN** alguém pede a task definition ECS Fargate de uma app Spring Boot
+- **THEN** a resposta usa `stopTimeout` coerente com o shutdown, `startPeriod` no health check e
+  `-XX:+ExitOnOutOfMemoryError`
+
+### Requirement: Regras de runtime da JVM (JVM-GC, JVM-CPU, JVM-OOM, JVM-SIG, JVM-STA)
+O registro SHALL definir em `revisao-de-codigo-java/references/checklist-runtime-cloud.md` as regras abaixo, com skill
+dona `devops-cicd`.
+
+| ID | Resumo | Severidade base | Ajustável |
+|---|---|---|---|
+| `JVM-GC-01` | GC declarado em container com menos de 2 CPUs ou 1792 MB | Importante | sim |
+| `JVM-CPU-01` | CPU efetiva da JVM coerente (`limits.cpu` ≥ 1 vCPU ou `ActiveProcessorCount`) | Importante | sim |
+| `JVM-OOM-01` | JVM encerra em `OutOfMemoryError` | Importante | não |
+| `JVM-OOM-02` | Heap dump em volume gravável com espaço ≥ heap | Importante | sim |
+| `JVM-SIG-01` | `ENTRYPOINT` em exec form ou `exec java` | Crítico | não |
+| `JVM-STA-01` | Orçamento da `startupProbe` ≥ subida medida | Importante | não |
+
+#### Scenario: ENTRYPOINT em shell form
+- **WHEN** o Dockerfile usa `ENTRYPOINT java -jar /app/app.jar`
+- **THEN** o `java-revisor` reporta Crítico citando `JVM-SIG-01`
+
+#### Scenario: Container pequeno sem GC declarado
+- **WHEN** o manifest tem `limits.cpu: 500m` e `limits.memory: 512Mi` e o `JAVA_TOOL_OPTIONS` não declara GC
+- **THEN** os achados são Importantes citando `JVM-GC-01` e `JVM-CPU-01`
+
+#### Scenario: Script com exec
+- **WHEN** o `ENTRYPOINT` chama um script que termina em `exec java ...`
+- **THEN** não há achado `JVM-SIG-01`
+
+#### Scenario: Garantia mecânica
+- **WHEN** `python scripts/validar.py` roda
+- **THEN** `RegrasVerificaveisTest` falha se algum dos 6 IDs não estiver definido no registro
+
+### Requirement: Assets e filtro em conformidade
+Os assets de partida SHALL declarar `-XX:+ExitOnOutOfMemoryError` e o GC: `Dockerfile` e `k8s-deployment.yaml` de
+`devops-cicd` e a cópia do Dockerfile no esqueleto de `criar-aplicacao-java`. O filtro de `adr-padroes-java` MUST
+aplicar `JVM-CPU-*` e `JVM-STA-*` só com manifest Kubernetes ou task definition ECS.
+
+#### Scenario: ADR só com Dockerfile
+- **WHEN** a ADR é gerada para um projeto com `Dockerfile` e sem manifest
+- **THEN** ela cita `JVM-SIG-01`, `JVM-GC-01` e `JVM-OOM-01` e não cita `JVM-CPU` nem `JVM-STA` com número
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="rules/adr.md" bytes=707 sha256=1a2773616a9c5de117c1cab86abc9bd9318758f255d4bb5c6bdb5bd0a7d8430d codificacao=texto quebra_final=sim
+---
+trigger: model_decision
+description: Use ao tomar decisão arquitetural (nova tecnologia, contrato público, estilo de consistência, limite global de proteção) ou ao revisar código num projeto que tem ADRs
+---
+
+# ADRs
+
+- Antes de decidir, procure ADRs aceitas em `docs/ADRs/` (ou `docs/adr/`, `adr/`) e respeite-as.
+- Decisão difícil de reverter sem ADR → registre uma ADR (template único em `docs/ADRs/0000-template.md`; skill `adr-padroes-java`/agent `arquiteto-sistemas`).
+- ADR `Substituída` não vale: siga a substituta. Contradição entre ADRs aceitas deve ser reportada, não resolvida em silêncio.
+- Em code review, cite `ID (ADR-NNNN)` e preencha a seção "Conformidade com ADRs".
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="rules/idioma-ptbr.md" bytes=532 sha256=667760324cdf9190f0c82f3a4c8ebfd9cd395bba62c527ea2ae8aec7914ff5b9 codificacao=texto quebra_final=sim
+---
+trigger: always_on
+description: Idioma das respostas, comentários e documentação
+---
+
+# Idioma
+
+- Responda e escreva documentação, mensagens de ADR e **comentários de código em português (PT-BR)**.
+- Mantenha em inglês: nomes de campos, comandos, identificadores de código, termos técnicos consagrados
+  (backpressure, outbox, rate limiting, circuit breaker) e exemplos que ficam melhores no original.
+- Não traduza nomes de skills, agents, IDs de regra (`MSG-SQS-01`) nem trechos citados de documentação oficial.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="rules/java-estilo.md" bytes=587 sha256=68a103c8e4b85e0a32c2b6bc88c83fca1e0b772b886545ea2f7c2c8da8482544 codificacao=texto quebra_final=sim
+---
+trigger: glob
+globs: "**/*.java"
+description: Estilo mínimo ao editar código Java
+---
+
+# Estilo Java
+
+- Java 25 sem `--enable-preview`; prefira records, `sealed` e pattern matching quando simplificarem o código.
+- Comentários em português; nomes de classes e métodos descrevem intenção (sem `Helper`/`Util` genéricos).
+- Imutabilidade por padrão; `Optional` só como retorno; exceções com causa preservada.
+- Antes de concluir uma mudança: peça revisão ao subagent `java-revisor`.
+- Detalhes: skills `qualidade-codigo-java`, `java-moderno` e `revisao-de-codigo-java`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="scripts/gerar_adrs_time.py" bytes=18984 sha256=74d4904666bf9929b0b0145dd8f3bc0d68d6ba2df4e601614c93ecc99132168d codificacao=texto quebra_final=sim
+# Gera docs/ADrsTeam a partir do registro de regras (checklist-*.md) e sincroniza a cópia embutida na skill de review.
+# Uso: python scripts/gerar_adrs_time.py  (reescreve as ADRs de time: edite o registro ou este script, não os .md gerados)
+import re
+from pathlib import Path
+
+R = Path(__file__).resolve().parent.parent
+SAIDA = R / "docs" / "ADrsTeam"
+REG = R / "skills" / "revisao-de-codigo-java" / "references"
+DATA = "2026-12-02"
+
+# ---- 1) lê o registro: prefixo -> lista de regras (ordem de aparição) ----
+regras = {}
+for f in sorted(REG.glob("checklist-*.md")):
+    for linha in f.read_text(encoding="utf-8").replace("\r\n", "\n").split("\n"):
+        m = re.match(r"\| `([A-Z]{2,4})-([A-Z0-9]{2,4}-\d{2})`", linha) or re.match(r"\| `([A-Z]{2,4})-([A-Z0-9]{2,4}-[A-Z0-9]{2}-?\d*)`", linha)
+        m = re.match(r"\| `(([A-Z]{2,4})(?:-[A-Z0-9]{2,4})+-\d{2})` \|(.*)", linha)
+        if not m:
+            continue
+        celulas = [c.strip() for c in ("|" + m.group(3)).split("|")][1:]
+        # colunas: Regra | Nível | Severidade | Ajustável | ...
+        regras.setdefault(m.group(2), []).append({
+            "id": m.group(1), "regra": celulas[0], "nivel": celulas[1], "sev": celulas[2], "ajust": celulas[3],
+            "fonte": f.name})
+
+# ---- 2) conteúdo autoral por assunto ----
+A = [
+ # nº, slug, título, prefixo, contexto, alternativa(descartada, motivo), exemplo(ID, ruim, bom), gatilho, escopo-tecnologia
+ ("01", "qualidade-de-codigo", "Qualidade de código", "QCJ",
+  "Código legível, imutável e simples reduz o custo de revisão e de manutenção. Os combinados cobrem `Optional`, recursos, imutabilidade, nomes, **classes com um único motivo para mudar (sem God Class)**, **métodos enxutos**, condicionais por tipo, enums no lugar de strings livres, genéricos sem raw types, comentários que explicam o porquê, DRY, subtipos e uso de recursos modernos do Java 25 sem preview.",
+  ("Deixar estilo a cargo de cada pessoa", "Revisão vira debate de gosto e o mesmo defeito reaparece em serviços diferentes"),
+  [("QCJ-OPT-01", "var nome = repositorio.buscar(id).get(); // explode com NoSuchElementException", "var nome = repositorio.buscar(id).orElseThrow(() -> new PedidoNaoEncontradoException(id));"),
+   ("QCJ-SRP-01", "class PedidoService { // God Class: regra + SQL + Kafka no mesmo tipo\n    void processar(Pedido p) { validar(p); jdbc.update(SQL, p.id()); kafka.send(\"pedidos\", p); }\n}", "class ProcessarPedido { // use case: só orquestra portas\n    void executar(Pedido p) { regras.validar(p); repositorio.salvar(p); publicador.publicar(p); }\n}"),
+   ("QCJ-MET-01", "void fechar(Pedido p, boolean urgente, String a, String b, String c) {\n    // 1. valida ... 2. calcula ... 3. salva ... (60 linhas num método só)\n}", "void fechar(Pedido p, OpcoesFechamento opcoes) { // cada etapa é um método pequeno\n    validar(p);\n    var total = calcular(p, opcoes);\n    salvar(p, total);\n}")],
+  "Equipe adotar nova versão do Java (feature final nova) mudança relevante no registro de regras de qualidade.", None),
+ ("02", "configuracao-e-segredos", "Configuração e segredos", "CFG",
+  "Configuração errada em produção causa incidente e vazamento. Os combinados definem onde cada valor mora, como perfis são ativados, tipagem das propriedades e proteção do Actuator.",
+  ("Defaults permissivos em `application.yml` para facilitar o desenvolvimento", "Produção sobe com valor de desenvolvimento sem ninguém perceber"),
+  ("CFG-DEF-01", "url: ${DB_URL:jdbc:postgresql://localhost/dev} # default vaza para produção", "url: ${DB_URL} # sem default: a aplicação falha ao subir se faltar"),
+  "Mudança de gestor de segredos ou de plataforma de deploy.", None),
+ ("03", "estrutura-central", "Estrutura central (camadas e portas)", "EST",
+  "Dependências apontando para dentro e responsabilidades na camada certa mantêm o domínio testável e trocável. Os combinados cobrem camadas, portas, transação e DTOs de borda.",
+  ("Camadas clássicas sem portas", "Domínio acopla a framework e a persistência; testes exigem Spring/banco"),
+  ("EST-DEP-01", "import jakarta.persistence.Entity; // dentro de domain/model", "// domain/model puro; a entidade JPA (`*JpaEntity`) vive em infrastructure/persistence"),
+  "Decisão de migrar de monólito modular para serviços, ou de abandonar hexagonal.", None),
+ ("04", "erro-nas-bordas", "Erro nas bordas (REST, listener, publisher)", "ERR",
+  "O erro tratado em um ponto central, com causa preservada e contrato HTTP consistente, evita falha engolida e respostas incoerentes. Os combinados cobrem exceções de domínio, status por origem, Problem Details, validação e rejeição por quota/saturação.",
+  ("Tratar erro em cada controller/listener", "Respostas divergentes, `catch (Exception)` espalhado e falha engolida"),
+  ("ERR-CAT-01", "try { processar(m); ack(m); } catch (Exception e) { log.warn(\"falhou\"); } // engole e segue como sucesso", "// deixe a exceção subir ao ponto central de decisão de erro (retry, DLQ ou quarentena)"),
+  "Mudança de padrão de contrato de erro (ex.: nova versão da RFC) ou de plataforma de mensageria.", None),
+ ("05", "mensageria", "Mensageria (Kafka, SQS, SNS)", "MSG",
+  "Mensagem perdida ou duplicada é incidente silencioso. Os combinados cobrem ack/commit só após efeito durável, DLQ com redrive, trabalho em voo limitado, outbox, replay controlado e fan-out SNS→SQS.",
+  ("Ack antes do efeito para simplificar", "Perda silenciosa de mensagem quando o processo cai entre ack e efeito"),
+  ("MSG-SQS-01", "resource \"aws_sqs_queue\" \"pagamentos\" {} # sem redrive_policy", "resource \"aws_sqs_queue\" \"pagamentos\" { redrive_policy = jsonencode({ deadLetterTargetArn = aws_sqs_queue.pagamentos_dlq.arn, maxReceiveCount = 5 }) }"),
+  "Adoção de novo broker ou mudança de garantia de entrega.", "Aplica-se só quando há Kafka, SQS ou SNS; regras `MSG-SQS-*`, `MSG-KAF-*` e `MSG-SNS-*` valem apenas para a tecnologia correspondente."),
+ ("06", "cache", "Cache", "CCH",
+  "Cache sem TTL, sem proteção de stampede ou que esconde falha vira fonte de dado errado. Os combinados cobrem TTL, serialização, queda do cache e chave.",
+  ("Cache sem política explícita", "Dado velho indefinido e quedas em cascata quando o cache cai"),
+  ("CCH-TTL-01", "redis.opsForValue().set(chave, valor); // sem TTL", "redis.opsForValue().set(chave, valor, Duration.ofMinutes(10));"),
+  "Troca de tecnologia de cache ou mudança de requisito de frescor.", "Aplica-se só quando há cache (Redis/Valkey, Caffeine etc.)."),
+ ("07", "resiliencia", "Resiliência", "RES",
+  "Fila, espera e retry sem limite transformam lentidão em queda. Os combinados cobrem limites explícitos, deadline, retry com backoff/jitter, idempotência, fallback honesto e paginação.",
+  ("Confiar no timeout padrão das bibliotecas", "Threads e filas crescem sem limite sob dependência lenta"),
+  ("RES-PAG-01", "return repositorio.findAll(); // devolve a tabela inteira", "return repositorio.findAll(PageRequest.of(pagina, Math.min(tamanho, 100)));"),
+  "Incidente de saturação ou mudança de SLO.", "Aplica-se a serviços com dependência remota, fila ou executor."),
+ ("08", "concorrencia", "Concorrência", "CON",
+  "Concorrência mal controlada causa estado corrompido e vazamento de recursos. Os combinados cobrem memória compartilhada, threads virtuais e propagação de contexto.",
+  ("Concorrência ad hoc por serviço", "Cada serviço reinventa limites e perde contexto entre threads"),
+  ("CON-PRM-01", "semaforo.release(); executor.submit(tarefa); // libera a permissão antes do trabalho terminar", "executor.submit(() -> { try { tarefa.run(); } finally { semaforo.release(); } }); // libera só no fim"),
+  "Mudança de modelo de execução (ex.: adoção ampla de threads virtuais).", "Aplica-se a código com concorrência explícita."),
+ ("09", "runtime-jvm-em-container", "Runtime JVM em container", "JVM",
+  "A JVM em container precisa respeitar limites de CPU/memória e receber sinais. Os combinados cobrem coletor, memória, OOM, encerramento gracioso e imagem.",
+  ("Imagem e flags por serviço", "JVM mata o pod por OOM ou ignora SIGTERM"),
+  ("JVM-SIG-01", "ENTRYPOINT java -jar app.jar # shell form: o shell vira PID 1", "ENTRYPOINT [\"java\", \"-jar\", \"/app/app.jar\"] # exec form"),
+  "Mudança de runtime de container ou de versão do JDK.", "Aplica-se a serviços implantados em container."),
+ ("10", "dados", "Dados (PostgreSQL e DynamoDB)", "DAD",
+  "Persistência é onde defeito vira perda de dado. Os combinados cobrem transação, locking, paginação, N+1, migrations, unicidade e padrões de acesso no DynamoDB.",
+  ("Deixar o ORM decidir tudo", "N+1, lost update e migrations destrutivas chegam à produção"),
+  ("DAD-DDB-02", "table.query(cond).items().stream().toList(); // carrega todas as páginas em memória", "table.query(r -> r.queryConditional(cond).limit(50).exclusiveStartKey(cursor)); // uma página por vez, com cursor"),
+  "Mudança de banco ou de padrão de acesso dominante.", "Aplica-se a serviços com persistência; regras `DAD-DDB-*` só para DynamoDB."),
+ ("11", "aws", "AWS", "AWS",
+  "Exposição de rede e identidade na AWS têm alto raio de impacto. Os combinados cobrem origem de tráfego, security groups, ownership e endpoints.",
+  ("Segurança de rede por serviço, sem padrão", "Serviço exposto à internet sem querer"),
+  ("AWS-NET-01", "resource \"aws_lb\" \"pagamentos\" { internal = false } # LB público: contorna o API Gateway", "resource \"aws_lb\" \"pagamentos\" { internal = true } # só o API Gateway (VPC Link) alcança o serviço"),
+  "Mudança de conta/landing zone ou de provedor.", "Aplica-se a serviços na AWS."),
+ ("12", "observabilidade", "Observabilidade", "OBS",
+  "Sem log estruturado, métricas corretas e trace propagado, investigar incidente vira adivinhação. Os combinados cobrem log sem dado sensível, nível coerente, MDC, cardinalidade, Counter vs Gauge e traceparent.",
+  ("Logs em texto livre", "Correlação manual entre serviços e vazamento de PII"),
+  ("OBS-LOG-01", "log.info(\"login {} senha {}\", email, senha); // dado sensível em log", "log.info(\"login iniciado usuarioId={}\", usuarioId);"),
+  "Troca de stack de observabilidade.", None),
+ ("13", "seguranca", "Segurança de aplicação", "SEG",
