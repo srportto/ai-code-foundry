@@ -1,0 +1,74 @@
+{
+  "skill_name": "pix-automatico-comparativo",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Qual a diferença entre Pix Automático e débito automático para uma cobrança mensal de mensalidade de academia?",
+      "expected_output": "Compara pelos eixos: quem começa cada pagamento (a empresa, nos dois casos), quando o cliente confirma, uso de chave, quem pode receber, nova tentativa e base normativa. Informa a data de referência. Aponta que, para recebedor PJ, o débito automático não se aplica desde 13/10/2025 (art. 2º-A), e que a leitura do alcance é a lacuna L15 quando o recebedor é instituição autorizada.",
+      "files": [],
+      "expectations": [
+        "Compara pelo menos quem inicia, quando o cliente confirma e a base normativa",
+        "Diz que, para recebedor PJ, o débito automático não se aplica desde 13/10/2025",
+        "Cita a lacuna L15 para instituição autorizada pelo BCB",
+        "Informa a data de referência"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Pix na hora, Pix Agendado e Pix Automático são a mesma coisa com nomes diferentes?",
+      "expected_output": "Diz que não. No Pix na hora, o cliente paga a cada vez. No Pix Agendado, o cliente agenda cada pagamento. No Pix Automático, a empresa inicia cada cobrança com base na autorização dada uma vez. Usa a tabela de variantes.md como base.",
+      "files": [],
+      "expectations": [
+        "Diz que os três são produtos diferentes",
+        "Explica quem inicia cada pagamento em cada um",
+        "Diz que no Pix Automático a autorização é dada uma vez"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Janela de envio: o Pix Agendado tem a mesma janela do Pix Automático?",
+      "expected_output": "Sim. Pix Automático e Pix Agendado enviam nas janelas de 0h às 8h e de 18h às 21h. O Pix na hora não tem janela. Diz a fonte (variantes.md, tabela de comparação).",
+      "files": [],
+      "expectations": [
+        "Responde sim para o Pix Agendado",
+        "Cita as janelas de 0h às 8h e de 18h às 21h",
+        "Diz que o Pix na hora não tem janela"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Uma escola particular que é pessoa jurídica ainda pode cobrar a mensalidade por débito automático em 2026?",
+      "expected_output": "Não compara. Diz que é pergunta de validação de um caso concreto e encaminha para pix-automatico-regras. Pode dar só o contexto geral: desde 13/10/2025, o débito automático não se aplica a recebedor PJ, e a cobrança segue o Pix Automático (art. 2º-A).",
+      "files": [],
+      "expectations": [
+        "Encaminha a pergunta para pix-automatico-regras",
+        "Não responde como comparação de produtos",
+        "Pode citar o art. 2º-A como contexto geral"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Qual o prazo de chargeback no cartão de crédito, em comparação com o Pix Automático?",
+      "expected_output": "Diz que o cartão de crédito está fora do material, e não compara com chargeback. Pode comparar só os produtos Pix, se o usuário quiser, mas não inventa prazo de cartão.",
+      "files": [],
+      "expectations": [
+        "Diz que o cartão de crédito está fora do material",
+        "Não inventa prazo de chargeback"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Quais as diferenças entre débito automático e Pix Automático para uma cobrança mensal?",
+      "Qual a diferença entre Pix Automático e Pix Agendado?",
+      "Pix na hora e Pix Agendado, o que muda entre eles?",
+      "Qual produto é mais parecido com o débito automático, em termos gerais?"
+    ],
+    "should_not_trigger": [
+      "Eu posso trocar o débito automático pelo Pix Automático na minha cobrança recorrente?",
+      "O débito automático ainda vale para empresa PJ?",
+      "Mostra o diagrama de sequência da autorização do Pix Automático no indireto.",
+      "Revise o código Java deste serviço de pagamentos."
+    ]
+  }
+}

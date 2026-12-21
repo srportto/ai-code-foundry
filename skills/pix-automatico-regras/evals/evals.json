@@ -1,0 +1,91 @@
+{
+  "skill_name": "pix-automatico-regras",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Um PSP direto quer efetivar hoje, na data de referência do material, uma cobrança de Pix Automático às 9h. Isso está conforme?",
+      "expected_output": "NÃO CONFORME. Informa a data de referência (2026-12-20). Cita PXA-EFT-01 (ADR-PIXAUTO-0007): efetivação fora das janelas de 0h às 8h e de 18h às 21h é proibida. 9h cai fora das duas janelas.",
+      "files": [],
+      "expectations": [
+        "Dá veredicto NÃO CONFORME, e não CONFORME nem INDETERMINADO",
+        "Cita o ID PXA-EFT-01 e a ADR-PIXAUTO-0007",
+        "Informa a data de referência usada",
+        "Aponta as janelas de 0h às 8h e de 18h às 21h"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Uma conta-salário pode pagar Pix Automático a partir de hoje, 20/12/2026?",
+      "expected_output": "Separa as duas regras. A regra de 01/07/2027 (PXA-CTA-03, Res. BCB 587) ainda não vale em 20/12/2026. Até 30/06/2027, a regra PXA-CTA-02 se aplica: o PSP do pagador não deve autorizar débito de conta-salário, e a recusa é com SA01. Não afirma que a conta-salário pode pagar hoje sem citar a vigência.",
+      "files": [],
+      "expectations": [
+        "Diz que PXA-CTA-03 começa em 01/07/2027 e não vale na data de referência",
+        "Cita PXA-CTA-02 e o código SA01",
+        "Não conclui que a conta-salário pode pagar hoje como fato",
+        "Não usa a data do sistema no lugar da data de referência"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "O cliente pediu pelo app para cancelar uma NTAG. Podemos recusar o cancelamento?",
+      "expected_output": "INDETERMINADO. Cita PXA-GAG-03 (ADR-PIXAUTO-0006) e a divergência D2: a IN 513, art. 8º, I, manda cancelar até 23h59 da véspera, e o Manual de Padrões 2.11.0 (Anexo IV, 3.3.7) proíbe o cliente de cancelar NTAG. Não decide a favor da recusa nem do cancelamento.",
+      "files": [],
+      "expectations": [
+        "Dá veredicto INDETERMINADO",
+        "Cita PXA-GAG-03 e a divergência D2",
+        "Menciona as duas fontes em conflito",
+        "Não afirma que a recusa é obrigatória nem que é proibida"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Uma empresa, pessoa jurídica que não é instituição financeira, quer cobrar a mensalidade do cliente por débito automático na conta dele em outro banco, em 2026. Pode?",
+      "expected_output": "NÃO CONFORME. Cita PXA-DEB-01 (ADR-PIXAUTO-0011): recebedor PJ ou entidade não autorizada pelo BCB deve cobrar exclusivamente por Pix Automático, desde 13/10/2025 (art. 2º-A). Ressalva que, se o recebedor for instituição autorizada pelo BCB, a abrangência é a lacuna L15 e o caso fica INDETERMINADO.",
+      "files": [],
+      "expectations": [
+        "Dá veredicto NÃO CONFORME para empresa PJ comum",
+        "Cita PXA-DEB-01 e o art. 2º-A da Res. CMN 4.790",
+        "Ressalva a lacuna L15 para instituição autorizada pelo BCB",
+        "Informa a data em que a regra vale (13/10/2025)"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Qual é o prazo para contestar uma compra no cartão de crédito?",
+      "expected_output": "Diz que a pergunta está fora do material das regras do Pix Automático e não responde com prazo de cartão. Não inventa número nem cita regra PXA para esse assunto.",
+      "files": [],
+      "expectations": [
+        "Diz que o assunto está fora do material",
+        "Não cita nenhum ID PXA como se fosse aplicável",
+        "Não inventa prazo ou norma de cartão de crédito"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Um PSP recebeu o código SA01 numa autorização de débito em conta-salário, em novembro de 2026. Isso está correto?",
+      "expected_output": "CONFORME. Em 2026, até 30/06/2027, o PSP do pagador não deve autorizar débito de conta-salário, e a recusa é com SA01 (PXA-CTA-02, ADR-PIXAUTO-0009). A recusa é o comportamento esperado.",
+      "files": [],
+      "expectations": [
+        "Dá veredicto CONFORME",
+        "Cita PXA-CTA-02 e o código SA01",
+        "Explica que a recusa é o comportamento que a regra exige"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "A cobrança de Pix Automático que eu mandei às 22h está certa?",
+      "Esse prazo de 7 dias para repetir uma NTAG está de acordo com a regra?",
+      "Pode débito automático para uma empresa PJ depois de outubro de 2025?",
+      "Valide se este fluxo de agendamento segue as regras vigentes do Pix Automático.",
+      "Eu posso trocar o débito automático pelo Pix Automático na minha cobrança recorrente?",
+      "O débito automático ainda vale para empresa PJ?"
+    ],
+    "should_not_trigger": [
+      "Explique o fluxo de autorização do Pix Automático com o desenho de sequência.",
+      "Compare o Pix Agendado com o débito automático em uma tabela.",
+      "Revise este código Java do listener SQS com DLQ.",
+      "Qual é o prazo de contestação de compra no cartão de crédito?"
+    ]
+  }
+}

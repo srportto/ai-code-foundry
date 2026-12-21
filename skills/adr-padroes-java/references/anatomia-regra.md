@@ -26,6 +26,10 @@ relatórios); uma citação sem definição falha a validação.
 (`OPT`, `HTTP`, `SQS`), número de dois dígitos. O ID publicado nunca muda de significado nem é reutilizado;
 regra descontinuada mantém o ID com "descontinuada" na coluna `Regra` e aponta a substituta.
 
+O prefixo `PXA` está reservado às regras regulatórias do Pix Automático. Ele não é um dos 16 prefixos de código e
+não entra nesta tabela. Essas regras são definidas somente nas ADRs de `docs/ADRsPixauto/`, e a cópia embutida em
+`skills/pix-automatico-regras/assets/` é só leitura. Ver a seção "Regras regulatórias (PXA)".
+
 | Prefixo | Assunto da ADR | Prefixo | Assunto da ADR |
 |---|---|---|---|
 | `QCJ` | 01 Qualidade de código | `JVM` | 09 Runtime JVM em container |
@@ -40,6 +44,19 @@ regra descontinuada mantém o ID com "descontinuada" na coluna `Regra` e aponta 
 O prefixo liga a regra ao assunto; o **número** da ADR no projeto alvo é outro (o índice `docs/ADRs/README.md`
 do alvo faz a correspondência). Uma regra entra no assunto do **risco** que ela previne: "ack após efeito" é
 `MSG`, mesmo aparecendo no checklist de resiliência.
+
+## Regras regulatórias (PXA)
+
+Regra de norma do Pix Automático usa outra anatomia, com 11 colunas, nesta ordem: `ID`, `Regra`, `Nível`,
+`Severidade`, `Ajustável`, `Variante`, `Vigência`, `Fonte normativa`, `Como detectar`, `Não é violação` e
+`Explicação`. O validador (`scripts/validar.py`) confere a ordem, os níveis e a vigência.
+
+- `Nível` segue a mesma escala: `DEVE`/`NÃO DEVE` com `Crítico`; `DEVERIA`/`NÃO DEVERIA` com `Importante`;
+  `RECOMENDADO` com `Menor`.
+- `Ajustável: não` vale para norma fechada. `Ajustável: sim` vale para interpretação ou divergência, e a fonte
+  precisa citar `D*` ou `L*`.
+- `Vigência` tem uma destas formas: `desde AAAA-MM-DD`, `a partir de AAAA-MM-DD` ou `AAAA-MM-DD a AAAA-MM-DD`.
+- `Explicação` é um link `[ver](...)` para a seção da documentação que explica a regra.
 
 ## Colunas
 

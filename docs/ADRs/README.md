@@ -14,3 +14,4 @@ Decisões do próprio repositório. Template único: [0000-template.md](0000-tem
 | [ADR-0008](0008-adrs-de-time.md) | ADRs de time derivadas do registro de regras | decisão | Aceita |
 | [ADR-0009](0009-sem-skills-de-workflow.md) | Remover as skills de workflow (/foundry:*) | decisão | Aceita |
 | [ADR-0010](0010-adrs-de-time-embutidas-no-review.md) | ADRs de time embutidas na skill de code review | decisão | Aceita |
+| [ADR-0011](0011-conhecimento-pix-automatico-embutido.md) | Conhecimento do Pix Automático embutido no plugin | decisão | Aceita |
