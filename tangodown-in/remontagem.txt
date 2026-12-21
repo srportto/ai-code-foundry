@@ -1,19 +1,23 @@
 """
 ==========================================================================================
- REMONTAGEM DO REPOSITÓRIO ai-code-foundry A PARTIR DE tangodown-in/
+ REMONTAGEM DOS AGENTS E SKILLS DO PIX AUTOMÁTICO A PARTIR DE tangodown-in/
 ==========================================================================================
 
 O QUE HÁ NESTA PASTA
 --------------------
-- parte-001-de-024.txt ... parte-024-de-024.txt
-  O repositório completo (os 502 arquivos versionados no git, 2.273.067 bytes, branch
-  feature-inicio, commit 237cecc) serializado em texto puro e dividido em 24 partes de no
-  máximo 100 kB (100.000 bytes) cada.
+- parte-001-de-008.txt ... parte-008-de-008.txt
+  Os arquivos do Pix Automático versionados no commit 8354b8b (branch feature-pix-explorer):
+  o agent validador-pix-automatico e as skills pix-automatico-regras, pix-automatico-fluxos
+  e pix-automatico-comparativo (com as cópias embutidas em assets/). Serializados em texto
+  puro e divididos em partes de no máximo 100 kB (100.000 bytes) cada.
 - remontagem.txt (este arquivo)
   Explica o formato e TAMBÉM é um script Python executável que faz a remontagem.
 
-Não fazem parte do conteúdo: a pasta tangodown-in/ (esta), a pasta .git/ (histórico) e
-os arquivos ignorados pelo .gitignore.
+ESCOPO
+------
+Só estes 76 arquivos entram na remontagem. O restante do repositório (outras skills,
+outros agents, a pasta docs/ e os scripts) não está nesta pasta. A lista completa está ao
+final deste arquivo, em LISTA_ARQUIVOS.
 
 RESULTADO ESPERADO
 ------------------
@@ -21,21 +25,8 @@ A remontagem DEVE criar uma pasta NOVA na RAIZ do repositório, chamada:
 
     tangodown-out/
 
-e dentro dela recriar o repositório completo, com a mesma estrutura de pastas e o
-mesmo conteúdo byte a byte de cada arquivo (exceto a pasta tangodown-in, que não é
-copiada). Nada fora de tangodown-out/ é alterado.
-
-Estrutura final:
-
-    <raiz>/
-    ├── tangodown-in/        <- partes + este arquivo (entrada)
-    └── tangodown-out/       <- repositório remontado (saída)
-        ├── AGENTS.md
-        ├── CLAUDE.md
-        ├── README.md
-        ├── agents/ ...
-        ├── skills/ ...
-        └── ...
+e dentro dela recriar exatamente estes 76 arquivos, com as mesmas pastas e o mesmo
+conteúdo byte a byte. Nada fora de tangodown-out/ é alterado.
 
 COMO REMONTAR (AUTOMÁTICO) — recomendado
 ----------------------------------------
@@ -44,59 +35,124 @@ Requer Python 3.8+. A partir da raiz (a pasta que contém tangodown-in/):
     python tangodown-in/remontagem.txt
 
 O script:
-  1. confere que as 24 partes existem e que a numeração "PARTE i/24" está correta;
-  2. confere o sha256 de cada parte (tabela abaixo);
+  1. confere que as 8 partes existem e que a numeração "PARTE i/8" está correta;
+  2. confere o sha256 de cada parte (lista SHA_PARTES, no fim deste arquivo);
   3. concatena as partes em ordem e recria cada arquivo dentro de <raiz>/tangodown-out/;
-  4. confere tamanho e sha256 de cada arquivo recriado e o total de arquivos (502).
+  4. confere tamanho e sha256 de cada arquivo recriado e o total de arquivos (76).
 
 Se tangodown-out/ já existir e não estiver vazia, o script para sem alterar nada
 (apague-a ou renomeie-a antes de rodar de novo).
 
-Opcional, para voltar a ter um repositório git:
-
-    cd tangodown-out
-    git init
-    git add -A
-    git commit -m "Remontagem a partir de tangodown-in"
-
-Observação: os arquivos saem com quebra de linha LF (como estão guardados no git). No
-Windows com core.autocrlf=true, o git converte para CRLF no checkout; isso é esperado.
+Os arquivos saem com quebra de linha LF (como estão no git). No Windows com
+core.autocrlf=true, o git converte para CRLF no checkout; isso é esperado.
 
 COMO REMONTAR (MANUAL) — formato das partes
 -------------------------------------------
 1. Cada parte começa com UMA linha de controle, que deve ser descartada:
        #@@TANGODOWN PARTE <i>/<total>
-2. Remova essa primeira linha de cada parte e concatene o restante, em ordem numérica
-   (001, 002, ..., 024), SEM adicionar nem remover nenhum byte. Um arquivo do
-   repositório pode começar numa parte e terminar na seguinte; por isso a concatenação
-   vem antes da leitura.
+2. Remova essa primeira linha de cada parte e concatene o restante, em ordem numérica,
+   SEM adicionar nem remover nenhum byte. Um arquivo pode começar numa parte e terminar
+   na seguinte; por isso a concatenação vem antes da leitura.
 3. O fluxo concatenado tem esta forma:
 
-       #@@TANGODOWN INICIO arquivos=502 bytes=2273067
+       #@@TANGODOWN INICIO arquivos=76 bytes=772871
        #@@TANGODOWN ARQUIVO caminho="<caminho/relativo>" bytes=<n> sha256=<hash> codificacao=texto quebra_final=<sim|nao>
        <conteúdo do arquivo, linha a linha>
        #@@TANGODOWN FIM
-       #@@TANGODOWN ARQUIVO caminho="..." ...
        ...
-       #@@TANGODOWN FIM
        #@@TANGODOWN TERMINO
 
 4. Para cada bloco ARQUIVO ... FIM:
    - crie <raiz>/tangodown-out/<caminho> (com as pastas intermediárias);
    - o conteúdo são as linhas entre o cabeçalho e a linha "#@@TANGODOWN FIM";
-   - se quebra_final=nao, remova a ÚLTIMA quebra de linha (\\n) desse conteúdo (ela
-     foi acrescentada só para o marcador FIM começar numa linha própria);
-   - se codificacao=base64 (não ocorre nesta geração, mas o formato admite), decodifique
-     o conteúdo de base64 antes de gravar;
-   - grave em UTF-8, sem BOM, com quebras LF, e confira: o tamanho deve ser igual a
-     "bytes" e o sha256 igual a "sha256".
-   Nenhum arquivo do repositório contém linhas começando com "#@@TANGODOWN", então o
-   marcador é inequívoco.
+   - se quebra_final=nao, remova a ÚLTIMA quebra de linha (\n) desse conteúdo;
+   - se codificacao=base64, decodifique o conteúdo de base64 antes de gravar;
+   - grave em UTF-8, sem BOM, com quebras LF, e confira o tamanho (bytes) e o sha256.
+   Nenhum arquivo do repositório contém linhas começando com "#@@TANGODOWN".
 
-SHA-256 DE CADA PARTE
----------------------
-Está na lista SHA_PARTES, no fim deste arquivo, calculado sobre o conteúdo SEM a
-primeira linha de controle. O sha256 do fluxo concatenado está em SHA_FLUXO.
+SHA-256
+-------
+Os hashes das partes estão em SHA_PARTES (calculados sobre o conteúdo SEM a primeira
+linha de controle) e o do fluxo concatenado em SHA_FLUXO.
+
+LISTA_ARQUIVOS
+--------------
+  - agents/validador-pix-automatico.md
+  - skills/pix-automatico-comparativo/SKILL.md
+  - skills/pix-automatico-comparativo/evals/evals.json
+  - skills/pix-automatico-comparativo/references/eixos-comparacao.md
+  - skills/pix-automatico-fluxos/SKILL.md
+  - skills/pix-automatico-fluxos/evals/evals.json
+  - skills/pix-automatico-fluxos/references/glossario.md
+  - skills/pix-automatico-fluxos/references/mapa-fluxos.md
+  - skills/pix-automatico-regras/SKILL.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0001-fonte-unica-data-referencia-vigencia.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0002-variantes-caminho-do-dinheiro.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0003-autorizacao.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0004-gestao-da-autorizacao.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0005-agendamento.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0006-gestao-do-agendamento.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0007-efetivacao-novas-tentativas.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0008-devolucao-e-med.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0009-limites-prazos-contas.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0010-comunicacoes-ao-cliente.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0011-debito-automatico-pix-automatico.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/README.md
+  - skills/pix-automatico-regras/assets/adrs-pixauto/checklist-validacao.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/codigos-de-erro.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/como-atualizar.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/comunicacoes-ao-cliente.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/debito-automatico.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/divergencias-e-lacunas.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/identificadores.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/limites.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/mensagens-e-campos.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/prazos.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/tipos-de-conta.md
+  - skills/pix-automatico-regras/assets/documentacao/00-referencias/variantes.md
+  - skills/pix-automatico-regras/assets/documentacao/01-autorizacao/README.md
+  - skills/pix-automatico-regras/assets/documentacao/01-autorizacao/direto-jornada-01.md
+  - skills/pix-automatico-regras/assets/documentacao/01-autorizacao/direto-jornada-02.md
+  - skills/pix-automatico-regras/assets/documentacao/01-autorizacao/direto-jornada-03.md
+  - skills/pix-automatico-regras/assets/documentacao/01-autorizacao/direto-jornada-04.md
+  - skills/pix-automatico-regras/assets/documentacao/01-autorizacao/indireto.md
+  - skills/pix-automatico-regras/assets/documentacao/01-autorizacao/open-finance.md
+  - skills/pix-automatico-regras/assets/documentacao/01-entidades-e-fluxos.md
+  - skills/pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/README.md
+  - skills/pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/direto.md
+  - skills/pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/indireto.md
+  - skills/pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/open-finance.md
+  - skills/pix-automatico-regras/assets/documentacao/03-agendamento/README.md
+  - skills/pix-automatico-regras/assets/documentacao/03-agendamento/direto.md
+  - skills/pix-automatico-regras/assets/documentacao/03-agendamento/indireto.md
+  - skills/pix-automatico-regras/assets/documentacao/03-agendamento/open-finance.md
+  - skills/pix-automatico-regras/assets/documentacao/04-gestao-agendamento/README.md
+  - skills/pix-automatico-regras/assets/documentacao/04-gestao-agendamento/direto.md
+  - skills/pix-automatico-regras/assets/documentacao/04-gestao-agendamento/indireto.md
+  - skills/pix-automatico-regras/assets/documentacao/04-gestao-agendamento/open-finance.md
+  - skills/pix-automatico-regras/assets/documentacao/05-efetivacao/README.md
+  - skills/pix-automatico-regras/assets/documentacao/05-efetivacao/devolucao-e-med.md
+  - skills/pix-automatico-regras/assets/documentacao/05-efetivacao/direto.md
+  - skills/pix-automatico-regras/assets/documentacao/05-efetivacao/indireto.md
+  - skills/pix-automatico-regras/assets/documentacao/05-efetivacao/open-finance.md
+  - skills/pix-automatico-regras/assets/documentacao/README.md
+  - skills/pix-automatico-regras/assets/normas/01-manual-de-uso-da-marca/README.md
+  - skills/pix-automatico-regras/assets/normas/02-manual-de-padroes-para-iniciacao-do-pix/README.md
+  - skills/pix-automatico-regras/assets/normas/03-manual-de-fluxos-do-processo-de-efetivacao-do-pix/README.md
+  - skills/pix-automatico-regras/assets/normas/04-requisitos-minimos-para-a-experiencia-do-usuario/README.md
+  - skills/pix-automatico-regras/assets/normas/05-manual-de-redes-do-sfn/README.md
+  - skills/pix-automatico-regras/assets/normas/06-manual-de-seguranca-do-sfn/README.md
+  - skills/pix-automatico-regras/assets/normas/07-catalogo-de-servicos-do-sfn/README.md
+  - skills/pix-automatico-regras/assets/normas/08-manual-das-interfaces-de-comunicacao/README.md
+  - skills/pix-automatico-regras/assets/normas/09-manual-de-tempos-do-pix/README.md
+  - skills/pix-automatico-regras/assets/normas/10-manual-operacional-do-dict/README.md
+  - skills/pix-automatico-regras/assets/normas/11-manual-de-resolucao-de-disputas/README.md
+  - skills/pix-automatico-regras/assets/normas/12-manual-de-penalidades/README.md
+  - skills/pix-automatico-regras/assets/normas/13-debito-automatico/README.md
+  - skills/pix-automatico-regras/assets/normas/README.md
+  - skills/pix-automatico-regras/evals/evals.json
+  - skills/pix-automatico-regras/references/matriz-validacao.md
+  - skills/pix-automatico-regras/references/vigencia-e-atualizacao.md
 """
 # --- daqui para baixo: script de remontagem (python tangodown-in/remontagem.txt) ---
 import hashlib
@@ -105,10 +161,10 @@ import sys
 from pathlib import Path
 
 MARCA = "#@@TANGODOWN"
-TOTAL_PARTES = 24
-TOTAL_ARQUIVOS = 502
-TOTAL_BYTES = 2273067
-SHA_FLUXO = "4407cda972a9691680401e02c81dab7a3d0bf0addea53f34c8639230a500bfb7"
+TOTAL_PARTES = 8
+TOTAL_ARQUIVOS = 76
+TOTAL_BYTES = 772871
+SHA_FLUXO = "1aa7037414a0b48ad8023222c1b7e8865c5d482d736f9665cdcb448ce6239df1"
 
 ENTRADA = Path(__file__).resolve().parent
 RAIZ = ENTRADA.parent
@@ -179,30 +235,14 @@ def remontar(fluxo: bytes) -> None:
 
 
 SHA_PARTES = [
-    "51e9dc0dea22878334dfb8a1df767c9525912d72bd463236274be71158a768c4",  # parte-001-de-024.txt
-    "bf50528f317328e23da84a46938410983daa307f9f146e0378f234938e4fda25",  # parte-002-de-024.txt
-    "7cfe95949f6a521aae1967910b195283ebe1d98fb2cd7c9f9303f02503883da6",  # parte-003-de-024.txt
-    "60c27e0e4b356f17310f5c20edeeb39fd9cac4176355dd22a2beac605586a653",  # parte-004-de-024.txt
-    "b02f9ba7d2d2fa53404c85021b9a364dcbf421aabf40ff8aa4f01f07cc1bdc23",  # parte-005-de-024.txt
-    "d50d7fbd1d7b8ca0d2027eb503c9d45cfe7862396a66625c76e212d7ffbcb62b",  # parte-006-de-024.txt
-    "73d39d7b3514b1080dc0c8b4c4f4913d30447414ea504ceee3c97807830c28dd",  # parte-007-de-024.txt
-    "8d114ab61c1f7e92ecd2be080a47d62d270e39a9fa7ac2eee2ba4b7bdf8db193",  # parte-008-de-024.txt
-    "136fb3ab5771f8a1857f91d55c855088ba9b53b609f82eb89c26879f1042bc26",  # parte-009-de-024.txt
-    "1992a4602dd61c0d2ab05a7a89a622058a2aeaed459fc34fbe218c0fc01ed74a",  # parte-010-de-024.txt
-    "5c48032ec350ba9f312025a87bd383359f229c488b4443857c9731de454f0ea9",  # parte-011-de-024.txt
-    "8e8872f13fb1f3b5e82fe16d7b0689e36a300549574a2fda10cf17000160a075",  # parte-012-de-024.txt
-    "2f1b118fd7fe679fd20836eca59d4ec8995e0c2e1d7280ee155d8dd342213088",  # parte-013-de-024.txt
-    "32f8d9d12f3ab0cf70299f6cc0f000f2ea8f433519768177b7a00ee262fad77d",  # parte-014-de-024.txt
-    "a32de3efbd99beae8e4b11f16cba01b5b41458accc0497d69c0c3e38b1e43488",  # parte-015-de-024.txt
-    "2e92fc19dc2efb3ce9688f66abeabad869fd93741a8aefc65ca697b7aa3303c4",  # parte-016-de-024.txt
-    "1012d8158685538fdd2a0bf9701008566445b580eb008e635293847ca2bc1a8b",  # parte-017-de-024.txt
-    "6cd47ff7df4b0d492453b82db22950424c8f39fd510bb63ad86ac04aad344c0b",  # parte-018-de-024.txt
-    "416c26ed902d52dc90261c00e2e33eec8d6c9d2711073d783e00532f2aced42a",  # parte-019-de-024.txt
-    "6f7581bce14b3fba34c32e32a9a0551118e54ff5b1a312a25ffe27eee74efe49",  # parte-020-de-024.txt
-    "4a6fb5270e75247be55b16c0099cbcbb3030b6386c7e108866b6a651ac66f4df",  # parte-021-de-024.txt
-    "995cfbd0c43061cf0908afe07c08ab903f4d8360556f3c492bcd6b278eea5d73",  # parte-022-de-024.txt
-    "77948d843fc5480ce1843eb59b0aae418352835b9363c9a5f8e6f777ce50be0b",  # parte-023-de-024.txt
-    "6d21a12e28bb28c4d29abd22efbb79c897f845afc99c20b1a0b58dd65405b5d4",  # parte-024-de-024.txt
+    "fe871c1ec30081429aa27461b3b677426f80bb396a332aae41b5361ccd50c88f",  # parte-001-de-008.txt
+    "58610fa1a7cc81436df7744d32fa0d54c2cf01036dc8f1b161b2b79f4fa51fb5",  # parte-002-de-008.txt
+    "7dd672c8a5265c99e5cf64927fb5058f29be1885633b63f7ba91052bbf4b5b68",  # parte-003-de-008.txt
+    "cf83daaf85aadb4f126b42e310d297ec206e5fa6b2b546b923de83ce445014f0",  # parte-004-de-008.txt
+    "c155703a2926f3f090526d60dd1f149e54d0704adc5d7d63d431cef80ce07dc7",  # parte-005-de-008.txt
+    "75fd7a1eac4aa38faf5db920b9ce672828e4e79b4fc5b076c45e24eeb2661828",  # parte-006-de-008.txt
+    "e5b03f52c99eb14e54423171cd4a65c7cf7070ea0ddc761de0abc86c35d8c6b0",  # parte-007-de-008.txt
+    "8f245af0fba8552413eda13c3df0b0e1b57bdad8ba5b07ccd1506920a04c5bf5",  # parte-008-de-008.txt
 ]
 
 if __name__ == "__main__":

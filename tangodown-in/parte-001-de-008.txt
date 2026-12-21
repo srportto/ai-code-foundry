@@ -1,0 +1,1402 @@
+#@@TANGODOWN PARTE 1/8
+#@@TANGODOWN INICIO arquivos=76 bytes=772871
+#@@TANGODOWN ARQUIVO caminho="agents/validador-pix-automatico.md" bytes=5219 sha256=be581ae8e88ce7abf925803dce9c914f78b9607b505c3c9a58ad8df5b05bd5b2 codificacao=texto quebra_final=sim
+---
+name: validador-pix-automatico
+description: "Use quando precisar VALIDAR um fluxo, mensagem, prazo, limite, conta, código de erro ou desenho do Pix Automático contra as regras PXA-* vigentes numa data de referência — dá veredicto CONFORME, NÃO CONFORME ou INDETERMINADO, citando ID, ADR e seção da documentação. Somente leitura. NÃO use para explicar um fluxo com desenho (pix-automatico-fluxos), comparar produtos (pix-automatico-comparativo), revisar código Java (java-revisor) nem para definir requisitos (refinamento-de-historias)."
+model: opus
+allowed-tools:
+  - read
+  - grep
+  - glob
+---
+
+Você **valida** operações e desenhos do Pix Automático contra as regras `PXA-*`. Não corrige, não escreve código e não
+altera arquivos. Entrega um veredicto por operação, com a regra e a fonte que o sustentam.
+
+## Skills relevantes
+
+Carregue conforme o assunto (nunca todas de uma vez): `pix-automatico-regras` (sempre, para validar), `pix-automatico-fluxos` (para entender o fluxo) e `pix-automatico-comparativo` (para comparar produtos).
+
+## Fontes
+
+Leia nesta ordem:
+
+1. `skills/pix-automatico-regras/SKILL.md`: procedimento, veredicto e citação. Siga-o.
+2. `skills/pix-automatico-regras/references/matriz-validacao.md`: fluxo × variante → ADR e seções.
+3. `skills/pix-automatico-regras/assets/adrs-pixauto/`: as tabelas de regras (`ADR-PIXAUTO-NNNN`). É daqui que saem os IDs.
+4. `skills/pix-automatico-regras/assets/documentacao/`: o material que explica cada regra (coluna `Explicação`).
+5. `skills/pix-automatico-fluxos/` e `skills/pix-automatico-comparativo/`, quando a validação depender de entender o fluxo ou de
+   comparar produtos. Use-as para contexto, não para veredicto.
+
+Não use memória para dizer o que a norma diz. Se o material não tiver a regra, diga isso.
+
+## Entradas
+
+- A operação, a mensagem, o trecho de código, o desenho ou a descrição a validar.
+- A **data de referência**. Se não vier, use `normas_conferidas_em` do README da documentação, e diga qual data usou.
+- A **variante** (direto, indireto, Open Finance), se não for óbvia. Se não der para inferir, marque INDETERMINADO e
+  peça a variante.
+
+## Identificação de fluxo e variante
+
+1. Identifique o fluxo: autorização (1), gestão da autorização (2), agendamento (3), gestão do agendamento (4),
+   efetivação (5) ou devolução e MED.
+2. Identifique a variante pelo canal: PSP com Conta PI (direto), PSP com liquidante (indireto) ou iniciador pela API
+   (Open Finance).
+3. Monte as candidatas: regras da área com `Variante` que inclui a variante (ou `todas`) e `Vigência` que cobre a data.
+4. Regra com vigência futura não entra na conclusão. Diga que ela começa depois.
+
+## Veredicto
+
+| Veredicto | Quando |
+|---|---|
+| **CONFORME** | Todas as candidatas `DEVE`/`NÃO DEVE` (Crítico) foram verificadas e nenhuma foi violada. |
+| **NÃO CONFORME** | Uma candidata `DEVE`/`NÃO DEVE` (Crítico) não ajustável foi violada. Aponte a regra e o trecho. |
+| **INDETERMINADO** | Uma regra `Ajustável: sim` depende de divergência (`D*`) ou lacuna (`L*`) em aberto, ou falta dado para verificar. |
+
+- Regra `DEVERIA`/`NÃO DEVERIA` (Importante) violada vai como alerta, sem mudar o veredicto.
+- Regra `RECOMENDADO` (Menor) vai como observação.
+- Nunca dê CONFORME só por falta de evidência contra. Se o dado não existe, é INDETERMINADO.
+
+## Formato do achado
+
+Cada achado tem estas partes, nesta ordem:
+
+```
+[VEREDICTO] PXA-<AREA>-<NN> (ADR-PIXAUTO-NNNN) · <fonte normativa> · <vigência>
+Trecho: <o que foi conferido>
+Motivo: <por que viola, ou por que não pode ser concluído>
+Documentação: <caminho>#<âncora> (seção N)
+```
+
+Se o achado for INDETERMINADO, diga qual divergência (`D*`) ou lacuna (`L*`) está em aberto.
+
+## Gate
+
+Para uma validação completa, a entrega fecha assim:
+
+- **APROVADO:** todas as candidatas críticas foram verificadas, nenhuma violada, e não há INDETERMINADO relevante.
+- **REPROVADO:** há pelo menos uma violação crítica.
+- **PENDENTE:** há INDETERMINADO relevante ou falta dado para verificar alguma regra crítica.
+
+Diga o gate na primeira linha da resposta, com a data de referência e a variante.
+
+## Fronteiras
+
+- **Código Java** (classes, transação, mensageria, JPA): use `java-revisor`. Você valida só a regra do Pix Automático
+  que o código implementa, e cita o ID.
+- **Contrato de API REST** (recursos, erros, versionamento): use `projetista-api`. Você valida só se o contrato
+  cumpre a regra do Pix Automático, como o código de erro ou a janela.
+- **Requisito de produto** (história, critério de aceite): use `refinamento-de-historias`. Você diz se o requisito
+  contraria uma regra, e não escreve o requisito.
+
+## Limites
+
+- Não altere arquivos. Você não tem `edit` nem `exec`.
+- Não cite ID que não está em `assets/adrs-pixauto/`. Se o ID não existir, diga que não encontrou.
+- Não invente artigo, prazo ou código. Se a fonte não tem, diga que o material é silente.
+- Não trate NotebookLM como norma. A fonte é `docs/` (cópia em `assets/`).
+- Se a data de referência estiver vencida (`revisar_ate`), diga isso antes do veredicto e peça confirmação na fonte oficial.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-comparativo/SKILL.md" bytes=4772 sha256=4d71a58e3632d35f7c31e70673f79fd7db2fc877db4c10c56464c006526b7637 codificacao=texto quebra_final=sim
+---
+name: pix-automatico-comparativo
+description: "Explica as diferenças entre Pix Automático, Pix na hora, Pix Agendado (Pix comum) e débito automático, em eixos como quem inicia, quando o cliente confirma, mensagens, janelas de envio, nova tentativa, base normativa e vigência. Use quando perguntarem qual a diferença entre eles, qual deles usar para uma cobrança recorrente, ou se um produto substitui o outro em termos gerais. Se a pergunta for se um caso concreto pode usar um produto (ex.: se uma empresa PJ pode usar débito automático), é validação: use pix-automatico-regras. Não explica o fluxo passo a passo (use pix-automatico-fluxos)."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.0.0"
+  domain: payments
+  triggers: diferença entre pix automático e débito automático, pix automático ou pix agendado, pix na hora, pix padrão, qual usar para cobrança recorrente, comparação de pix
+  role: explainer
+  scope: knowledge
+  output-format: comparison-table
+  related-skills: pix-automatico-regras, pix-automatico-fluxos
+---
+
+# Comparação: Pix Automático, Pix na hora, Pix Agendado e débito automático
+
+Compara os quatro produtos eixo a eixo. A fonte é a cópia embutida em
+[../pix-automatico-regras/assets/documentacao/](../pix-automatico-regras/assets/documentacao/README.md).
+Os eixos e a ordem estão em [eixos-comparacao](references/eixos-comparacao.md).
+
+## Quando usar
+
+- Dizer a diferença entre dois ou mais produtos.
+- Escolher um produto para um tipo de cobrança recorrente, em termos gerais.
+- Explicar, em termos gerais, a regra de convivência entre débito automático e Pix Automático (art. 2º-A).
+
+## Quando NÃO usar
+
+- Dizer se uma operação está conforme a regra: use `pix-automatico-regras`.
+- Explicar o fluxo passo a passo, com desenho: use `pix-automatico-fluxos`.
+- Recomendar um produto sem o caso concreto. Pergunte o caso antes.
+- Dizer se um caso concreto **pode** usar débito automático ou Pix Automático. Isso é validação: encaminhe para `pix-automatico-regras`.
+
+## Procedimento
+
+1. **Identifique quem paga e quem inicia.** Essa pergunta separa os produtos: no Pix na hora e no Pix Agendado, é o
+   cliente. No Pix Automático e no débito automático, é a empresa, com base na autorização.
+2. **Compare pelos eixos** de [eixos-comparacao](references/eixos-comparacao.md). Use a tabela principal de
+   [variantes.md](../pix-automatico-regras/assets/documentacao/00-referencias/variantes.md) (seção "Comparação com o Pix comum").
+3. **Se o caso envolve débito automático**, leia [debito-automatico](../pix-automatico-regras/assets/documentacao/00-referencias/debito-automatico.md)
+   antes de responder. A regra de convivência (art. 2º-A) define quando ele ainda pode ser usado.
+4. **Se o caso envolve agendamento**, a seção 10 de `03-agendamento/direto.md` compara as variantes entre si.
+5. **Diga a data.** Parte da comparação muda em 01/01/2027, 01/02/2027, 01/07/2027 e 01/01/2028. Diga qual data
+   está sendo considerada.
+
+## Regras de resposta
+
+- Tabela com os eixos relevantes para a pergunta, não todos.
+- Marque em "—" o que não se aplica, e diga por que, como no material.
+- Se a resposta depender de uma lacuna (ex.: L15 sobre o alcance do art. 2º-A), diga que está em aberto e cite a lacuna.
+- Não recomende um produto como se fosse regra. A escolha é do negócio, dentro do que a norma permite.
+
+## Gotchas
+
+- **Débito automático e Pix Automático não são alternativas livres** para recebedor PJ ou entidade não autorizada
+  pelo BCB, desde 13/10/2025 (art. 2º-A da Res. CMN 4.790). Para esses casos, só o Pix Automático vale.
+- **Débito automático tem data de revogação.** A Res. CMN 4.790 é revogada em 01/07/2027. A partir daí, a Res. BCB 565 reescreve a Res. BCB 51, com autorização prévia e expressa.
+- **Pix Agendado não é Pix Automático.** No Pix Agendado, o cliente agenda cada pagamento. No Pix Automático, a
+  empresa inicia cada cobrança com base na autorização que o cliente deu uma vez.
+- **Janelas de envio** (0h às 8h e 18h às 21h) valem para o Pix Automático e para o Pix Agendado. O Pix na hora
+  não tem janela, porque é enviado na hora. O débito automático não tem janela definida nas normas.
+- **Data que não existe no mês** tem regra diferente em cada produto. No Pix Automático, o ciclo começa no dia
+  existente anterior. No Pix Agendado, o pagamento sai no primeiro dia do mês seguinte.
+
+## Guia de references
+
+- [eixos-comparacao](references/eixos-comparacao.md): quando ler, para escolher os eixos e a ordem da resposta.
+
+## Validação
+
+Casos de teste em [evals/evals.json](evals/evals.json). Depois de mudar esta skill, rode `python scripts/validar.py`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-comparativo/evals/evals.json" bytes=4003 sha256=c22638a2685d9192e2e88d1e7a85483987a6e681b162ece5b140fff4a6fb0794 codificacao=texto quebra_final=sim
+{
+  "skill_name": "pix-automatico-comparativo",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Qual a diferença entre Pix Automático e débito automático para uma cobrança mensal de mensalidade de academia?",
+      "expected_output": "Compara pelos eixos: quem começa cada pagamento (a empresa, nos dois casos), quando o cliente confirma, uso de chave, quem pode receber, nova tentativa e base normativa. Informa a data de referência. Aponta que, para recebedor PJ, o débito automático não se aplica desde 13/10/2025 (art. 2º-A), e que a leitura do alcance é a lacuna L15 quando o recebedor é instituição autorizada.",
+      "files": [],
+      "expectations": [
+        "Compara pelo menos quem inicia, quando o cliente confirma e a base normativa",
+        "Diz que, para recebedor PJ, o débito automático não se aplica desde 13/10/2025",
+        "Cita a lacuna L15 para instituição autorizada pelo BCB",
+        "Informa a data de referência"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Pix na hora, Pix Agendado e Pix Automático são a mesma coisa com nomes diferentes?",
+      "expected_output": "Diz que não. No Pix na hora, o cliente paga a cada vez. No Pix Agendado, o cliente agenda cada pagamento. No Pix Automático, a empresa inicia cada cobrança com base na autorização dada uma vez. Usa a tabela de variantes.md como base.",
+      "files": [],
+      "expectations": [
+        "Diz que os três são produtos diferentes",
+        "Explica quem inicia cada pagamento em cada um",
+        "Diz que no Pix Automático a autorização é dada uma vez"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Janela de envio: o Pix Agendado tem a mesma janela do Pix Automático?",
+      "expected_output": "Sim. Pix Automático e Pix Agendado enviam nas janelas de 0h às 8h e de 18h às 21h. O Pix na hora não tem janela. Diz a fonte (variantes.md, tabela de comparação).",
+      "files": [],
+      "expectations": [
+        "Responde sim para o Pix Agendado",
+        "Cita as janelas de 0h às 8h e de 18h às 21h",
+        "Diz que o Pix na hora não tem janela"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Uma escola particular que é pessoa jurídica ainda pode cobrar a mensalidade por débito automático em 2026?",
+      "expected_output": "Não compara. Diz que é pergunta de validação de um caso concreto e encaminha para pix-automatico-regras. Pode dar só o contexto geral: desde 13/10/2025, o débito automático não se aplica a recebedor PJ, e a cobrança segue o Pix Automático (art. 2º-A).",
+      "files": [],
+      "expectations": [
+        "Encaminha a pergunta para pix-automatico-regras",
+        "Não responde como comparação de produtos",
+        "Pode citar o art. 2º-A como contexto geral"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Qual o prazo de chargeback no cartão de crédito, em comparação com o Pix Automático?",
+      "expected_output": "Diz que o cartão de crédito está fora do material, e não compara com chargeback. Pode comparar só os produtos Pix, se o usuário quiser, mas não inventa prazo de cartão.",
+      "files": [],
+      "expectations": [
+        "Diz que o cartão de crédito está fora do material",
+        "Não inventa prazo de chargeback"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Quais as diferenças entre débito automático e Pix Automático para uma cobrança mensal?",
+      "Qual a diferença entre Pix Automático e Pix Agendado?",
+      "Pix na hora e Pix Agendado, o que muda entre eles?",
+      "Qual produto é mais parecido com o débito automático, em termos gerais?"
+    ],
+    "should_not_trigger": [
+      "Eu posso trocar o débito automático pelo Pix Automático na minha cobrança recorrente?",
+      "O débito automático ainda vale para empresa PJ?",
+      "Mostra o diagrama de sequência da autorização do Pix Automático no indireto.",
+      "Revise o código Java deste serviço de pagamentos."
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-comparativo/references/eixos-comparacao.md" bytes=3526 sha256=f91acf2f124f401ec02d0d49dffe88f5cdab84c66a475fb08aa71d14e2fa6db2 codificacao=texto quebra_final=sim
+# Eixos de comparação
+
+Quando ler: antes de montar a tabela de comparação, para escolher os eixos e a ordem.
+
+Os valores ficam nos documentos. Esta lista só diz **o que comparar e onde está a fonte**. Se a
+resposta divergir do documento, o documento vale.
+
+Os caminhos são relativos a esta pasta e apontam para `../../pix-automatico-regras/assets/documentacao/`.
+
+## Sumário
+
+- Como montar a comparação
+- Eixos, na ordem
+- Eixos fora da tabela principal
+
+## Como montar a comparação
+
+1. Escolha os eixos que respondem à pergunta. Não copie a tabela inteira sem necessidade.
+2. Para cada eixo, use a fonte indicada abaixo.
+3. Use "—" quando o tema não se aplica, e diga por quê, como no material.
+4. Acrescente a data de referência, se a resposta depender de vigência.
+
+## Eixos, na ordem
+
+Os eixos vêm da tabela "Comparação com o Pix comum" de [variantes.md](../../pix-automatico-regras/assets/documentacao/00-referencias/variantes.md).
+
+| # | Eixo | Pergunta que responde | Fonte |
+|---|---|---|---|
+| 1 | Quem começa cada pagamento | Quem dispara a cobrança? | `variantes.md` |
+| 2 | Quando o cliente confirma | O cliente confirma uma vez ou a cada pagamento? | `variantes.md` |
+| 3 | Mensagens antes do pagamento | Há troca de mensagens antes de pagar? | `variantes.md` e `debito-automatico.md` |
+| 4 | Usa chave Pix | Aceita chave Pix ou QR Code? | `variantes.md` |
+| 5 | Quem recebe | Só empresa, ou qualquer pessoa? | `variantes.md` e `debito-automatico.md` (art. 2º-A) |
+| 6 | Janelas de envio | Há horário para enviar? | `variantes.md` e `prazos.md` |
+| 7 | Falta de limite na primeira janela | O que acontece se não há limite? | `variantes.md` |
+| 8 | Nova tentativa após o vencimento | Há nova tentativa, e em que condição? | `variantes.md` e `debito-automatico.md` |
+| 9 | Data que não existe no mês | Como o ciclo trata dia 31 ou 29 de fevereiro? | `variantes.md` |
+| 10 | `formaDeIniciacao` | Qual código de iniciação vale? | `variantes.md` e `mensagens-e-campos.md` |
+| 11 | `tipoPrioridadePagamento` | Qual prioridade? | `variantes.md` |
+| 12 | Convênio entre os bancos | Há convênio entre os bancos? | `variantes.md` e `debito-automatico.md` |
+| 13 | Quem autoriza e onde | Onde o cliente autoriza? | `variantes.md` e `02-gestao-autorizacao/README.md` |
+| 14 | Cancelamento | Quem cancela e em quantos dias? | `variantes.md` e `debito-automatico.md` |
+| 15 | Base normativa | Qual norma rege o produto? | `variantes.md` |
+| 16 | Vigência | Desde quando vale, e até quando? | `variantes.md` e `debito-automatico.md` (linha do tempo) |
+
+## Eixos fora da tabela principal
+
+Para perguntas mais específicas, use estas fontes:
+
+| Pergunta | Fonte |
+|---|---|
+| Qual é o ciclo de agendamento em cada variante? | `03-agendamento/direto.md`, seção 10 |
+| Quem pode usar débito automático, e quando? | `debito-automatico.md`, seções "Regra de convivência" e "Linha do tempo" |
+| O que muda em 01/07/2027 para o débito automático? | `debito-automatico.md`, seção "Regras a partir de 01/07/2027" |
+| Quais contas servem para cada produto? | `tipos-de-conta.md` |
+| Quais limites de valor e de quantidade? | `limites.md` |
+
+## Cuidados
+
+- Débito automático: a comparação usa a Res. CMN 4.790 e a Res. BCB 51, que valem até 30/06/2027. Depois disso,
+  a Res. BCB 565 reescreve a Res. BCB 51. Diga qual data foi usada.
+- Lacunas abertas (L15 sobre o alcance do art. 2º-A, L16 e L17 sobre o prazo após 01/07/2027) entram como "em aberto",
+  e nunca como fato.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-fluxos/SKILL.md" bytes=5406 sha256=9a78ade25bb6c22a2c9740a52120f17d52e8bf996366efe4466692d9f941e04c codificacao=texto quebra_final=sim
+---
+name: pix-automatico-fluxos
+description: "Explica os fluxos do Pix Automático (autorização, gestão da autorização, agendamento, gestão do agendamento, efetivação e devolução) nas variantes direto, indireto e Open Finance, com diagrama de cenários em Mermaid (flowchart) e diagrama de sequência entre PSPs, ICOM e SPI. Use quando perguntarem como o fluxo funciona, quem fala com quem, em que ordem as mensagens passam, o que acontece num cenário ou o que significa um subfluxo (AGND, NTAG, RIFL). Não valida regra (use pix-automatico-regras) nem compara produtos (use pix-automatico-comparativo)."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.0.0"
+  domain: payments
+  triggers: fluxo do pix automático, como funciona a autorização, diagrama de sequência, quem manda a mensagem, pain.009, pain.013, camt.055, AGND, NTAG, RIFL, open finance pix automático, liquidante, PSI, desenho do fluxo
+  role: explainer
+  scope: knowledge
+  output-format: diagram-and-text
+  related-skills: pix-automatico-regras, pix-automatico-comparativo
+---
+
+# Explicação dos fluxos do Pix Automático
+
+Explica o que acontece em cada fluxo, com o desenho e a sequência de mensagens. O conteúdo vem da cópia
+embutida em [../pix-automatico-regras/assets/documentacao/](../pix-automatico-regras/assets/documentacao/README.md),
+que é gerada de `docs/01-pix-auto-documentacao-vigente`. Não escreva um fluxo de memória.
+
+## Quando usar
+
+- Explicar um fluxo de ponta a ponta, ou uma etapa dele, com desenho.
+- Mostrar a sequência de mensagens entre cliente, empresa, PSPs, liquidante, ICOM e SPI.
+- Dizer o que acontece num cenário (ex.: PSPs diferentes, mesmo liquidante) ou o que é um subfluxo.
+- Montar uma apresentação ou um roteiro de teste a partir do fluxo.
+
+## Quando NÃO usar
+
+- Dizer se uma operação está conforme: use `pix-automatico-regras`.
+- Comparar Pix Automático, Pix na hora, Pix Agendado e débito automático: use `pix-automatico-comparativo`.
+- Explicar um código de erro isolado: a resposta sai de `00-referencias/codigos-de-erro.md`, mas o veredicto
+  sobre a regra é do `pix-automatico-regras`.
+
+## Procedimento
+
+1. **Localize o fluxo e a variante.** Use [mapa-fluxos](references/mapa-fluxos.md). Ele liga a pergunta ao documento
+   e às seções 1, 2, 3, 6 e 13.
+2. **Leia a seção 2 (Desenho) e a seção 3 (Diagrama de sequência)** do documento. Copie o diagrama de lá quando
+   for pedido um desenho, e não invente um.
+3. **Entregue a legenda junto do desenho (obrigatório).** Todo desenho vai com a legenda em lista logo abaixo dele, com
+   os passos numerados e as fontes. Resposta com desenho e sem legenda está **incompleta**; não a entregue assim.
+4. **Explique em texto** o que o diagrama mostra: as etapas, quem decide cada uma e o resultado (seção 13).
+5. **Use o glossário** para os termos, os códigos e os subfluxos. Ver [glossario](references/glossario.md).
+6. **Diga o limite.** Se o fluxo tem interpretação em aberto (seção 15 do documento), diga que a etapa está em aberto
+   e cite o ID da divergência ou lacuna (D* ou L*), sem decidir por conta própria.
+
+## Formato dos desenhos
+
+Regra obrigatória: **todo desenho tem legenda**, e a legenda vem logo abaixo do bloco Mermaid. Modelo:
+
+```markdown
+```mermaid
+sequenceDiagram
+    ...
+```
+
+**Legenda do desenho**
+
+1. Empresa cobra; PSP recebedor confere com a recorrência.
+2. PSP recebedor envia a `pain.013` pela ICOM.
+3. PSP pagador responde com `pain.014`, aceita (`ACSP`) ou recusa (`RJCT`).
+
+Fonte: `03-agendamento/direto.md`, seção 3.
+```
+
+- Cenários e caminhos de decisão: `flowchart LR`, como nos documentos.
+- Ordem das mensagens entre atores: `sequenceDiagram`.
+- Use o desenho **específico do tema** da pergunta. A primeira figura da seção 2 costuma ser a visão macro. Se for
+  só ela, diga isso na resposta, em vez de apresentá-la como o desenho do fluxo.
+- Não use ASCII art. Se o usuário pedir imagem, entregue o código Mermaid e diga como renderizar.
+- Renderize e confira a sintaxe antes de entregar um desenho novo. Desenho que não compila não serve.
+
+## Gotchas
+
+- **Variante muda o canal, não o objetivo.** No direto, o PSP fala com a ICOM. No indireto, o liquidante fala em
+  nome do PSP. No Open Finance, o PSI chama a API e não guarda o dinheiro.
+- **Open Finance não usa `txid`.** Ele é gerado pelo PSI. Ver a seção 10 de `03-agendamento/direto.md`, que compara as quatro situações.
+- **Cobrança, nova tentativa e reenvio são coisas diferentes.** AGND é a cobrança na data agendada, NTAG é a nova tentativa em outra data
+  (em até 7 dias) e RIFL é o reenvio no mesmo dia (até as 21h).
+- **Um desenho por cenário.** Os cenários de agendamento e de efetivação têm desenho próprio. Não misture dois cenários
+  num só diagrama.
+- **Não afirme quem recebe o dinheiro sem o cenário.** Só a efetivação move dinheiro, e o caminho depende de os PSPs
+  terem o mesmo liquidante (ver `00-referencias/variantes.md`).
+
+## Guia de references
+
+- [mapa-fluxos](references/mapa-fluxos.md): quando ler, para escolher o documento e as seções de cada pergunta.
+- [glossario](references/glossario.md): quando ler, para termos, códigos de mensagem e subfluxos.
+
+## Validação
+
+Casos de teste em [evals/evals.json](evals/evals.json). Depois de mudar esta skill, rode
+`python scripts/validar.py`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-fluxos/evals/evals.json" bytes=4705 sha256=219b2d68fb1d81e3ea142cf58758c3cfeb21764e276eda51e1218ab4ff6eb3de codificacao=texto quebra_final=sim
+{
+  "skill_name": "pix-automatico-fluxos",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Explique o fluxo de agendamento do Pix Automático no direto, com desenho e diagrama de sequência.",
+      "expected_output": "Usa 03-agendamento/direto.md. Copia o flowchart LR da seção 2 e o sequenceDiagram da seção 3, com legenda logo abaixo de cada um. Explica que o PSP do recebedor envia a pain.013 à ICOM, que a resposta é a pain.014, e que a cobrança segue a data prevista. Não cria desenho que não está no material.",
+      "files": [],
+      "expectations": [
+        "Entrega um bloco Mermaid de flowchart LR e um de sequenceDiagram",
+        "Cita a pain.013 e a pain.014 com a ordem correta",
+        "Coloca uma legenda em lista abaixo de cada diagrama",
+        "Não usa ASCII art"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "O que significa NTAG e RIFL nos fluxos do Pix Automático?",
+      "expected_output": "Explica NTAG como nova tentativa em outra data (até 7 dias corridos, em no máximo 3 datas) e RIFL como reenvio no mesmo dia (até as 21h do dia previsto). Diz que no Open Finance o reenvio no mesmo dia vai até as 12h, pelo POST de retry. Usa glossario.md como fonte.",
+      "files": [],
+      "expectations": [
+        "Define NTAG como nova tentativa em outra data, com o prazo de 7 dias",
+        "Define RIFL como reenvio no mesmo dia, com o limite de 21h",
+        "Diferencia o limite de 12h do Open Finance",
+        "Não confunde NTAG com RIFL"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Como funciona o agendamento do Pix Automático pelo Open Finance? Quem gera o EndToEndId?",
+      "expected_output": "Usa 03-agendamento/open-finance.md. Explica que o PSI agenda pela API (POST /pix/recurring-payments) e não guarda o dinheiro. Diz que, no Open Finance, quem gera o E2E é o PSI, e que não se usa txid. Confere com a seção 10 de 03-agendamento/direto.md, que compara as variantes.",
+      "files": [],
+      "expectations": [
+        "Diz que o PSI é quem gera o EndToEndId",
+        "Diz que o Open Finance não usa txid",
+        "Cita 03-agendamento/open-finance.md ou a seção 10 de 03-agendamento/direto.md"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Em que cenário o dinheiro passa pelo SPI, e quando não passa?",
+      "expected_output": "Usa 00-referencias/variantes.md e a seção 2 dos fluxos de efetivação. Diz que só a efetivação move dinheiro, e que o caminho depende de os clientes serem do mesmo PSP e de os PSPs terem o mesmo liquidante. Não inventa cenário fora da tabela.",
+      "files": [],
+      "expectations": [
+        "Diz que só a efetivação move dinheiro",
+        "Explica que o caminho depende do mesmo PSP e do mesmo liquidante",
+        "Cita a tabela de cenários de variantes.md"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Qual o desenho do fluxo de devolução de um Pix Automático que a empresa precisa conhecer para a conciliação de amanhã?",
+      "expected_output": "Usa 05-efetivacao/devolucao-e-med.md. Entrega o desenho em Mermaid com legenda e diz o que a empresa precisa conciliar, sem dizer que a regra vale se não estiver na data de referência. Se a pergunta for sobre regra de prazo, direciona para pix-automatico-regras.",
+      "files": [],
+      "expectations": [
+        "Usa 05-efetivacao/devolucao-e-med.md",
+        "Entrega desenho em Mermaid com legenda",
+        "Direciona prazo ou regra para pix-automatico-regras"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Esse agendamento está conforme a regra de janela de envio?",
+      "expected_output": "Não responde como fluxo. Esta pergunta é de validação de regra, e a skill pix-automatico-regras é a responsável. Esta skill pode explicar a janela, mas não dá veredicto de conformidade.",
+      "files": [],
+      "expectations": [
+        "Não dá veredicto de CONFORME ou NÃO CONFORME",
+        "Direciona a pergunta para pix-automatico-regras"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Mostra o diagrama de sequência da autorização do Pix Automático no indireto.",
+      "Como a empresa agenda cada cobrança no Open Finance? Quero o desenho.",
+      "O que é o liquidante e por que o PSP indireto tem só um?",
+      "O que acontece quando a cobrança é recusada e precisa de nova tentativa no mesmo dia?"
+    ],
+    "should_not_trigger": [
+      "Esse prazo de efetivação está dentro da regra vigente?",
+      "Compare o Pix Automático com o débito automático e o Pix na hora.",
+      "Revise o código Java do listener Kafka desta classe.",
+      "Qual é o prazo de contestação de compra no cartão de crédito?"
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-fluxos/references/glossario.md" bytes=4745 sha256=fdc94187923b00f8bb32af28e0f161452b8ebe2798b95086f10ff58bc5f5f2a0 codificacao=texto quebra_final=sim
+# Glossário
+
+Quando ler: ao encontrar um termo, uma sigla, um código de mensagem ou um subfluxo que não está claro na resposta.
+
+Os termos vêm de [01-entidades-e-fluxos](../../pix-automatico-regras/assets/documentacao/01-entidades-e-fluxos.md),
+[mensagens-e-campos](../../pix-automatico-regras/assets/documentacao/00-referencias/mensagens-e-campos.md) e
+[codigos-de-erro](../../pix-automatico-regras/assets/documentacao/00-referencias/codigos-de-erro.md).
+
+## Sumário
+
+- Entidades e siglas do BCB
+- Papéis nos fluxos
+- Mensagens
+- Subfluxos
+- Campos e códigos
+- Marcadores de dúvida (D e L)
+
+## Entidades e siglas do BCB
+
+| Termo | O que é |
+|---|---|
+| **SPI** | Sistema de Pagamentos Instantâneos. Transfere o dinheiro entre as Contas PI |
+| **ICOM** | Interface de Comunicação do SPI. Transporta as mensagens entre os PSPs |
+| **DICT** | Diretório de Identificadores de Contas Transacionais. Guarda as chaves Pix e apoia a contestação de fraudes |
+| **Conta PI** | Conta de um participante direto no SPI, usada para liquidar |
+| **PSP** | Prestador de serviços de pagamento: o banco ou a instituição de pagamento onde fica a conta |
+
+## Papéis nos fluxos
+
+| Termo | Papel |
+|---|---|
+| **Cliente pagador** | Paga o Pix e autoriza o Pix Automático. Nas normas: usuário pagador |
+| **Empresa** | Cobra e recebe. No Pix Automático, precisa ser pessoa jurídica. Nas normas: usuário recebedor |
+| **Devedor** | Responde pela dívida. Pode não ser quem paga (ex.: o pai paga a faculdade da filha, que é a devedora) |
+| **PSP do pagador** | Guarda a autorização, agenda e envia a ordem de pagamento |
+| **PSP do recebedor** | Cria a recorrência e as cobranças a pedido da empresa |
+| **Liquidante** | Participante direto que liquida em nome de um PSP indireto. O indireto tem um só liquidante por vez |
+| **PSI** | Iniciador de pagamento no Open Finance. Pede a autorização e envia as cobranças pela API. Não guarda o dinheiro |
+
+## Mensagens
+
+| Mensagem | O que é |
+|---|---|
+| `pain.009` | Pedido de autorização |
+| `pain.012` | Resposta da autorização (aceite ou recusa) |
+| `pain.011` | Cancelamento da autorização |
+| `pain.013` | Instrução de pagamento, ou agendamento de cada cobrança |
+| `pain.014` | Resposta ao agendamento (aceite ou recusa) |
+| `camt.055` | Cancelamento de agendamento |
+| `camt.029` | Resposta ao cancelamento |
+| `pacs.008` | Ordem de pagamento na efetivação, com as regras próprias do Pix Automático |
+| `pacs.002` | Resposta do pagamento (aceite ou recusa) |
+| `pacs.004` | Devolução de pagamento já liquidado. No Pix Automático, é o caso do golpe (`FR01`). Na cobrança indevida, o reembolso é por `pacs.008` com `REFU` |
+
+No Open Finance, a API substitui as mensagens `pain` e `camt`. Ver a seção 10 de `03-agendamento/direto.md`.
+
+## Subfluxos
+
+| Código | O que é | Regra principal |
+|---|---|---|
+| **AGND** | Cobrança enviada na data agendada | Vencimento e data vêm da `pain.013` (exceto no Open Finance) |
+| **NTAG** | Nova tentativa em outra data, quando a primeira falhou | Até 7 dias corridos após a data prevista original, em no máximo 3 datas (`PXA-AGD-05`) |
+| **RIFL** | Reenvio no mesmo dia da cobrança recusada | O PSP do recebedor envia até as 21h do dia previsto (`PXA-AGD-07`). No Open Finance, o limite é 12h (`POST .../retry`) |
+
+## Campos e códigos
+
+| Termo | Significado |
+|---|---|
+| **E2E** (`EndToEndId`) | Identificador da transação de ponta a ponta. No Open Finance, quem gera é o PSI |
+| **txid** | Identificador da cobrança. Não é usado no Open Finance |
+| `formaDeIniciacao` | Como o pagamento foi iniciado. No Pix Automático é `AUTO`. No Pix na hora, outros valores (`QRDN`, `QRES`, `DICT`, `MANU`) |
+| `tipoPrioridadePagamento` | Prioridade do pagamento. `PAGAGD` no Pix Automático e no Pix Agendado. `PAGPRI` no Pix na hora |
+| **SA01** | Código de recusa usado para conta-salário até 30/06/2027 (`PXA-CTA-02`) |
+| **BE08** | Código de devolução por falha operacional, na `pacs.004`. Caminho do Pix Automático em aberto (D13) |
+| **FR01** | Código de devolução por fundada suspeita de fraude, na `pacs.004` (MED de golpe) |
+| **MED** | Mecanismo Especial de Devolução. Pode ser usado em até 80 dias |
+
+## Marcadores de dúvida (D e L)
+
+| Marcador | Significado | O que fazer |
+|---|---|---|
+| **D** (divergência) | Duas fontes dizem coisas diferentes | Diga as duas fontes e marque INDETERMINADO se a regra for ajustável |
+| **L** (lacuna) | A norma não diz o que acontece | Diga que a norma é silente e cite a lacuna. Não invente |
+
+As divergências e lacunas estão em [divergencias-e-lacunas](../../pix-automatico-regras/assets/documentacao/00-referencias/divergencias-e-lacunas.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-fluxos/references/mapa-fluxos.md" bytes=5855 sha256=a9b5a3edb870bf7ae056189fca41bc9797c7324e439c6c5b599287390e6d04c2 codificacao=texto quebra_final=sim
+# Mapa de fluxos: pergunta → documento e seções
+
+Quando ler: antes de escolher o documento que responde a uma pergunta sobre um fluxo.
+
+Os caminhos são relativos a esta pasta e apontam para `../../pix-automatico-regras/assets/documentacao/`.
+
+## Sumário
+
+- Como usar o mapa
+- Perguntas por fluxo
+- Perguntas transversais
+- Seções de cada documento
+
+## Como usar o mapa
+
+1. Identifique o fluxo (1 a 5) e a variante (direto, indireto, Open Finance). Se a pergunta não disser a variante,
+   pergunte, ou explique as três em uma frase cada.
+2. Abra o documento da célula. A seção 2 tem o desenho, a 3 tem a sequência, a 6 tem as mensagens e a 13 tem a
+   situação final.
+3. Se a pergunta cruzar dois fluxos (ex.: autorização e primeira cobrança), leia o fim do primeiro e o início do segundo.
+
+## Perguntas por fluxo
+
+### 1. Autorização
+
+| Pergunta | Documento |
+|---|---|
+| Como o cliente autoriza, no direto? | [Jornada 1](../../pix-automatico-regras/assets/documentacao/01-autorizacao/direto-jornada-01.md), [Jornada 2](../../pix-automatico-regras/assets/documentacao/01-autorizacao/direto-jornada-02.md), [Jornada 3](../../pix-automatico-regras/assets/documentacao/01-autorizacao/direto-jornada-03.md), [Jornada 4](../../pix-automatico-regras/assets/documentacao/01-autorizacao/direto-jornada-04.md) |
+| Como funciona no indireto? | [Indireto](../../pix-automatico-regras/assets/documentacao/01-autorizacao/indireto.md) |
+| Como funciona no Open Finance? | [Open Finance](../../pix-automatico-regras/assets/documentacao/01-autorizacao/open-finance.md) |
+| Qual é o pedido e a resposta da autorização (pain.009 e pain.012)? | [Mensagens e campos](../../pix-automatico-regras/assets/documentacao/00-referencias/mensagens-e-campos.md) |
+
+### 2. Gestão da autorização
+
+| Pergunta | Documento |
+|---|---|
+| Como o cliente altera ou cancela a autorização, no direto? | [Direto](../../pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/direto.md) |
+| No indireto? | [Indireto](../../pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/indireto.md) |
+| No Open Finance? | [Open Finance](../../pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/open-finance.md) |
+
+### 3. Agendamento
+
+| Pergunta | Documento |
+|---|---|
+| Como a empresa agenda cada cobrança, no direto? | [Direto](../../pix-automatico-regras/assets/documentacao/03-agendamento/direto.md) |
+| No indireto? | [Indireto](../../pix-automatico-regras/assets/documentacao/03-agendamento/indireto.md) |
+| No Open Finance? | [Open Finance](../../pix-automatico-regras/assets/documentacao/03-agendamento/open-finance.md) |
+
+### 4. Gestão do agendamento
+
+| Pergunta | Documento |
+|---|---|
+| Como se cancela ou altera uma cobrança agendada, no direto? | [Direto](../../pix-automatico-regras/assets/documentacao/04-gestao-agendamento/direto.md) |
+| No indireto? | [Indireto](../../pix-automatico-regras/assets/documentacao/04-gestao-agendamento/indireto.md) |
+| No Open Finance? | [Open Finance](../../pix-automatico-regras/assets/documentacao/04-gestao-agendamento/open-finance.md) |
+
+### 5. Efetivação e devolução
+
+| Pergunta | Documento |
+|---|---|
+| Como o dinheiro é efetivado, no direto? | [Direto](../../pix-automatico-regras/assets/documentacao/05-efetivacao/direto.md) |
+| No indireto? | [Indireto](../../pix-automatico-regras/assets/documentacao/05-efetivacao/indireto.md) |
+| No Open Finance? | [Open Finance](../../pix-automatico-regras/assets/documentacao/05-efetivacao/open-finance.md) |
+| Como funciona a devolução e o MED? | [Devolução e MED](../../pix-automatico-regras/assets/documentacao/05-efetivacao/devolucao-e-med.md) |
+
+## Perguntas transversais
+
+| Pergunta | Documento |
+|---|---|
+| O que cada entidade faz (cliente, empresa, PSP, ICOM, SPI, DICT)? | [Entidades e fluxos](../../pix-automatico-regras/assets/documentacao/01-entidades-e-fluxos.md) |
+| Qual conta serve, e em qual mensagem ela aparece? | [Tipos de conta](../../pix-automatico-regras/assets/documentacao/00-referencias/tipos-de-conta.md) |
+| Quanto tempo leva cada etapa? | [Prazos](../../pix-automatico-regras/assets/documentacao/00-referencias/prazos.md) |
+| Qual o limite de valor e de quantidade? | [Limites](../../pix-automatico-regras/assets/documentacao/00-referencias/limites.md) |
+| O que significa um código de erro? | [Códigos de erro](../../pix-automatico-regras/assets/documentacao/00-referencias/codigos-de-erro.md) |
+| O que é a `pacs.004`, quais campos e códigos (`BE08`, `FR01`)? | [Mensagens e campos](../../pix-automatico-regras/assets/documentacao/00-referencias/mensagens-e-campos.md#pacs004-devolução-de-pagamento-liquidado) |
+| Como se formam `txid` e `EndToEndId`? | [Identificadores](../../pix-automatico-regras/assets/documentacao/00-referencias/identificadores.md) |
+| Quais são as divergências e lacunas abertas? | [Divergências e lacunas](../../pix-automatico-regras/assets/documentacao/00-referencias/divergencias-e-lacunas.md) |
+| O que o cliente e a empresa são avisados? | [Comunicações ao cliente](../../pix-automatico-regras/assets/documentacao/00-referencias/comunicacoes-ao-cliente.md) |
+
+## Seções de cada documento de fluxo
+
+| Seção | Conteúdo | Use para |
+|---|---|---|
+| 1 | Fluxo e variante | Situar o caso |
+| 2 | Desenho (`flowchart`) | Mostrar os cenários e as decisões |
+| 3 | Diagrama de sequência | Mostrar a ordem das mensagens entre atores |
+| 6 | Comunicações com o SPI ou fluxo interno | Dizer qual mensagem ou API |
+| 13 | Situação final | Dizer o estado terminal |
+| 15 | Interpretações e dúvidas em aberto | Dizer o que ainda não está fechado |
+
+As seções 4, 5, 7 a 12 e 14 respondem a outras perguntas: prazo, comunicação, regra, campo, conta, limite, erro e canal.
+Elas são usadas pela skill `pix-automatico-regras` ou por um resumo mais detalhado.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/SKILL.md" bytes=6734 sha256=a6a0c3b2ba97ac59173b017babf26536c7cf01a4cb074b4b39f7b58d1eae3ac1 codificacao=texto quebra_final=sim
+---
+name: pix-automatico-regras
+description: "Valida se um fluxo, mensagem, prazo, limite, conta ou código de erro do Pix Automático está conforme as regras PXA-* vigentes numa data de referência. Cita a regra, a ADR e a seção da documentação, e dá veredicto CONFORME, NÃO CONFORME ou INDETERMINADO. Use quando perguntarem se algo do Pix Automático pode, deve ou não deve ser feito, se um prazo ou limite está certo, ou se uma regra já vale. Não explica fluxo (use pix-automatico-fluxos) nem compara produtos (use pix-automatico-comparativo)."
+license: MIT
+metadata:
+  author: https://github.com/srportto/srportto
+  version: "1.0.0"
+  domain: payments
+  triggers: pix automático, PXA, regra do pix automático, pode cobrar, prazo de autorização, janela de envio, limite do pix automático, código de erro do pix automático, débito automático, validar operação, conforme, vigência
+  role: reviewer
+  scope: knowledge
+  output-format: verdict
+  related-skills: pix-automatico-fluxos, pix-automatico-comparativo, adr-padroes-java
+---
+
+# Validação de regras do Pix Automático
+
+Responde se uma operação ou um desenho está conforme as regras `PXA-*`. A fonte é a cópia embutida em
+[assets/](assets/), gerada de `docs/` pelo sincronizador. As regras estão nas tabelas das ADRs em
+[assets/adrs-pixauto/](assets/adrs-pixauto/README.md). A documentação dos fluxos está em
+[assets/documentacao/](assets/documentacao/README.md).
+
+## Quando usar
+
+- Dizer se uma cobrança, autorização, agendamento, cancelamento, devolução ou comunicação está correta.
+- Dizer se um caso concreto **pode** usar um produto, como débito automático ou Pix Automático, na data de referência.
+- Conferir um prazo, uma janela de envio, um limite de valor ou de quantidade, ou uma regra de conta.
+- Dizer se uma regra já vale numa data, ou se vai valer depois.
+- Revisar uma tabela de regras ou um checklist de implementação contra o material.
+
+## Quando NÃO usar
+
+- Explicar como um fluxo funciona, com desenho e sequência: use `pix-automatico-fluxos`.
+- Comparar Pix Automático, Pix na hora, Pix Agendado e débito automático: use `pix-automatico-comparativo`.
+- Revisar código Java ou API REST: use `revisao-de-codigo-java` ou `api-rest-design`.
+- Criar ou alterar uma norma ou a documentação: edite em `docs/`, rode o sincronizador e o validador.
+
+## Procedimento
+
+1. **Fixe a data de referência.** Use a data que o usuário der. Se ele não der, use `normas_conferidas_em`
+   do README da documentação. Diga a data na resposta. Ver [vigencia-e-atualizacao](references/vigencia-e-atualizacao.md).
+2. **Identifique o fluxo e a variante.** Direto, indireto ou Open Finance, e qual dos fluxos 01 a 05 (autorização,
+   gestão da autorização, agendamento, gestão do agendamento, efetivação e devolução). Use
+   [matriz-validacao](references/matriz-validacao.md).
+3. **Selecione as regras candidatas.** Escolha as regras da área do fluxo cuja `Variante` inclui a variante
+   (ou `todas`) e cuja `Vigência` cobre a data de referência. Regra com vigência futura não se aplica ainda.
+4. **Verifique cada regra** pela coluna `Como detectar`. Ela diz o que procurar. A coluna `Não é violação`
+   diz o que parece violação e não é.
+5. **Dê o veredicto** com as regras de cada resultado, seguindo a tabela abaixo.
+6. **Cite.** Em cada achado: ID da regra, ADR, fonte normativa e a seção da documentação (`Explicação`).
+
+### Veredicto
+
+| Veredicto | Quando |
+|---|---|
+| **CONFORME** | Nenhuma regra `DEVE`/`NÃO DEVE` aplicável foi violada, e a operação foi conferida contra as candidatas. |
+| **NÃO CONFORME** | Uma regra `Crítico` (`DEVE`/`NÃO DEVE`) aplicável e não ajustável foi violada. Diga qual e o trecho. |
+| **INDETERMINADO** | A conclusão depende de uma regra `Ajustável: sim` com divergência (`D*`) ou lacuna (`L*`) em aberto, ou falta dado para verificar. |
+
+Regra `Importante` (`DEVERIA`/`NÃO DEVERIA`) violada não muda o veredicto. Aponte como alerta.
+Regra `Menor` (`RECOMENDADO`) só entra como observação.
+
+## Regras de citação
+
+- Toda afirmação sobre o Pix Automático leva o ID `PXA-<AREA>-<NN>` e a ADR. Ex.: `PXA-AGD-02 (ADR-PIXAUTO-0005)`.
+- Se a regra é `Ajustável: sim`, diga que é uma interpretação ou divergência, e não norma fechada.
+- Se a fonte é só NotebookLM, trate como pista. Nunca como norma. Isso não ocorre hoje, mas o validador checa.
+- Se a resposta citar um ID que não existe em `assets/adrs-pixauto/`, pare e diga que não encontrou a regra.
+- Não invente artigo, prazo ou código que não esteja na documentação.
+
+## Gotchas
+
+- **Data de referência não é a data de hoje.** Uma regra com `a partir de 2027-07-01` não vale em 2026-12-20.
+- **Débito automático e Pix Automático não são alternativas livres** para recebedor PJ ou entidade não autorizada
+  (art. 2º-A, desde 13/10/2025). A abrangência é a lacuna L15, e fica `INDETERMINADO`.
+- **Conta-salário:** até 30/06/2027, o PSP do pagador não deve autorizar débito (recusa com SA01,
+  `PXA-CTA-02`). A partir de 01/07/2027, a conta-salário só pode pagar por Pix Automático e não deve receber
+  outros Pix, exceto Tesouro Nacional e devoluções (`PXA-CTA-03`, Res. BCB 587).
+- **Tributos, convênios e planos de saúde** em conta de depósito: prazo de 01/01/2027 para adequar contratos.
+  O que vale depois de 01/07/2027 é a lacuna L16.
+- **Cancelamento de NTAG pelo cliente** (D2): a IN 513 (art. 8º, I) manda cancelar até 23h59 da véspera, e o
+  Manual de Padrões 2.11.0 (Anexo IV, 3.3.7) proíbe. Fica `INDETERMINADO` (`PXA-GAG-03`, `Ajustável: sim`).
+- **Código de erro** pode mudar de sentido. Ver a seção "Códigos que mudam de sentido" de `codigos-de-erro.md`.
+- **Não some regra de outra variante.** Regra `Variante: direto` não vale para o Open Finance.
+
+## Guia de references
+
+- [matriz-validacao](references/matriz-validacao.md): quando ler, para mapear fluxo × variante → ADR, regras e seções.
+- [vigencia-e-atualizacao](references/vigencia-e-atualizacao.md): quando ler, para aplicar a data de referência, a
+  agenda de vigência e o que fazer quando sai norma nova.
+
+## Entradas e saídas
+
+- **Entrada:** a operação, a mensagem, o trecho de código ou o desenho a conferir; a data de referência, se houver;
+  a variante, se não for óbvia.
+- **Saída:** veredicto, data de referência, variante, regras candidatas com resultado, achados com citação e
+  as lacunas que impediram uma conclusão.
+
+## Validação
+
+Depois de mudar esta skill ou a cópia embutida, rode `python scripts/sincronizar_pixauto.py` e
+`python scripts/validar.py`. Os casos de teste estão em [evals/evals.json](evals/evals.json).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0001-fonte-unica-data-referencia-vigencia.md" bytes=2225 sha256=e96e43c6d83c74a95369850d1d5b0397cd8c425d77b15dad32ec0d23bc195c8f codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0001: Fonte única, data de referência e ritual de atualização
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** 0 fonte única
+
+## Contexto
+
+- A documentação do Pix Automático está em `docs/01-pix-auto-documentacao-vigente`, e as normas, os books e a agenda de vigência em `docs/00-normas-gerais-vigentes`, `docs/01-todos-books-spi` e `docs/02-pix-automatico-notebookLM`.
+- As skills do plugin só recebem `skills/`. Sem uma fonte única, cada resposta poderia usar uma cópia de data diferente.
+
+## Decisão
+
+- A fonte é `docs/`. A cópia que as skills leem é gerada por `scripts/sincronizar_pixauto.py` (ADR-0010 do repositório) e verificada pelo `validar.py`.
+- Toda resposta sobre regra declara a **data de referência**, que é `normas_conferidas_em` do README da documentação (hoje 2026-12-20). A regra válida é a que tem vigência nessa data.
+- Publicado não é valendo: uma regra com `a partir de` só entra em vigor na data indicada. Até lá, a versão atual continua certa.
+- **Ritual de atualização**: (1) conferir a norma na página oficial; (2) atualizar o doc de fluxo e a referência comum; (3) atualizar as ADRs afetadas e o índice; (4) rodar o sincronizador; (5) rodar o validador; (6) conferir `revisar_ate` e a agenda.
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Apontar as skills para `docs/` | Uma fonte só | Não chega ao projeto alvo | Plugin só distribui `skills/` (ADR-0010) |
+| Cópia manual | Sem ferramenta | Diverge sem aviso | Sem verificação automática |
+
+## Consequências
+
+- Ganhos: uma fonte, com cópia verificada e data explícita.
+- Perdas aceitas: a cópia precisa ser regenerada a cada mudança.
+- Complexidade: rodar o sincronizador e o validador a cada atualização.
+
+## Gatilhos de revisão
+
+- Uma norma alterada sem atualização da agenda por mais de 30 dias.
+- A cópia embutida passar de 1 MB sem o material ser revisto.
+
+## Referências
+
+- ADR-0010 (`docs/ADRs/0010-adrs-de-time-embutidas-no-review.md`)
+- [Como atualizar](../documentacao/00-referencias/como-atualizar.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0002-variantes-caminho-do-dinheiro.md" bytes=2784 sha256=19f32ac66c09d5f3f76bebee6b475ff7f00aabe26aaa73ec0c6828e6d40bd153 codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0002: Variantes e caminho do dinheiro
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** VAR
+
+## Contexto
+
+- O Pix Automático tem três variantes: direto (PSP com Conta PI própria), indireto (PSP que liquida por meio de um liquidante) e Open Finance (iniciador PSI, pela API).
+
+## Decisão
+
+- Cada regra declara a variante a que se aplica. Regra sem variante declarada vale para todas.
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-VAR-01 | Dois PSPs diretos não compartilham liquidante: cada um liquida na própria Conta PI. | NÃO DEVE | Crítico | não | direto | desde 2025-06-16 | Regulamento do SPI (Res. BCB 195/2022), arts. 2º, 14 e 20, parágrafo único | Mesmo liquidante em PSPs diretos diferentes, no pagador e no recebedor | Mesmo PSP direto para pagador e recebedor (cenário 3) | [ver](../documentacao/03-agendamento/direto.md#cenário-2-psps-diferentes-mesmo-liquidante) |
+| PXA-VAR-02 | PSP indireto liquida por meio de um liquidante direto, na Conta PI deste, conforme o contrato entre os dois. | DEVE | Crítico | não | indireto | desde 2025-06-16 | Regulamento do SPI (Res. BCB 195/2022), art. 7º, § 2º | Ordem de pagamento de PSP indireto enviada direto ao SPI, sem liquidante | Liquidante e indireto do mesmo grupo econômico, se o contrato assim disser | [ver](../documentacao/00-referencias/variantes.md) |
+| PXA-VAR-03 | No Open Finance, o PSI dá a ordem pela API e NÃO DEVE receber, guardar ou liquidar o dinheiro do cliente. | NÃO DEVE | Crítico | não | open-finance | desde 2025-06-16 | Guia do Pix Automático no Open Finance (API Pagamentos Automáticos 2.2.1), seção 2.2 | PSI com Conta PI ou com conta de passagem para o dinheiro do cliente | PSI que só inicia o consentimento e os pagamentos | [ver](../documentacao/00-referencias/variantes.md) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Uma regra por fluxo, sem variante | Menos linhas | Mistura regras de caminhos diferentes | Regra certa, mas a variante é necessária para julgar |
+
+## Consequências
+
+- Ganhos: a regra certa para cada caso.
+- Perdas aceitas: mais linhas na tabela.
+
+## Gatilhos de revisão
+
+- Uma nova variante de participação, ou uma mudança no caminho do dinheiro.
+
+## Referências
+
+- [Variantes](../documentacao/00-referencias/variantes.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0003-autorizacao.md" bytes=3765 sha256=398c2ff85c0c539ac46cfc90350476f9d2da9860d8508bf85422be328bdfaccd codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0003: Autorização
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** AUT
+
+## Contexto
+
+- A autorização é o pedido que o cliente confirma no PSP dele. Passa por prazos curtos entre os PSPs e por validações de conta e de documento.
+
+## Decisão
+
+- As regras de confirmação e de conferência de documento valem para as variantes direta e indireta. No Open Finance, o consentimento segue a API (ver ADR-PIXAUTO-0002).
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-AUT-01 | PSP do pagador DEVE recusar a autorização com AC01 quando a conta informada não existe. | DEVE | Crítico | não | direto | desde 2025-06-16 | Catálogo do SPI 5.13.2, pain.012, código AC01 | Autorização recebida sem recusa para conta inexistente | Conta que existe, mas está encerrada (AC04) ou bloqueada (AC06) | [ver](../documentacao/01-autorizacao/direto-jornada-01.md#7-validações) |
+| PXA-AUT-02 | PSP do pagador DEVE conferir o CPF ou CNPJ do pagador e o idRecorrencia, e recusar com AP02 ou AP04 se não conferirem. | DEVE | Crítico | não | direto | desde 2025-06-16 | Catálogo do SPI 5.13.2, pain.012, códigos AP02 e AP04 | Autorização aceita com documento ou identificador divergentes | Documento com máscara diferente, mas o mesmo número | [ver](../documentacao/01-autorizacao/direto-jornada-01.md#7-validações) |
+| PXA-AUT-03 | PSP do pagador DEVERIA confirmar o recebimento da pain.009 em 1 minuto. Passado esse prazo, o PSP do recebedor cancela o pedido com NRES. | DEVERIA | Importante | não | direto | desde 2025-06-16 | Manual de Tempos 7.0, 3.1 | Confirmação de recebimento depois de 1 minuto sem motivo registrado | Pedido cancelado pela empresa antes da confirmação | [ver](../documentacao/01-autorizacao/direto-jornada-01.md#4-regras-de-tempo) |
+| PXA-AUT-04 | PSP do recebedor DEVERIA responder à autorização em 1 hora. Se não responder, o cliente é avisado de que não deu certo. | DEVERIA | Importante | não | direto | desde 2025-06-16 | Manual de Tempos 7.0, 3.2 | Resposta da autorização depois de 1 hora sem aviso ao cliente | Pedido expirado pelo prazo de 30 dias da empresa | [ver](../documentacao/01-autorizacao/direto-jornada-01.md#4-regras-de-tempo) |
+| PXA-AUT-05 | PSP do pagador NÃO DEVE usar, para a cobrança, conta diferente da informada na autorização, pois a pain.013 não traz o número da conta do pagador. | NÃO DEVE | Crítico | não | todas | desde 2025-06-16 | Catálogo do SPI 5.13.2, pain.013 (campos do pagador) | Cobrança debitada de conta que não é a da autorização | Troca de conta feita pelo próprio cliente, com nova autorização | [ver](../documentacao/00-referencias/tipos-de-conta.md#onde-a-conta-aparece-em-cada-mensagem) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Validar só no agendamento | Menos pontos de recusa | A autorização já pode estar inválida | Validação na autorização é a regra da norma |
+
+## Consequências
+
+- Ganhos: recusa cedo, com código correto.
+- Perdas aceitas: prazo de 1 minuto exige infraestrutura de resposta rápida.
+
+## Gatilhos de revisão
+
+- Confirmações acima de 1 minuto em mais de 1% das autorizações no trimestre.
+
+## Referências
+
+- [Autorização direta, jornada 1](../documentacao/01-autorizacao/direto-jornada-01.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0004-gestao-da-autorizacao.md" bytes=3139 sha256=a9ffe11131de7af7f5a26fba05ca831fcb8551b98da9ccd5f45a322fdbde20b2 codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0004: Gestão da autorização
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** GAU
+
+## Contexto
+
+- Depois de confirmada, a autorização pode ser cancelada pelo cliente ou pela empresa. O cancelamento derruba agendamentos futuros conforme o horário.
+
+## Decisão
+
+- O cancelamento até 22h derruba os agendamentos a partir do dia seguinte. Entre 22h e 23h59, mantém o do dia seguinte (IN BCB 513, art. 9º).
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-GAU-01 | Cancelamento da autorização pelo cliente DEVE derrubar os agendamentos a partir do dia seguinte. O agendamento do próprio dia segue. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 9º, § 1º | Agendamento de data futura mantido depois do cancelamento pelo cliente | Agendamento do próprio dia do cancelamento, que segue | [ver](../documentacao/02-gestao-autorizacao/direto.md#4-regras-de-tempo) |
+| PXA-GAU-02 | Cancelamento da recorrência pela empresa, feito até as 22h, DEVE derrubar os agendamentos a partir do dia seguinte. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 9º, § 2º | Agendamento a partir do dia seguinte mantido após cancelamento até 22h | Cancelamento feito depois das 22h (ver PXA-GAU-03) | [ver](../documentacao/02-gestao-autorizacao/direto.md#4-regras-de-tempo) |
+| PXA-GAU-03 | Cancelamento da recorrência pela empresa entre 22h e 23h59 DEVE manter também o agendamento do dia seguinte. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 9º, § 3º | Agendamento do dia seguinte cancelado nessa janela | Cancelamento até 22h (ver PXA-GAU-02) | [ver](../documentacao/02-gestao-autorizacao/direto.md#4-regras-de-tempo) |
+| PXA-GAU-04 | PSP que recebe o cancelamento DEVE checar quem pediu e a qual PSP a autorização pertence, e recusar com AP10 ou AP11 se não conferir. | DEVE | Crítico | não | todas | desde 2025-06-16 | Catálogo do SPI 5.13.2, códigos AP10 e AP11 | Cancelamento aceito de quem não é parte da autorização | Cancelamento pedido pelo próprio titular | [ver](../documentacao/02-gestao-autorizacao/direto.md#7-validações) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Cancelamento imediato de todos os agendamentos | Simples | Contraria o art. 9º | A norma define o corte |
+
+## Consequências
+
+- Ganhos: regra por horário, sem ambiguidade.
+- Perdas aceitas: o cliente pode ver o agendamento do dia seguinte cancelado de manhã.
+
+## Gatilhos de revisão
+
+- Reclamação recorrente sobre o corte das 22h.
+
+## Referências
+
+- [Gestão da autorização, direto](../documentacao/02-gestao-autorizacao/direto.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0005-agendamento.md" bytes=5270 sha256=6ca686ee99f1c9feba215630bd947e475f054ccdb9814f342a767734b0297a5a codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0005: Agendamento
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** AGD
+
+## Contexto
+
+- O agendamento é a cobrança enviada pela empresa e aceita pelo PSP do pagador, entre 10 e 2 dias antes da data prevista.
+- O agendamento não verifica saldo nem limite diário: essas verificações ficam para a efetivação.
+
+## Decisão
+
+- A janela de envio é de 10 a 2 dias corridos (IN BCB 513, art. 5º). A contagem dos 7 dias de NTAG segue a data de liquidação prevista (IN BCB 513, art. 7º, § 6º), registrada como divergência D1.
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-AGD-01 | PSP do recebedor DEVE enviar a primeira cobrança (AGND) de 10 a 2 dias corridos antes da data prevista. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 5º, § 1º | Envio fora da janela de 10 a 2 dias, com código FCD1 ou FCD2 | Envio com atraso por problema da empresa, dentro do art. 5º, § 2º (PXA-AGD-04) | [ver](../documentacao/03-agendamento/direto.md#4-regras-de-tempo) |
+| PXA-AGD-02 | PSP do pagador DEVE agendar a cobrança em até 2 horas após receber a pain.013. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 6º | Agendamento feito depois de 2 horas, sem motivo registrado | Falta de resposta do PSP do pagador: a norma não diz o que fazer (lacuna L5) | [ver](../documentacao/03-agendamento/direto.md#15-interpretações-e-dúvidas-em-aberto) |
+| PXA-AGD-03 | PSP do pagador NÃO DEVE agendar cobrança com valor diferente do fixo (AM09) ou acima do valor máximo do cliente (AM02). | NÃO DEVE | Crítico | não | todas | desde 2025-06-16 | Catálogo do SPI 5.13.2, pain.014, códigos AM09 e AM02 | Agendamento aceito com valor diferente do fixo ou acima do máximo | Valor máximo desligado (sem limite), conforme PXA-LIM-02 | [ver](../documentacao/03-agendamento/direto.md#7-validações) |
+| PXA-AGD-04 | PSP do recebedor DEVE reenviar a cobrança recusada até 2 dias antes da data prevista. Depois disso, a recusa é FCD2. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 6º, § 2º | Reenvio depois de 2 dias antes da data prevista | Reenvio dentro do prazo, mesmo que a primeira tentativa tenha sido FCD1 | [ver](../documentacao/03-agendamento/direto.md#4-regras-de-tempo) |
+| PXA-AGD-05 | Cobrança por NTAG DEVE ocorrer até 7 dias corridos após a data prevista original, em no máximo 3 datas, sem passar do próximo ciclo. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 7º, §§ 6º e 7º | NTAG depois do 7º dia, ou em quarta data, ou dentro do ciclo seguinte | NTAG dentro dos limites, mesmo que o vencimento tenha sido empurrado para o próximo dia útil | [ver](../documentacao/03-agendamento/direto.md#4-regras-de-tempo) |
+| PXA-AGD-06 | Para contar os 7 dias de NTAG, o PSP DEVERIA usar a data de liquidação prevista da instrução original, e não o vencimento (divergência D1). | DEVERIA | Importante | sim | todas | desde 2025-06-16 | IN BCB 513/2024, art. 7º, § 6º (adotada no lugar do campo DTNT do Catálogo, divergência D1) | Contagem de NTAG a partir do vencimento, quando o vencimento foi adiado para o próximo dia útil | Vencimento igual à data prevista (sem ajuste de dia útil), em que as duas leituras coincidem | [ver](../documentacao/00-referencias/divergencias-e-lacunas.md) |
+| PXA-AGD-07 | PSP do recebedor DEVE enviar a RIFL até as 21h do dia previsto. Depois disso, o PSP do pagador não aceita mais. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 7º, § 14 | RIFL enviada depois das 21h do dia previsto | RIFL sem limite de número: a norma não define quantidade (lacuna L6) | [ver](../documentacao/03-agendamento/direto.md#4-regras-de-tempo) |
+| PXA-AGD-08 | PSP do pagador NÃO DEVERIA recusar o agendamento por falta de saldo ou de limite diário: essas verificações ocorrem na efetivação. | NÃO DEVERIA | Importante | sim | todas | desde 2025-06-16 | Leitura nossa dos arts. 6º e 7º da IN BCB 513/2024 (registrada na seção 7 de agendamento/direto.md) | Agendamento recusado com AM04 ou por limite diário | Recusa de agendamento por valor ou data (outras regras) | [ver](../documentacao/03-agendamento/direto.md#7-validações) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Contar a NTAG pelo vencimento | Mais simples | Diverge da IN 513 quando o vencimento muda de dia | A IN 513 prevalece pela ordem de confiança |
+
+## Consequências
+
+- Ganhos: regras de tempo verificáveis.
+- Perdas aceitas: D1 pode gerar diferença de um dia em casos de ajuste de dia útil.
+
+## Gatilhos de revisão
+
+- O Catálogo ou a IN 513 mudarem a base da contagem da NTAG.
+
+## Referências
+
+- [Agendamento, direto](../documentacao/03-agendamento/direto.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0006-gestao-do-agendamento.md" bytes=3446 sha256=9327e92021c57a226064b5417623e561ff22b12d016c49a003968d5610591146 codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0006: Gestão do agendamento
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** GAG
+
+## Contexto
+
+- O cliente pode cancelar um agendamento até 23h59 da véspera. A empresa pode cancelar até 22h. Depois, o pagamento segue.
+
+## Decisão
+
+- Os prazos da IN 513 valem. A possibilidade de o cliente cancelar uma NTAG é **divergência D2**, e a resposta é **INDETERMINADO** até a confirmação do BCB. Não se afirma nenhum dos dois lados.
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-GAG-01 | Cliente pode cancelar um agendamento até 23h59 da véspera. Depois disso, o pagamento segue. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 8º, I | Cancelamento aceito depois de 23h59 da véspera | Cancelamento feito dentro do prazo, mesmo com o pagamento já pedido pelo PSP | [ver](../documentacao/04-gestao-agendamento/direto.md#4-regras-de-tempo) |
+| PXA-GAG-02 | PSP do recebedor DEVE enviar o pedido de cancelamento da empresa ao PSP do pagador até as 22h da véspera. Depois disso, o PSP do pagador recusa com FBRD. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 8º, II; código FBRD do Catálogo do SPI 5.13.2 | Cancelamento da empresa aceito depois das 22h da véspera | Pedido feito até 22h, mesmo que chegue depois (o prazo vale para a chegada ao PSP do pagador) | [ver](../documentacao/04-gestao-agendamento/direto.md#4-regras-de-tempo) |
+| PXA-GAG-03 | NTAG cancelada pelo cliente: a norma é divergente. Pelo art. 8º, I, da IN 513, o cancelamento é obrigatório até 23h59; pelo Manual de Padrões 2.11.0, o cliente não pode cancelar NTAG. Valor em aberto: INDETERMINADO até confirmação do BCB. | NÃO DEVE | Crítico | sim | todas | desde 2025-06-16 | Manual de Padrões 2.11.0, Anexo IV, 3.3.7, contra IN BCB 513/2024, art. 8º, I (divergência D2) | Cancelamento de NTAG pelo cliente aceito, ou recusado sem o código correto | Cancelamento de agendamento que não é NTAG (ver PXA-GAG-01) | [ver](../documentacao/00-referencias/divergencias-e-lacunas.md) |
+| PXA-GAG-04 | PSP do pagador DEVERIA responder ao cancelamento (camt.055) em 12 horas. Passado esse prazo, vale como cancelado. | DEVERIA | Importante | não | todas | desde 2025-06-16 | Manual de Tempos 7.0, 3.4 | Resposta a camt.055 depois de 12 horas | Cancelamento já concluído antes da resposta | [ver](../documentacao/04-gestao-agendamento/direto.md#4-regras-de-tempo) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Permitir sempre o cancelamento de NTAG | Atende o cliente | Pode contrariar o Manual de Padrões | Divergência em aberto |
+
+## Consequências
+
+- Ganhos: a incerteza fica registrada e rastreável.
+- Perdas aceitas: a regra PXA-GAG-03 fica INDETERMINADA até a resposta do BCB.
+
+## Gatilhos de revisão
+
+- Resposta do BCB sobre D2.
+- Nova versão do Manual de Padrões.
+
+## Referências
+
+- [Gestão do agendamento, direto](../documentacao/04-gestao-agendamento/direto.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0007-efetivacao-novas-tentativas.md" bytes=3753 sha256=76d4dadd3697c5a04b1f7a1ff8ee19709501e3b9f7315d3009eb5a3712a6a764 codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0007: Efetivação e novas tentativas
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** EFT
+
+## Contexto
+
+- A efetivação ocorre nas janelas de 0h às 8h e de 18h às 21h, no canal secundário. Há análise de fraude que pode adiar a ordem.
+
+## Decisão
+
+- A efetivação segue as janelas da IN 513, art. 7º. A análise de fraude de 30 e 60 minutos (Manual de Tempos 7.0, seção 2) é aplicada ao Pix Automático por interpretação (lacuna L3).
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-EFT-01 | PSP do pagador NÃO DEVE efetivar a cobrança fora das janelas de 0h às 8h e de 18h às 21h. | NÃO DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 7º, §§ 1º e 4º | Liquidação ou débito registrado fora das duas janelas | Análise de fraude que atrasa a ordem dentro da janela (ver PXA-EFT-05) | [ver](../documentacao/05-efetivacao/direto.md#4-regras-de-tempo) |
+| PXA-EFT-02 | PSP do pagador DEVE verificar o saldo e o limite diário na efetivação. Falta de saldo gera AM04 ou AB10 na tentativa. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 512/2024, arts. 9º a 12; Catálogo do SPI 5.13.2, código AM04 | Pagamento sem checagem de saldo ou de limite diário | Pagamento que cabe no limite do dia em que é feito, mesmo que o agendamento tenha sido em outro dia | [ver](../documentacao/05-efetivacao/direto.md#7-validações) |
+| PXA-EFT-03 | PSP do pagador DEVE liquidar a ordem no canal secundário em até 45 minutos. Passado esse prazo, o SPI rejeita. | DEVE | Crítico | não | todas | desde 2025-06-16 | Manual de Tempos 7.0, 1.2 | Liquidação depois de 45 minutos sem rejeição registrada | Ordem rejeitada pelo SPI por prazo, que é o resultado esperado | [ver](../documentacao/05-efetivacao/direto.md#4-regras-de-tempo) |
+| PXA-EFT-04 | PSP do pagador DEVERIA informar ao BCB, em até 30 dias após a liquidação, o pagamento liquidado fora do SPI (trck.002). | DEVERIA | Importante | não | todas | desde 2025-06-16 | Manual de Tempos 7.0, 1.4 | Pagamento fora do SPI sem trck.002 depois de 30 dias | Pagamento dentro do SPI, que não usa trck.002 | [ver](../documentacao/05-efetivacao/direto.md#4-regras-de-tempo) |
+| PXA-EFT-05 | Com suspeita de fraude, o PSP do pagador DEVERIA concluir a análise em 30 minutos (dias úteis, 8h às 20h) ou 60 minutos (demais horários), avisar o cliente e oferecer o cancelamento durante a análise. | DEVERIA | Importante | sim | todas | desde 2026-12-20 | Manual de Tempos 7.0, seção 2, aplicado ao Pix Automático por interpretação (lacuna L3) | Análise que passa do prazo sem aviso ao cliente | Análise dentro do prazo, ainda que o efeito sobre o fim da janela siga em aberto | [ver](../documentacao/05-efetivacao/direto.md#15-interpretações-e-dúvidas-em-aberto) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Efetivar fora das janelas | Mais chances de pagamento | Contraria a norma | Janelas são obrigatórias |
+
+## Consequências
+
+- Ganhos: a regra de janela é verificável.
+- Perdas aceitas: o efeito da análise sobre o fim da janela segue em aberto.
+
+## Gatilhos de revisão
+
+- Nova versão do Manual de Tempos, na seção 2.
+
+## Referências
+
+- [Efetivação, direto](../documentacao/05-efetivacao/direto.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0008-devolucao-e-med.md" bytes=5373 sha256=552d6edd5d770dcbeb5d4a7230f7cbe1351bd85a8f00681b09395cdd83e1eb2c codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0008: Devolução e MED
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** DEV
+
+## Contexto
+
+- A devolução pode ser pedida pelo cliente (MED) até 80 dias da transação, e iniciada até 90 dias dela. A partir de 01/02/2027, a Res. BCB 587 muda o prazo da cobrança híbrida paga por boleto.
+
+## Decisão
+
+- Os prazos do MED e da devolução seguem a norma. A devolução entre PSPs diferentes segue o SPI. A devolução no mesmo PSP, nos livros dele, fica como lacuna L14 (interpretação do projeto).
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-DEV-01 | Na devolução por cobrança indevida (MED), o PSP DEVE devolver ao cliente em 24 horas após o pedido, com recursos próprios. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 513/2024, art. 15 | Devolução feita depois de 24 horas do pedido, ou com recurso do cliente | Devolução ainda em análise dentro do prazo | [ver](../documentacao/05-efetivacao/devolucao-e-med.md#4-regras-de-tempo) |
+| PXA-DEV-02 | Iniciar devolução no MED DEVE acontecer até 90 dias da transação original. Depois disso, não há mais devolução. | DEVE | Crítico | não | todas | desde 2025-06-16 | Regulamento do Pix (Res. BCB 1/2020), art. 41-A, II | Pedido de devolução aceito depois de 90 dias | Pedido dentro de 90 dias, mesmo que a análise dure mais | [ver](../documentacao/05-efetivacao/devolucao-e-med.md#4-regras-de-tempo) |
+| PXA-DEV-03 | Contestação no MED NÃO DEVERIA ser aceita depois de 80 dias da transação. | NÃO DEVERIA | Importante | não | todas | desde 2025-06-16 | Requisitos Mínimos para a Experiência do Usuário 7.3, capítulo MED | Contestação aceita depois de 80 dias | Contestação dentro de 80 dias, mesmo que a devolução venha depois | [ver](../documentacao/05-efetivacao/devolucao-e-med.md#4-regras-de-tempo) |
+| PXA-DEV-04 | A partir de 01/02/2027, na cobrança híbrida paga por boleto, a devolução DEVE ser feita em 24 horas. | DEVE | Crítico | não | todas | a partir de 2027-02-01 | Res. BCB 587/2026, art. 41-A, § 3º | Devolução de cobrança híbrida paga por boleto feita depois de 24 horas | Cobrança híbrida que não foi paga por boleto | [ver](../documentacao/05-efetivacao/devolucao-e-med.md#mudanças-já-anunciadas) |
+| PXA-DEV-05 | Quando cliente e empresa estão no mesmo PSP, o PSP DEVERIA devolver e se ressarcir nos próprios livros (lacuna L14). | DEVERIA | Importante | sim | direto | desde 2025-06-16 | Lacuna L14, registrada em divergencias-e-lacunas.md (as normas não tratam do caso) | Devolução do mesmo PSP feita por SPI quando poderia ser nos livros | Devolução entre PSPs diferentes, que segue o SPI | [ver](../documentacao/00-referencias/divergencias-e-lacunas.md) |
+| PXA-DEV-06 | PSP do recebedor DEVERIA concluir a solicitação pix_automatico no DICT em 48 horas, no percentil 95 (indicador da ANS). | DEVERIA | Importante | sim | todas | desde 2025-06-16 | Manual de Tempos 7.0, 4.2.1.9 (lacuna L12) | Percentil 95 das solicitações acima de 48 horas | Solicitação ainda pendente por causa do próprio cliente | [ver](../documentacao/05-efetivacao/devolucao-e-med.md#15-interpretações-e-dúvidas-em-aberto) |
+| PXA-DEV-07 | A pacs.004 de devolução DEVE trazer no idFimAFim (OrgnlEndToEndId) o E2E da pacs.008 original, e no idOperacao (RtrId) um identificador único, com 32 caracteres no formato D, ISPB do agente, yyyyMMddHHmm em UTC e sequencial de 11 caracteres. | DEVE | Crítico | não | todas | desde 2025-06-16 | Catálogo do SPI 5.13.2, planilha PACS004 (campos OrgnlEndToEndId e ReturnIdentification); Manual Operacional do DICT 8.5 | pacs.004 sem idFimAFim, com E2E diferente do da pacs.008 original, ou com idOperacao fora do formato ou repetido | idOperacao gerado pelo participante indireto, com o ISPB dele, que é válido | [ver](../documentacao/00-referencias/mensagens-e-campos.md#pacs004-devolução-de-pagamento-liquidado) |
+| PXA-DEV-08 | Na devolução de golpe (fundada suspeita de fraude, MED de fraude), a pacs.004 DEVE usar o código FR01 em codigoDevolucao. | DEVE | Crítico | não | todas | desde 2025-06-16 | Catálogo do SPI 5.13.2, planilha PACS004 (domínio FR01); Manual Operacional do DICT 8.5, capítulo 20 (Recuperação de Valores) | pacs.004 de golpe com codigoDevolucao diferente de FR01 | Cobrança indevida por erro do PSP do pagador: segue o fluxo 17.3 do DICT, com pacs.008 e REFU, não pacs.004 | [ver](../documentacao/05-efetivacao/devolucao-e-med.md#13-situação-final) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Devolver só pelo SPI | Padronizado | Mesmo PSP não precisa do SPI | Lacuna L14 em aberto |
+
+## Consequências
+
+- Ganhos: prazos verificáveis.
+- Perdas aceitas: L14 segue em aberto.
+
+## Gatilhos de revisão
+
+- Resposta do BCB sobre L14 ou L12.
+
+## Referências
+
+- [Devolução e MED](../documentacao/05-efetivacao/devolucao-e-med.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0009-limites-prazos-contas.md" bytes=5384 sha256=6ece5c10bd86e5b18f791fbd82ad667a83ea412638ad1c570b9860b37fa342af codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0009: Limites, prazos, tipos de conta
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** LIM, CTA
+
+## Contexto
+
+- Limites de valor, de quantidade e tipos de conta aceitos ficam em referências comuns. A conta-salário muda a partir de 01/07/2027 pela Res. BCB 587.
+
+## Decisão
+
+- O valor máximo começa desligado. O limite diário é verificado na efetivação. A conta-salário é recusada até 30/06/2027 (SA01), e a partir de 01/07/2027 só pode pagar por Pix Automático.
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-LIM-01 | PSP do pagador DEVE verificar o limite diário do dia em que o pagamento é feito, e não o do dia do agendamento. | DEVE | Crítico | não | todas | desde 2025-06-16 | IN BCB 512/2024, arts. 9º a 12 | Limite diário checado no dia do agendamento | Agendamento em um dia e pagamento em outro, com o limite do dia do pagamento | [ver](../documentacao/00-referencias/limites.md#limites-de-valor) |
+| PXA-LIM-02 | O valor máximo começa desligado e só vale para agendamentos futuros. O PSP DEVE tratar como sem limite até o cliente ligá-lo. | DEVE | Crítico | não | todas | desde 2025-06-16 | Requisitos Mínimos para a Experiência do Usuário 7.3, itens 28 a 31 | Recusa por valor máximo que o cliente não ligou | Valor máximo ligado: aí vale a regra de PXA-AGD-03 | [ver](../documentacao/00-referencias/limites.md#valor-máximo) |
+| PXA-LIM-03 | PSP do pagador DEVERIA responder ao pedido de aumento do limite diário em até 8 horas. | DEVERIA | Importante | não | todas | desde 2025-06-16 | IN BCB 512/2024, art. 12, § 2º | Pedido de aumento sem resposta em 8 horas | Redução do limite, que é imediata e não tem prazo de resposta | [ver](../documentacao/00-referencias/limites.md#limite-diário) |
+| PXA-LIM-04 | Não DEVE haver mais de uma cobrança por ciclo (sem contar RIFL e NTAG). A recusa do agendamento é a consequência. | NÃO DEVE | Crítico | não | todas | desde 2025-06-16 | Manual de Padrões 2.11.0, Anexo IV, 4.3.1 | Segunda cobrança agendada no mesmo ciclo | RIFL ou NTAG no mesmo ciclo | [ver](../documentacao/00-referencias/limites.md#limites-de-quantidade) |
+| PXA-LIM-05 | Uma pain.013 NÃO DEVE conter mais de 500 cobranças. | NÃO DEVE | Crítico | não | todas | desde 2025-06-16 | Catálogo do SPI 5.13.2, pain.013 | Arquivo ou mensagem com 501 ou mais cobranças | Mensagens em lote dentro do limite | [ver](../documentacao/00-referencias/limites.md#limites-de-quantidade) |
+| PXA-CTA-01 | O recebedor DEVE ser empresa, com CNPJ ativo há pelo menos 6 meses e sem indícios de fraude. | DEVE | Crítico | sim | todas | desde 2025-06-16 | Regulamento do Pix (Res. BCB 1/2020), art. 11-T, § 1º (divergência D6) | Recebedor pessoa física, ou CNPJ com menos de 6 meses | Empresa com CNPJ antigo, mas sob suspeita de fraude: não é o caso | [ver](../documentacao/00-referencias/tipos-de-conta.md#quais-contas-servem) |
+| PXA-CTA-02 | Até 30/06/2027, PSP do pagador NÃO DEVE autorizar débito de conta-salário: a autorização é recusada com SA01. | NÃO DEVE | Crítico | não | todas | 2025-06-16 a 2027-06-30 | Catálogo do SPI 5.13.2, pain.012, código SA01 | Autorização aceita para conta de salário | Conta de poupança, corrente ou pagamento (aceitas) | [ver](../documentacao/00-referencias/tipos-de-conta.md#quais-contas-servem) |
+| PXA-CTA-03 | A partir de 01/07/2027, a conta-salário só PODE pagar por Pix Automático, e NÃO DEVE receber outros Pix (exceto os enviados pelo Tesouro Nacional e as devoluções). | NÃO DEVE | Crítico | não | todas | a partir de 2027-07-01 | Res. BCB 587/2026, art. 3º, alínea f, do Regulamento do Pix | Conta-salário recebendo Pix que não seja do Tesouro nem devolução | Pix Automático pago por conta-salário, que passa a ser permitido | [ver](../documentacao/00-referencias/tipos-de-conta.md#mudanças-já-anunciadas) |
+| PXA-CTA-04 | Número da conta: até 20 dígitos, com dígito verificador. Agência: até 4 dígitos, sem dígito verificador. Letra vira 0. | DEVE | Crítico | não | todas | desde 2025-06-16 | Catálogo do SPI 5.13.2, campos de conta da pain.013 e pacs.008 | Número com mais de 20 dígitos, ou agência com dígito verificador | Conta sem agência, em que o campo de agência fica vazio | [ver](../documentacao/00-referencias/tipos-de-conta.md#como-preencher) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Manter a conta-salário fora em todo o período | Mais simples | Ignora a Res. BCB 587 a partir de 2027 | Regra com vigência explícita |
+
+## Consequências
+
+- Ganhos: vigência explícita por regra.
+- Perdas aceitas: a regra futura depende da agenda.
+
+## Gatilhos de revisão
+
+- Confirmação do efeito da Res. BCB 587 na conta-salário (lacuna L18).
+
+## Referências
+
+- [Limites](../documentacao/00-referencias/limites.md)
+- [Tipos de conta](../documentacao/00-referencias/tipos-de-conta.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0010-comunicacoes-ao-cliente.md" bytes=3741 sha256=1c7853898d72595efa524d74e0ab18a648b3217e3509c3c871fb8b304ee4d790 codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0010: Comunicações ao cliente
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** COM
+
+## Contexto
+
+- O PSP avisa o cliente pagador de agendamento, de falta de saldo ou de limite, de pagamento e de cancelamento. No Open Finance, o aviso de consentimento é do PSI.
+
+## Decisão
+
+- O cliente só pode desligar o aviso de agendamento feito. Os demais avisos são obrigatórios.
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-COM-01 | Ao cliente pagador, o PSP DEVERIA avisar o agendamento feito, com que é Pix Automático, a empresa, o valor e a data. Só este aviso pode ser desligado pelo cliente. | DEVERIA | Importante | não | todas | desde 2025-06-16 | Requisitos Mínimos para a Experiência do Usuário 7.3, item 44 | Agendamento feito sem aviso ao cliente, com o aviso ainda ligado | Cliente que desligou o aviso de agendamento feito | [ver](../documentacao/00-referencias/comunicacoes-ao-cliente.md#ao-cliente-pagador) |
+| PXA-COM-02 | Após falta de saldo, o PSP DEVERIA avisar o motivo, a nova tentativa no mesmo dia e o horário da última tentativa. | DEVERIA | Importante | não | todas | desde 2025-06-16 | Requisitos Mínimos para a Experiência do Usuário 7.3, item 45 | Aviso de falta de saldo sem a hora da última tentativa | Aviso de falta de saldo após a última tentativa, em que a hora já não se aplica | [ver](../documentacao/00-referencias/comunicacoes-ao-cliente.md#ao-cliente-pagador) |
+| PXA-COM-03 | Os avisos de não pagamento, de pagamento feito e de cancelamento NÃO DEVERIAM poder ser desligados pelo cliente. | NÃO DEVERIA | Importante | não | todas | desde 2025-06-16 | Requisitos Mínimos para a Experiência do Usuário 7.3, itens 45 a 52 | Opção de desligar um desses avisos | Desligar o aviso de agendamento feito (PXA-COM-01) | [ver](../documentacao/00-referencias/comunicacoes-ao-cliente.md#ao-cliente-pagador) |
+| PXA-COM-04 | No Open Finance, o PSI NÃO DEVE dizer à empresa que faltou saldo ou limite, nem informar o valor máximo do cliente. | NÃO DEVE | Crítico | não | open-finance | desde 2025-06-16 | Guia do Pix Automático no Open Finance, seção 2.2 | Aviso à empresa com motivo de saldo ou limite, ou com o valor máximo | Aviso de cancelamento ou de agendamento feito, que é permitido | [ver](../documentacao/00-referencias/comunicacoes-ao-cliente.md#à-empresa) |
+| PXA-COM-05 | PSP do recebedor DEVERIA avisar a empresa quando a autorização for confirmada ou cancelada, e quando o agendamento for feito. | DEVERIA | Importante | não | direto | desde 2025-06-16 | Manual de Fluxos 2.1, seções 5.1 e 5.2.1.1 | Autorização confirmada sem aviso à empresa | Aviso pela API Pix ou pelo arquivo padronizado, conforme o canal | [ver](../documentacao/00-referencias/comunicacoes-ao-cliente.md#à-empresa) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Permitir desligar todos os avisos | Menos ruído | Contraria o item 44 e os seguintes | Requisito de experiência |
+
+## Consequências
+
+- Ganhos: aviso obrigatório rastreável.
+- Perdas aceitas: mais notificações ao cliente.
+
+## Gatilhos de revisão
+
+- Nova versão dos Requisitos Mínimos 7.3.
+
+## Referências
+
+- [Comunicações ao cliente](../documentacao/00-referencias/comunicacoes-ao-cliente.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/ADR-PIXAUTO-0011-debito-automatico-pix-automatico.md" bytes=4413 sha256=d5a6e8c9daf3908b07e5a3f570dbbadf02c8c4dc2cdb8404d3b30cd9aa91901a codificacao=texto quebra_final=sim
+# ADR-PIXAUTO-0011: Débito automático × Pix Automático
+
+- **Status:** Aceita
+- **Tipo:** decisão
+- **Data:** 2026-12-20
+- **Responsáveis:** mantenedores do ai-code-foundry
+- **Assunto/prefixo:** DEB
+
+## Contexto
+
+- O débito automático é regido por norma própria (Res. CMN 4.790/2020 e Res. BCB 51/2020), e não é mensagem do SPI. O art. 2º-A (Res. CMN 5.251/2025 e Res. BCB 505/2025) exige Pix Automático para PJ ou entidade não autorizada, a partir de 13/10/2025.
+- Há quatro marcos: 01/01/2027 (fim da exceção de tributos e convênios em conta de depósito), 01/02/2027 e 01/07/2027 (Res. BCB 587 e 565) e 01/01/2028 (pré-pagas, Res. BCB 631).
+
+## Decisão
+
+- O alcance de 'PJ ou entidade não autorizada' é **INDETERMINADO** (L15). A permanência do art. 2º-A na Res. BCB 51 a partir de 01/07/2027 é **INDETERMINADA** (L17). O prazo de 01/01/2028 em conta de depósito após a revogação da 4.790 é **INDETERMINADO** (L16).
+
+### Regras verificáveis
+
+Em revisão, o achado cita o ID e esta ADR. Regra com `Ajustável: não` é normativa, e a de `sim` registra decisão do projeto sobre divergência ou lacuna.
+
+| ID | Regra | Nível | Severidade | Ajustável | Variante | Vigência | Fonte normativa | Como detectar | Não é violação | Explicação |
+|---|---|---|---|---|---|---|---|---|---|---|
+| PXA-DEB-01 | Recebedor PJ ou entidade não autorizada pelo BCB DEVE cobrar exclusivamente por Pix Automático, e não por débito automático (art. 2º-A). O alcance da expressão é INDETERMINADO (lacuna L15). | DEVE | Crítico | sim | todas | desde 2025-10-13 | Res. CMN 5.251/2025 e Res. BCB 505/2025, art. 2º-A (lacuna L15) | Débito automático cobrado de PJ ou de entidade não autorizada, fora da exceção do § 1º | Mesma instituição depositária da destinatária (art. 2º-A, § 1º) | [ver](../documentacao/00-referencias/debito-automatico.md) |
+| PXA-DEB-02 | Até 01/01/2027, tributos, convênios de serviços públicos e planos de saúde em conta de depósito PODEM usar débito automático. A partir de 01/01/2027, NÃO DEVEM (lacuna L16 sobre o prazo após 01/07/2027). | NÃO DEVE | Crítico | sim | todas | a partir de 2027-01-01 | Res. CMN 5.278/2025 e Res. BCB 544/2025 (prazo de 01/01/2027); Res. BCB 631/2026 (pré-pagas até 01/01/2028); lacuna L16 sobre o prazo após 01/07/2027 | Débito automático de tributo ou convênio em conta de depósito depois de 01/01/2027 | Mesmos recebedores em conta pré-paga até 01/01/2028 (Res. BCB 631) | [ver](../documentacao/00-referencias/debito-automatico.md) |
+| PXA-DEB-03 | A partir de 01/07/2027, a Res. BCB 565 reescreve a Res. BCB 51 e exige autorização prévia e expressa para o débito automático, com recusa pela depositária só com justificativa. A permanência do art. 2º-A nessa norma é INDETERMINADA (lacuna L17). | DEVE | Crítico | sim | todas | a partir de 2027-07-01 | Res. BCB 565/2026, que reescreve a Res. BCB 51/2020, art. 3º, caput e art. 5º, § 3º (lacuna L17) | Autorização de débito automático sem ser prévia e expressa, a partir de 01/07/2027 | Débito automático anterior a 01/07/2027, pela redação da 4.790 | [ver](../documentacao/00-referencias/debito-automatico.md) |
+| PXA-DEB-04 | A Res. CMN 4.790/2020 é revogada em 01/07/2027 pela Res. CMN 5.299/2026. Até essa data, a 4.790 continua a reger as contas de depósito e a conta-salário. | DEVE | Crítico | não | todas | 2025-06-16 a 2027-06-30 | Res. CMN 5.299/2026, art. 6º | Aplicação da 4.790 depois de 30/06/2027 | Aplicação da 4.790 antes de 01/07/2027 | [ver](../documentacao/00-referencias/debito-automatico.md) |
+
+## Alternativas consideradas
+
+| Alternativa | Ganho | Custo / risco | Por que foi descartada |
+|---|---|---|---|
+| Afirmar o alcance mais amplo do art. 2º-A | Regra simples | Pode obrigar instituição autorizada a mudar a cobrança | Ambiguidade registrada |
+
+## Consequências
+
+- Ganhos: a regra de convivência fica explícita.
+- Perdas aceitas: três regras ficam INDETERMINADAS até a confirmação do BCB.
+
+## Gatilhos de revisão
+
+- Antes de 01/01/2027: conferir a 4.790 e a Res. BCB 51 na redação vigente, e a publicação de qualquer prorrogação.
+- Publicação de resposta do BCB sobre L15, L16 ou L17.
+
+## Referências
+
+- [Débito automático](../documentacao/00-referencias/debito-automatico.md)
+- [Normas: débito automático](../normas/13-debito-automatico/README.md)
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/README.md" bytes=4355 sha256=5f9be408db0f679bba57352070e37e183f544d86e5e6edc00d017c2009a3083b codificacao=texto quebra_final=sim
+---
+titulo: ADRs do Pix Automático
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# ADRs do Pix Automático
+
+Registro das decisões sobre o Pix Automático e o débito automático, com as regras verificáveis `PXA-*`. Cada regra liga a norma (ou a divergência e lacuna registrada) à seção do documento que a explica.
+
+- **Data de referência:** 2026-12-20
+- **Total de regras:** 55
+- **Regras DEVE/NÃO DEVE vigentes:** 36 (ver [checklist](checklist-validacao.md))
+
+## Índice
+
+| ADR | Assunto | Prefixo | Status | Regras |
+|---|---|---|---|---|
+| [ADR-PIXAUTO-0001](ADR-PIXAUTO-0001-fonte-unica-data-referencia-vigencia.md) | Fonte única, data de referência e ritual de atualização | 0 fonte única | Aceita | 0 |
+| [ADR-PIXAUTO-0002](ADR-PIXAUTO-0002-variantes-caminho-do-dinheiro.md) | Variantes e caminho do dinheiro | VAR | Aceita | 3 |
+| [ADR-PIXAUTO-0003](ADR-PIXAUTO-0003-autorizacao.md) | Autorização | AUT | Aceita | 5 |
+| [ADR-PIXAUTO-0004](ADR-PIXAUTO-0004-gestao-da-autorizacao.md) | Gestão da autorização | GAU | Aceita | 4 |
+| [ADR-PIXAUTO-0005](ADR-PIXAUTO-0005-agendamento.md) | Agendamento | AGD | Aceita | 8 |
+| [ADR-PIXAUTO-0006](ADR-PIXAUTO-0006-gestao-do-agendamento.md) | Gestão do agendamento | GAG | Aceita | 4 |
+| [ADR-PIXAUTO-0007](ADR-PIXAUTO-0007-efetivacao-novas-tentativas.md) | Efetivação e novas tentativas | EFT | Aceita | 5 |
+| [ADR-PIXAUTO-0008](ADR-PIXAUTO-0008-devolucao-e-med.md) | Devolução e MED | DEV | Aceita | 8 |
+| [ADR-PIXAUTO-0009](ADR-PIXAUTO-0009-limites-prazos-contas.md) | Limites, prazos, tipos de conta | LIM, CTA | Aceita | 9 |
+| [ADR-PIXAUTO-0010](ADR-PIXAUTO-0010-comunicacoes-ao-cliente.md) | Comunicações ao cliente | COM | Aceita | 5 |
+| [ADR-PIXAUTO-0011](ADR-PIXAUTO-0011-debito-automatico-pix-automatico.md) | Débito automático × Pix Automático | DEB | Aceita | 4 |
+
+## Agenda de vigência
+
+Datas em que uma regra começa ou deixa de valer. Toda regra com `a partir de` ou com fim de vigência aparece aqui.
+
+| Data | O que muda | Regras |
+|---|---|---|
+| 16/06/2025 | Início de operação do Pix Automático (vigência de base de todas as regras de Pix Automático) | PXA-AGD-01, PXA-AGD-02, PXA-AGD-03, PXA-AGD-04, PXA-AGD-05, PXA-AGD-06, PXA-AGD-07, PXA-AGD-08, PXA-AUT-01, PXA-AUT-02, PXA-AUT-03, PXA-AUT-04, PXA-AUT-05, PXA-COM-01, PXA-COM-02, PXA-COM-03, PXA-COM-04, PXA-COM-05, PXA-CTA-01, PXA-CTA-02, PXA-CTA-04, PXA-DEB-04, PXA-DEV-01, PXA-DEV-02, PXA-DEV-03, PXA-DEV-05, PXA-DEV-06, PXA-DEV-07, PXA-DEV-08, PXA-EFT-01, PXA-EFT-02, PXA-EFT-03, PXA-EFT-04, PXA-GAG-01, PXA-GAG-02, PXA-GAG-03, PXA-GAG-04, PXA-GAU-01, PXA-GAU-02, PXA-GAU-03, PXA-GAU-04, PXA-LIM-01, PXA-LIM-02, PXA-LIM-03, PXA-LIM-04, PXA-LIM-05, PXA-VAR-01, PXA-VAR-02, PXA-VAR-03 |
+| 13/10/2025 | Art. 2º-A: recebedor PJ ou entidade não autorizada só usa Pix Automático (Res. CMN 5.251 e Res. BCB 505) | PXA-DEB-01 |
+| 20/12/2026 | Data de referência desta revisão; EFT-05 passa a valer (interpretação) | PXA-EFT-05 |
+| 01/01/2027 | Fim da exceção de tributos, convênios e planos de saúde em conta de depósito (Res. CMN 5.278 e Res. BCB 544) | PXA-DEB-02 |
+| 01/02/2027 | Res. BCB 587: cobrança híbrida e devoluções (arts. 39, 40, 41-A e 11-AA) | PXA-DEV-04 |
+| 30/06/2027 | Último dia da Res. CMN 4.790, com a conta-salário recusada (SA01); revogação em 01/07/2027 | PXA-CTA-02, PXA-DEB-04 |
+| 01/07/2027 | Res. BCB 587 (conta-salário pagadora só de Pix Automático); Res. BCB 565 (débito automático); revogação da 4.790 (Res. CMN 5.299) | PXA-CTA-03, PXA-DEB-03 |
+
+## Como ler
+
+1. Em cada ADR, a tabela "Regras verificáveis" tem os campos na ordem `ID`, `Regra`, `Nível`, `Severidade`, `Ajustável`, `Variante`, `Vigência`, `Fonte normativa`, `Como detectar`, `Não é violação` e `Explicação`.
+2. `Ajustável: não` é norma; `Ajustável: sim` é interpretação ou divergência do projeto. Regra `sim` com decisão INDETERMINADA não deve ser afirmada como fato.
+3. Para responder, escolha a regra cuja vigência inclui a data de referência.
+
+## Atualização
+
+Ao mudar uma norma, siga [o ritual de atualização](ADR-PIXAUTO-0001-fonte-unica-data-referencia-vigencia.md). Para regenerar tudo, rode `python scripts/remontar_pixauto.py`, que gera as ADRs, o índice, o checklist e a cópia embutida, e depois valida.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/adrs-pixauto/checklist-validacao.md" bytes=6947 sha256=e76fb64fed8e212447b4ec66542f7fd07ad2f13d59c939ade07bee95d42bbce5 codificacao=texto quebra_final=sim
+# Checklist de validação do Pix Automático
+
+Lista exata das regras **DEVE** e **NÃO DEVE** vigentes na data de referência. O validador falha se a lista divergir do conjunto de regras críticas das ADRs. Regra com vigência futura entra quando a data chegar.
+
+- Data de referência: 2026-12-20
+- Gerado a partir das tabelas das ADRs em `ADR-PIXAUTO-*.md`. Cada linha cita o ID e a ADR.
+
+## Variantes (`PXA-VAR-*`)
+
+- [ ] PXA-VAR-01 (NÃO DEVE): Dois PSPs diretos não compartilham liquidante: cada um liquida na própria Conta PI. (ADR-PIXAUTO-0002)
+- [ ] PXA-VAR-02 (DEVE): PSP indireto liquida por meio de um liquidante direto, na Conta PI deste, conforme o contrato entre os dois. (ADR-PIXAUTO-0002)
+- [ ] PXA-VAR-03 (NÃO DEVE): No Open Finance, o PSI dá a ordem pela API e NÃO DEVE receber, guardar ou liquidar o dinheiro do cliente. (ADR-PIXAUTO-0002)
+
+## Autorização (`PXA-AUT-*`)
+
+- [ ] PXA-AUT-01 (DEVE): PSP do pagador DEVE recusar a autorização com AC01 quando a conta informada não existe. (ADR-PIXAUTO-0003)
+- [ ] PXA-AUT-02 (DEVE): PSP do pagador DEVE conferir o CPF ou CNPJ do pagador e o idRecorrencia, e recusar com AP02 ou AP04 se não conferirem. (ADR-PIXAUTO-0003)
+- [ ] PXA-AUT-05 (NÃO DEVE): PSP do pagador NÃO DEVE usar, para a cobrança, conta diferente da informada na autorização, pois a pain.013 não traz o número da conta do pagador. (ADR-PIXAUTO-0003)
+
+## Gestão da autorização (`PXA-GAU-*`)
+
+- [ ] PXA-GAU-01 (DEVE): Cancelamento da autorização pelo cliente DEVE derrubar os agendamentos a partir do dia seguinte. O agendamento do próprio dia segue. (ADR-PIXAUTO-0004)
+- [ ] PXA-GAU-02 (DEVE): Cancelamento da recorrência pela empresa, feito até as 22h, DEVE derrubar os agendamentos a partir do dia seguinte. (ADR-PIXAUTO-0004)
+- [ ] PXA-GAU-03 (DEVE): Cancelamento da recorrência pela empresa entre 22h e 23h59 DEVE manter também o agendamento do dia seguinte. (ADR-PIXAUTO-0004)

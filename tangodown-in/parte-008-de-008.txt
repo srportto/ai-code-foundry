@@ -1,0 +1,1635 @@
+#@@TANGODOWN PARTE 8/8
+
+# O que muda na versão 7.4, em 01/03/2027
+
+| Tema | Mudança |
+|---|---|
+| QR Code | Vedado mostrar ou salvar chave e conta, **mesmo sem `txid`** |
+| Comprovantes | Nome fantasia obrigatório, se existir. Vedados propaganda, ofertas e links |
+| Contatos favoritos | Novo. Alertar se a identificação do recebedor mudar |
+| Marcação de fraude | Nova mensagem quando o Pix não puder ser feito por esse motivo |
+| Extrato | Sinais "+" e "−", e os termos "Pagamento" e "Recebimento" |
+| Reivindicação de posse | Só para chave de celular |
+| Resposta à "Solicitação ao Pagador" | Vai em `informacoesEntreUsuarios` da `pacs.008` |
+| Pix Automático | "Objeto do pagamento" em destaque. Aviso quando a autorização cai por falta de resposta do recebedor |
+| MED | Capítulo refeito, com triagem de elegibilidade antes de abrir a recuperação e comprovantes de devolução |
+
+# O que mudou na versão 7.3
+
+Ajustes no capítulo do MED: avisos ligados à transação de cada camada, proibição de expor nomes de terceiros e validade para qualquer canal de atendimento.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/05-manual-de-redes-do-sfn/README.md" bytes=6672 sha256=36e9de581212844d5bb6312517ba9da848cac6fb99b789dd486e36cd2110013a codificacao=texto quebra_final=sim
+---
+documento: Manual de Redes do SFN
+versao_vigente: "9.4"
+data_da_versao: 2026-08-14
+proxima_versao: nenhuma publicada
+verificado_em: 2026-12-20T09:45:28-03:00
+fonte: https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Manual_de_Redes_do_SFN_Ver_9.4.pdf
+leitura: integral
+---
+
+# Manual de Redes do SFN
+
+Define os padrões da Rede do Sistema Financeiro Nacional (RSFN), por onde passa todo o tráfego entre participantes e o BCB, inclusive o do Pix.
+
+- **Documento oficial:** [versão 9.4 (PDF)](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Manual_de_Redes_do_SFN_Ver_9.4.pdf)
+- **Justificativa das mudanças:** [requisitos aprovados para a 9.4 (PDF)](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/DRT-Redes-Aprovados-9.4.pdf)
+- **Página de publicação:** [Comunicação eletrônica de dados no SFN](https://www.bcb.gov.br/estabilidadefinanceira/comunicacaodados)
+- **Contato:** infra.rsfn@bcb.gov.br
+- **Cópia local da versão vigente:** PDF (`docs/00-normas-gerais-vigentes/05-manual-de-redes-do-sfn/Manual_de_Redes_do_SFN_Ver_9.4.pdf`)
+
+> **Divergência no documento oficial:** o histórico de revisões cita a "Resolução BCB 598, de 05/09/2025". O texto do manual e o documento de requisitos citam a **Resolução BCB 498**, da mesma data, que trata dos provedores de acesso à rede. Use a 498.
+
+## Formas de conexão
+
+| Forma | Exigências |
+|---|---|
+| Direta | Uma conexão com **cada** operadora e contrato de gerência de segundo nível |
+| Por provedor (PSTI) | Provedor credenciado pelo BCB e **dois** acessos redundantes e independentes |
+| Híbrida | Mais de uma forma ao mesmo tempo, com separação por tipo de tráfego: SPB01, SPB02, grupo MES ou Pix |
+
+- **Operadoras atuais:** Claro NXT ("Vermelha") e consórcio RTM/Embratel ("Azul").
+- **Gerência de segundo nível (GI2N):** CPqD, 24 horas por dia, 7 dias por semana.
+- Câmaras e prestadores de compensação precisam de dois sites, cada um com as duas operadoras.
+
+```mermaid
+flowchart LR
+    P1[Participante com conexão direta] --> V[Operadora Vermelha]
+    P1 --> A[Operadora Azul]
+    P2[Participante sem conexão direta] -->|dois acessos independentes| T[PSTI]
+    T --> V
+    T --> A
+    V --> B[BCB: SPI, DICT, STR]
+    A --> B
+```
+
+## Quem pode falar com quem
+
+- Participantes se comunicam com o BCB, as câmaras, os prestadores de serviço e o próprio PSTI.
+- **É proibida** a comunicação direta entre participantes, entre PSTIs, ou entre os dois sites de um mesmo participante pela RSFN.
+
+## Obrigações do participante
+
+- Usar certificado próprio e proteger as chaves privadas.
+- Seguir os padrões do manual e as regras de cada serviço.
+- Prestar informações ao gestor do manual.
+
+O BCB pode suspender, **sem aviso prévio**, quem usar a rede em desacordo com o manual e prejudicar os demais. A exclusão garante ampla defesa.
+
+## Obrigações do provedor (PSTI)
+
+- Ter ao menos dois datacenters independentes, cada um com as duas operadoras.
+- Usar canal seguro com os clientes. Pela Internet, é exigida proteção contra negação de serviço.
+- Enviar à GI2N, todo mês, a relação de instituições atendidas.
+- Manter suporte técnico qualificado.
+
+Desde a versão 9.4, as regras de credenciamento saíram do manual e estão na [Resolução BCB 498/2025](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=498), alterada pela [Resolução BCB 547/2026](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=547).
+
+## Requisitos de infraestrutura
+
+**Obrigatórios**
+
+- Firewall *stateful* entre a RSFN e a rede interna.
+- Endereços da RSFN só no segmento da RSFN, com tradução (NAT) para os demais.
+- Registros DNS em `rsfn.net.br` só com endereços da RSFN.
+- Rotas específicas para a RSFN, pelo gateway virtual (HSRP).
+
+**Recomendados com ênfase**
+
+- Redundância de ponta a ponta e centros de processamento em locais distintos.
+- Fornecedores distintos quando o caminho depender de terceiros, inclusive entre a nuvem pública e os roteadores da operadora.
+- Balanceamento de carga, firewall de aplicação e prevenção de intrusão.
+- Testes periódicos de resiliência.
+
+## Topologias
+
+| Modelo | Perfil | Ligação entre sites | Equipamento do participante |
+|---|---|---|---|
+| 1 | C | Link interno, com dois prefixos no DNS | Roteador ou firewall |
+| 2 | A e B | Um roteador de operadora por site, ou os dois no mesmo site | Firewall |
+| 3 | D | Extensão da rede local | Roteadores com BGP |
+| 4 | D | Extensão da rede local | Firewall sem BGP, prefixos somados |
+| 5 | D | Extensão da rede local | Firewall sem BGP, segundo prefixo para NAT |
+| 6 | D | Extensão da rede local | Roteadores com BGP e NAT interno |
+
+O manual lista, por modelo, os testes de queda de circuito, roteador e firewall a executar.
+
+## Serviços da rede
+
+| Serviço | Regra |
+|---|---|
+| DNS | Uso de nomes completos. Dois servidores com autoridade por subdomínio. **TTL zero** para todos os hosts |
+| Hora (NTP) | `ntp.bcb.rsfn.net.br`, porta 123/UDP |
+| Portal | `www.rsfn.net.br`, só de dentro da rede |
+| FTP | Portas 20 e 21. Modo passivo: 1110 a 1121 |
+
+## Mensageria MQ (SPB e MES)
+
+Não se aplica às mensagens do Pix, que usam a [ICOM](../08-manual-das-interfaces-de-comunicacao/README.md).
+
+- Conexão servidor a servidor, com mensagens persistentes de até 4 MB.
+- Homologação e produção usam gerenciadores de filas distintos.
+- A opção `ADOPTNEWMCA` é obrigatória.
+- O comprovante de recebimento pelo BCB é o report COA. Guarde os campos indicados no manual.
+
+| Domínio | Porta do BCB em produção | Porta do BCB em homologação |
+|---|---|---|
+| SPB01 | 1414 | 1514 |
+| SPB02 | Não disponível | Não disponível |
+| MES01 | 12422 | 12522 |
+| MES02 | 13422 | 13522 |
+| MES03 | 14422 | 14522 |
+
+## Prioridade do tráfego do Pix (QoS)
+
+| Tráfego | Portas | Classe |
+|---|---|---|
+| Canal primário, produção | 16422 a 16429 | Ouro |
+| Canal secundário, produção | 17422 a 17429 | Padrão, sem prioridade |
+| Canal primário, homologação | 16522 a 16529 | Padrão, sem prioridade |
+| Canal secundário, homologação | 17522 a 17529 | Padrão, sem prioridade |
+| Transferência de arquivos do Pix | 1130 a 1141 | Infraestrutura |
+
+A classe Platina é a da mensageria de produção do SPB01.
+
+## O que mudou na versão 9.4
+
+- Adequação às novas regras de credenciamento dos provedores.
+- Claro NXT no lugar da Telmex.
+- Canais primário e secundário do Pix na tabela de prioridades.
+- Novas recomendações de alta disponibilidade.
+- Formulário de inclusão de participante movido para o site do BCB.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/06-manual-de-seguranca-do-sfn/README.md" bytes=8963 sha256=3b3bda85b6e3f49146bbe3dc05139f4bdc8bda3580b0d3e958285e88c49e701a codificacao=texto quebra_final=sim
+---
+documento: Manual de Segurança do SFN (Volumes I e II)
+versao_vigente: "6.01"
+data_da_versao: 2026-11-09
+proxima_versao: nenhuma publicada
+prazos_futuros: 2027-02-07 e 2027-03-08 (boas práticas obrigatórias do Volume II)
+verificado_em: 2026-12-20T09:45:28-03:00
+fonte: https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Manual%20de%20Seguran%C3%A7a%20do%20SFN%20-%20Vol.II%20-%20v6.01.pdf
+leitura: integral, exceto o glossário e o Anexo A do Volume I
+---
+
+# Manual de Segurança do SFN
+
+O Volume I traz as regras gerais de segurança da rede. O Volume II traz as regras do Pix, do SPI e do DICT, e substitui o antigo Manual de Segurança do Pix.
+
+- **Volume I:** [versão 6.01 (PDF)](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Manual%20de%20Seguran%C3%A7a%20do%20SFN%20-%20Vol.I%20-%20v6.01.pdf)
+- **Volume II, Pix:** [versão 6.01 (PDF)](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Manual%20de%20Seguran%C3%A7a%20do%20SFN%20-%20Vol.II%20-%20v6.01.pdf)
+- **Justificativa das mudanças:** [documento de requisitos (PDF)](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/DRT_Alteracao_de_Manual_6.01.pdf)
+- **Contato:** suporte.pix@bcb.gov.br
+- **Cópia local da versão vigente:** Volume I (`docs/00-normas-gerais-vigentes/06-manual-de-seguranca-do-sfn/Manual de Segurança do SFN - Vol.I - v6.01.pdf`), Volume II (`docs/00-normas-gerais-vigentes/06-manual-de-seguranca-do-sfn/Manual de Segurança do SFN - Vol.II - v6.01.pdf`)
+
+## Prazos em aberto
+
+| Exigência para participantes do Pix | Prazo |
+|---|---|
+| **a.** Separar totalmente homologação e produção, inclusive redes, credenciais e certificados | 07/02/2027 |
+| **b.** Adotar confiança zero: menor privilégio, múltiplas aprovações, autenticação multifator em acessos privilegiados e revisão trimestral de acessos | 07/02/2027 |
+| **c.** Proteger chaves privadas em HSM ou solução equivalente | 08/03/2027 |
+| **d.** Ter centro de operações de segurança 24x7, ou serviço equivalente, e plano de resposta a incidentes | 08/03/2027 |
+| **e.** Ter governança de risco cibernético, com testes de penetração e simulações de incidentes semestrais | 07/02/2027 |
+| **f.** Tratar riscos de fornecedores, com cláusulas contratuais de segurança | 07/02/2027 |
+| **g.** Fazer campanhas internas contra phishing e engenharia social | 07/02/2027 |
+
+# Volume II: segurança do Pix
+
+## Comunicação
+
+- HTTP/1.1 com TLS 1.2 ou superior e autenticação mútua. A cipher suite `ECDHE-RSA-AES-128-GCM-SHA256` é o mínimo.
+- O acesso à ICOM só é aceito de **endereços IP cadastrados** no módulo SPI do SPB-Web, em homologação e produção.
+- Cadastre só os endereços em uso ou previstos para contingência, com processo formal de revisão.
+
+## Assinatura digital
+
+| | SPI | DICT |
+|---|---|---|
+| O que é assinado | Todas as mensagens | Todas as requisições, exceto consultas (`GET`) |
+| Respostas do BCB | Sempre assinadas | Sempre assinadas |
+| Local da assinatura | `<Sgntr>`, no cabeçalho da mensagem | `<Signature>`, na raiz do XML |
+| Referências assinadas | Três: `KeyInfo`, cabeçalho e documento | Duas: `KeyInfo` e raiz do XML |
+
+- Padrão XMLDSig, com RSA-SHA256, resumo SHA-256 e canonicalização XML exclusiva.
+- No SPI, a `<Reference>` sem o atributo `URI` aponta para o `<Document>`.
+- O participante mantém a base de certificados do BCB para conferir as assinaturas.
+
+## QR Code dinâmico
+
+**PSP do recebedor**
+
+- Hospedar a URL em HTTPS com TLS 1.2 ou superior. A URL tem no máximo 77 caracteres, sem o prefixo de protocolo.
+- Gerar `pixUrlAccessToken` com ao menos 120 bits aleatórios. Se usar UUID, só a versão 4.
+- Terminar o nome do host com `-h` em homologação, e nunca em produção.
+- Entregar o conteúdo como JWS assinado.
+
+| Parâmetro do JWS | Regra |
+|---|---|
+| `alg` | Permitidos: `RS256` e `ES256` ou superiores. Recomendados: `PS256` e `PS512`. Proibidos: `HS*` e `none` |
+| `x5t` ou `x5t#S256` | Identificação do certificado |
+| `jku` | URL das chaves, no mesmo site do certificado cadastrado |
+| `kid` | Identificador da chave |
+
+**Aplicativo do pagador**
+
+1. Conferir TLS, o cadastro do certificado no Pix e o nome do site no certificado.
+2. Obter a chave e validar o certificado e a cadeia.
+3. Validar a assinatura. Só processar o conteúdo se ela for válida.
+4. Em produção, recusar hosts terminados em `-h`.
+
+O participante deve guardar o histórico das transações, com as estruturas JWS, os certificados e as chaves públicas.
+
+**Pix por aproximação:** exige senha ou biometria e tela de confirmação após a aproximação.
+
+## Certificados
+
+| Uso | Arquivo no STA | Tipo |
+|---|---|---|
+| Conexão | `CERTPIC` | ICP-Brasil, padrão SPB |
+| Assinatura de mensagens | `CERTPIA` | ICP-Brasil, padrão SPB |
+| Sites de QR Code dinâmico | `CERTQRC` | Validação estendida (EV), sem curinga |
+| Assinatura do JWS | Não é enviado | Autoridade amplamente conhecida |
+
+- Cada certificado serve a **uma só finalidade** e só ao ambiente Pix.
+- Envie em PEM, sem a cadeia e sem a chave privada. O BCB tem 7 dias para ativar.
+- A lista de certificados de QR Code fica no ARQ. Baixe no máximo uma vez a cada 24 horas.
+- Distribua os novos certificados aos aplicativos em até 7 dias. Antes de usar um certificado novo, recomenda-se esperar 7 dias do cadastro.
+- Reavalie todo ano quem tem acesso ao serviço `SCERTQRC`.
+- Certificados são desativados **24 horas antes** de expirar.
+- Desde 16/11/2026, a desativação a pedido é feita no módulo SPI do SPB-Web.
+
+### Revogação
+
+- O BCB verifica de forma assíncrona e deixa de aceitar transações de quem tiver certificado revogado.
+- O PSP do pagador **ou o iniciador** verifica o certificado do site do QR Code. Se estiver revogado, ou se não for possível verificar, a transação deve ser rejeitada.
+- Se a verificação de um certificado **do BCB** falhar por indisponibilidade, o participante avisa o Deinf e continua aceitando, de forma temporária.
+
+## Aplicativos e APIs
+
+- Prevenir os riscos do OWASP Top Ten e do OWASP API Security Top 10.
+- Autenticar o aplicativo cliente, por exemplo com mTLS, e dificultar engenharia reversa.
+- Concentrar a segurança no servidor.
+- **Não enviar ao aplicativo** CPF completo, agência, conta ou dados de segurança da chave. A exceção para agência e conta é a inserção manual de dados bancários.
+- Proteger a base interna de chaves com *token bucket* igual ou mais restritivo que o do [Manual Operacional do DICT](../10-manual-operacional-do-dict/README.md).
+- No site, permitir consultas e transações Pix só a usuários logados, com proteção contra robôs.
+
+## Retenção de registros
+
+| Dado | Prazo |
+|---|---|
+| XML completo das mensagens da ICOM e `PI-ResourceId` | 10 anos |
+| Consultas ao DICT e respostas | 2 anos |
+| Escritas no DICT, como reivindicações, infrações e devoluções | 10 anos |
+| Consultas de chave e transações nas APIs próprias | 2 anos |
+| Registros ligados a fraudes, varreduras ou incidentes | 10 anos |
+
+- Use horário UTC.
+- Guarde todos os certificados e as chaves públicas, mesmo desativados. **É proibido** guardar chaves privadas para histórico.
+- Entregue os dados descriptografados se o BCB pedir.
+
+# Volume I: regras gerais
+
+Vale também para o Pix, **exceto** na ativação de certificados dos participantes e na segurança de mensagens dos domínios SPB e MES.
+
+## Política
+
+| Exigência | Tipo |
+|---|---|
+| Proteger o acesso físico e lógico à chave privada | Obrigatória |
+| Manter rastreabilidade das transações e das mudanças no ambiente | Obrigatória |
+| Ter ambiente redundante e backup | Obrigatória para câmaras e conglomerados, recomendada aos demais |
+| Ter plano de contingência atualizado | Recomendada |
+| Guardar chaves em dispositivo especializado | Recomendada no Volume I. Para o Pix, o Volume II exige |
+
+## Certificados no padrão SPB
+
+- RSA de 2048 bits, com expoente público diferente de 3.
+- Campo `CN`: razão social e `P` (produção) ou `T` (homologação) com número de controle.
+- É proibido reutilizar chaves públicas ou pedidos de certificado (CSR).
+- Emissores autorizados: Serpro, Certisign, Serasa, CAIXA, Valid e Soluti.
+- No SPB e no MES, a ativação é feita pela mensagem `GEN0006`. No Pix, não: vale o Volume II.
+
+## Mensagens e arquivos do SPB e MES
+
+- Cabeçalho de segurança de 588 bytes.
+- Terceira versão do protocolo: AES-256 em modo GCM, com IV aleatório de 12 bytes. Substituiu o 3DES.
+- Erros de segurança são informados pela mensagem `GEN0004`.
+- Registros de auditoria diários, guardados por 10 anos.
+- A troca do FTP pelo SFTP ocorrerá em datas que o BCB ainda comunicará.
+
+## O que mudou na versão 6.01
+
+Só o Volume II mudou:
+
+- boas práticas obrigatórias de segurança cibernética (seção 1.1);
+- verificação de revogação também pelos iniciadores de pagamento;
+- desativação de certificados pelo SPB-Web.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/07-catalogo-de-servicos-do-sfn/README.md" bytes=9234 sha256=5f66271ff94669a633220bc9b14eca55ec5b41666656a88dce4d7ad84f387098 codificacao=texto quebra_final=sim
+---
+documento: Catálogo de Serviços do SFN (Volumes I a VI)
+versao_vigente: "5.13 (mensagens do SPI: 5.13.2)"
+data_da_versao: 2026-07-24
+data_do_pacote_spi: 2026-10-02
+proxima_versao: "5.14, com publicação prevista para 2027-03-25"
+verificado_em: 2026-12-20T09:45:28-03:00
+fonte: https://www.bcb.gov.br/estabilidadefinanceira/comunicacaodados
+leitura: Volume VI integral, exceto os diagramas; Volumes I a V só introdução, índices e lista de grupos
+---
+
+# Catálogo de Serviços do SFN
+
+Define as mensagens e os arquivos trocados no SFN. Para o Pix, o que importa é o **Volume VI**, com as mensagens ISO 20022 do SPI.
+
+- **Página de publicação:** [Comunicação eletrônica de dados no SFN](https://www.bcb.gov.br/estabilidadefinanceira/comunicacaodados)
+- **Cópias locais das mensagens do SPI:** `docs/01-todos-books-spi` (`docs/01-todos-books-spi`), com as versões 5.07.1, 5.11.1, 5.12.1 e **5.13.2 (vigente)**
+- **Cópia local da versão vigente:** Volume I (`docs/00-normas-gerais-vigentes/07-catalogo-de-servicos-do-sfn/Catalogo_de_Servicos_do_SFN_Volume_I_Versao_513.pdf`), Volume II (`docs/00-normas-gerais-vigentes/07-catalogo-de-servicos-do-sfn/Catalogo_de_Servicos_do_SFN_Volume_II_Versao_513.pdf`), Volume III (`docs/00-normas-gerais-vigentes/07-catalogo-de-servicos-do-sfn/Catalogo_de_Servicos_do_SFN_Volume_III_Versao_513.pdf`), Volume IV (`docs/00-normas-gerais-vigentes/07-catalogo-de-servicos-do-sfn/Catalogo_de_Servicos_do_SFN_Volume_IV_Versao_513.pdf`), Volume V (`docs/00-normas-gerais-vigentes/07-catalogo-de-servicos-do-sfn/Catalogo_de_Servicos_do_SFN_Volume_V_Versao_513.pdf`), Volume VI (`docs/00-normas-gerais-vigentes/07-catalogo-de-servicos-do-sfn/Catalogo_de_Servicos_do_SFN_Volume_VI_Versao_513.pdf`)
+
+## Volumes
+
+| Volume | Conteúdo | Grupos de serviços |
+|---|---|---|
+| [I](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Catalogos/Catalogo_de_Servicos_do_SFN_Volume_I_Versao_513.pdf) | Mensagens do STR e de serviços do BCB | CIR, CMP, LFL, LPI, RCO, RDC, SEL, SLB, SME, SML, STR |
+| [II](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Catalogos/Catalogo_de_Servicos_do_SFN_Volume_II_Versao_513.pdf) | Mensagens de câmaras e prestadores | BMC, CSD, CTP, DDA, LDL, LTR, PAG, SLC, TES |
+| [III](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Catalogos/Catalogo_de_Servicos_do_SFN_Volume_III_Versao_513.pdf) | Serviços genéricos e outros | CAM, CCR, CCS, COR, CQL, ECR, GEN, LEI, PTX, SRC |
+| [IV](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Catalogos/Catalogo_de_Servicos_do_SFN_Volume_IV_Versao_513.pdf) | Dicionários, referências cruzadas e fluxos | Todos |
+| [V](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Catalogos/Catalogo_de_Servicos_do_SFN_Volume_V_Versao_513.pdf) | Arquivos autorizados | CCS, CIR, CMP, CQL, CTP, DDA, GEN, LFL, PAG, PTX, SEL, SLC, STR, TES |
+| [**VI**](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Catalogos/Catalogo_de_Servicos_do_SFN_Volume_VI_Versao_513.pdf) | **Pagamentos instantâneos (SPI)** | Mensagens ISO 20022 |
+
+Os Volumes II e IV foram atualizados em 11/09/2026, com ajustes em mensagens BMC.
+
+## Cronograma
+
+| Versão | Etapa | Data |
+|---|---|---|
+| 5.12 | SPI em produção | 28/06/2026 |
+| 5.13 | Homologação | 13/10/2026 |
+| 5.13 | Produção MES e SPB, exceto DDA e CAM | 24/10/2026 |
+| **5.13** | **Produção SPI** | **25/10/2026** |
+| 5.13 | Produção CAM | 05/12/2026 |
+| 5.13 | Produção DDA | A definir pela Núclea |
+| 5.14 | Publicação | 25/03/2027 |
+| 5.14 | CAM e BMC | 22/05/2027 |
+| 5.14 | Homologação SPI | 14/06/2027 |
+| 5.14 | Produção MES e SPB | 26/06/2027 |
+| 5.14 | Produção SPI | 27/06/2027 |
+
+Fontes: Comunicados BCB 45.630 e 46.329 (versão 5.13) e 46.472 (versão 5.14).
+
+# Volume VI: mensagens do SPI
+
+## Mensagens por finalidade
+
+| Finalidade | Mensagens | Quem emite |
+|---|---|---|
+| Erros de comunicação | `admi.002` | PSP e SPI |
+| Teste de conectividade | `pibr.001` e `pibr.002` | PSP e SPI, nesta ordem |
+| Pagamento | `pacs.008` e `pacs.002` | PSP e SPI |
+| Devolução | `pacs.004` e `pacs.002` | PSP e SPI |
+| Informe de transação liquidada fora do SPI | `trck.002`, com resposta `camt.025` | PSP e BCB, nesta ordem |
+| Autorização do Pix Automático | `pain.009`, `pain.011` e `pain.012` | PSP e SPI |
+| Instrução do Pix Automático | `pain.013` e `pain.014` | PSP e SPI |
+| Cancelamento de instrução | `camt.055`, com resposta `camt.029` | PSP e SPI |
+| Consultas da Conta PI | `camt.060`, com resposta `camt.052`, `camt.053` ou `camt.054` | PSP e SPI, nesta ordem |
+| Participantes indiretos | `reda.014`, `reda.031`, `reda.016` e `reda.017` | PSP e SPI |
+| Responsáveis pela Conta PI | `reda.022`, com resposta `reda.016` | PSP e SPI, nesta ordem |
+| Avisos | `reda.041`, `camt.014` e `admi.004` | SPI |
+
+### Pix Automático
+
+```mermaid
+sequenceDiagram
+    participant R as PSP do recebedor
+    participant S as SPI
+    participant P as PSP do pagador
+    R->>S: pain.009 (pedido de autorização)
+    S->>P: pain.009
+    P->>S: pain.012 (dados válidos)
+    S->>R: pain.012
+    P->>S: pain.012 (aceite do pagador)
+    S->>R: pain.012
+    R->>S: pain.012 (confirmação)
+    S->>P: pain.012
+    R->>S: pain.013 (instrução de pagamento)
+    S->>P: pain.013
+    P->>S: pain.014 (resposta)
+    S->>R: pain.014
+    Note over P,R: Na data prevista, o PSP do pagador inicia a pacs.008
+```
+
+- O cancelamento da autorização usa `pain.011`, e o de uma instrução usa `camt.055`. Os dois podem partir de qualquer lado.
+- Os fluxos completos estão no [Manual de Fluxos](../03-manual-de-fluxos-do-processo-de-efetivacao-do-pix/README.md), e os prazos, no [Manual de Tempos](../09-manual-de-tempos-do-pix/README.md).
+
+## Canal de cada mensagem
+
+| Mensagem | Canal |
+|---|---|
+| `pacs.008` | Primário para `PAGPRI` e `PAGFRD`; secundário para `PAGAGD` |
+| `pacs.002` de pagamento | O mesmo da `pacs.008` de origem |
+| `pacs.004` e a `pacs.002` dela | Sempre primário |
+| `pain.013`, `pain.014`, `trck.002` e `camt.025` | Só secundário |
+| `pibr.001` e `pibr.002` | Qualquer um. A resposta segue o canal da pergunta |
+| `admi.002` | O mesmo da mensagem com erro |
+| Demais, inclusive `pain.009`, `pain.011`, `pain.012`, `camt.055` e `camt.029` | Só primário |
+
+`PAGPRI`, `PAGFRD` e `PAGAGD` são valores do campo `tipoPrioridadePagamento`.
+
+## Idempotência
+
+A mesma operação pode ser reenviada e recebe a mesma resposta. O controle é por **operação**, não por mensagem. Identificador repetido com conteúdo diferente gera erro. No pagamento e na devolução, a janela é de 24 horas.
+
+| Mensagem | Chave |
+|---|---|
+| `pacs.008` e `pain.013` | `IdFimAFim` |
+| `pacs.002` e `pain.014` | `IdFimAFimOriginal` |
+| `pacs.004` | `IdOperacao` |
+| `pain.009` | `idSolicitacaoRecorrencia` |
+| `pain.011` | `idInformacaoCancelamento` |
+| `pain.012` | `idInformacaoStatus` |
+| `camt.055` | `idCancelamentoAgendamento` |
+
+## Formato
+
+- XML em UTF-8, com cabeçalho de negócio (`AppHdr`) e documento (`Document`) dentro de `Envelope`.
+- Datas e horas em UTC. Brasília é UTC menos três horas.
+- O nome do XSD segue `grupo.numero.spi.major.minor.xsd`, como `pacs.002.spi.1.3.xsd`. A versão da mensagem é diferente da versão do catálogo.
+- O pacote `spi.x.yy.n.zip` traz XSD, exemplos, planilhas de preenchimento e notas de versão.
+
+# Volumes I a V: regras comuns
+
+Valem para as mensagens SPB e MES, não para o SPI.
+
+- Codificação UTF-16 BE. No SPB02, UTF-8 é possível por acordo.
+- Três blocos por mensagem: controle (`BCMSG`, até 2.768 bytes), sistema (`SISMSG`, até 30.000 bytes) e usuário (`USERMSG`, até 1 MB).
+- Cada operação tem um número único (NUOp), que nunca se repete no mesmo domínio.
+- Consultas devolvem até 200 ocorrências por mensagem. Acima disso, use arquivo.
+- O Dicionário de Domínios muda **sem** nova versão do catálogo. Confira a data dele à parte.
+
+## Grupo LPI: dinheiro para a Conta PI
+
+Do Volume I, é o grupo mais ligado ao Pix.
+
+| Evento | Função |
+|---|---|
+| LPI0001 | Transferir de Reservas Bancárias ou Conta de Liquidação para a Conta PI |
+| LPI0002 | Transferir de conta de moeda eletrônica (CCME) para a Conta PI |
+| LPI0003 | Sacar da Conta PI para Reservas Bancárias ou Conta de Liquidação |
+| LPI0004 | Sacar da Conta PI para conta de moeda eletrônica |
+| LPI0005 | Configurar a transferência automática para a Conta PI |
+| LPI0006 | Aviso de transferência automática realizada |
+| LPI0007 e LPI0008 | Transferências entre a Conta Única do Tesouro e a Conta PI |
+
+# Arquivos complementares
+
+| Arquivo | Data |
+|---|---|
+| [Mensagens do SPI, `spi.5.13.2.zip`](https://www.bcb.gov.br/estabilidadefinanceira/comunicacaodados) | 02/10/2026 |
+| [XSD dos Volumes I a III](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Catalogos/XSDDOCV513.zip) | Versão 5.13 |
+| [Dicionário de Domínios](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Catalogos/Documentos_auxiliares/Dicionario_dominios/Dom20261218.xls) | 18/12/2026 |
+| [Relação de erros](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Catalogos/Documentos_auxiliares/Relacao_erros/Erros20260904.xls) | 04/09/2026 |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/08-manual-das-interfaces-de-comunicacao/README.md" bytes=6537 sha256=6eca51f672af52a704ee7a570bdd9dd69c4acf829bbefa9bd2c5d155e3bc3db7 codificacao=texto quebra_final=sim
+---
+documento: Manual das Interfaces de Comunicação
+versao_vigente: "1.12"
+data_da_versao: 2025-12-23
+proxima_versao: nenhuma publicada
+verificado_em: 2026-12-20T09:45:28-03:00
+fonte: https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Manual%20das%20Interfaces%20de%20Comunica%C3%A7%C3%A3o-1.12.pdf
+leitura: integral
+---
+
+# Manual das Interfaces de Comunicação
+
+Define como um PSP se conecta aos três sistemas do Banco Central (BCB) usados no Pix: a ICOM (mensagens do SPI), o DICT (chaves) e o ARQ (arquivos).
+
+- **Documento oficial:** [versão 1.12 (PDF)](https://www.bcb.gov.br/content/estabilidadefinanceira/cedsfn/Manual%20das%20Interfaces%20de%20Comunica%C3%A7%C3%A3o-1.12.pdf)
+- **Página de publicação:** [Comunicação eletrônica de dados no SFN](https://www.bcb.gov.br/estabilidadefinanceira/comunicacaodados)
+- **Cópia local da versão vigente:** PDF (`docs/00-normas-gerais-vigentes/08-manual-das-interfaces-de-comunicacao/Manual das Interfaces de Comunicação-1.12.pdf`)
+
+## Conexão
+
+| Item | Regra |
+|---|---|
+| Rede | RSFN, conforme o [Manual de Redes](../05-manual-de-redes-do-sfn/README.md) |
+| Protocolo | HTTP/1.1 sobre TLS 1.2, com autenticação mútua |
+| Cipher suite | `ECDHE-RSA-AES-128-GCM-SHA256` deve ser suportada |
+| Certificado do cliente | ICP-Brasil no padrão SPB, conforme o [Manual de Segurança](../06-manual-de-seguranca-do-sfn/README.md) |
+| DNS | O cliente deve respeitar o TTL. O BCB pode mudar os IPs sem aviso |
+| Cabeçalho `Host` | Obrigatório e **sem a porta** |
+
+## Endereços
+
+| Serviço | Produção | Homologação |
+|---|---|---|
+| ICOM, canal primário | `https://icom.pi.rsfn.net.br:16422` | `https://icom-h.pi.rsfn.net.br:16522` |
+| ICOM, canal secundário | `https://icom-sec.pi.rsfn.net.br:17422` | `https://icom-sec-h.pi.rsfn.net.br:17522` |
+| ARQ | `https://arq.pi.rsfn.net.br:1130` | `https://arq-h.pi.rsfn.net.br:1130` |
+
+## Canais
+
+- **Primário (CPM):** ordens em que o usuário espera liquidação imediata, como pagamentos na hora e devoluções.
+- **Secundário (CSM):** ordens sem essa expectativa, como agendamentos, lotes e cobranças com vencimento.
+
+O canal de cada mensagem está no [Catálogo de Serviços, Volume VI](../07-catalogo-de-servicos-do-sfn/README.md).
+
+## ICOM: regras gerais
+
+- O PSP sempre inicia a comunicação, para enviar e para receber. Ele não expõe serviços HTTP para as mensagens ISO 20022.
+- Conteúdo em XML UTF-8, com `Content-Type: application/xml; charset=utf-8`. Sem isso, erro 415.
+- `Content-Length` ou `Transfer-Encoding: chunked` é obrigatório. Sem isso, erro 411.
+- O suporte a gzip é obrigatório. O uso é obrigatório no canal secundário e recomendado no primário.
+- Prefira conexões persistentes. Abrir e fechar com frequência pode causar erro 503.
+- Os erros seguem a RFC 7807 (`application/problem+xml`).
+- A API pode recusar cabeçalhos fora da lista do manual (seção 2.1.8).
+
+| Classe | Significado | Ação do PSP |
+|---|---|---|
+| 4xx | Erro na requisição. Nada foi gravado | Corrigir. Não repetir a mesma requisição |
+| 429 | Limite de tráfego ou de threads excedido | Aguardar o tempo do cabeçalho `Retry-After` |
+| 503 | Excesso de conexões ou indisponibilidade | Rever a gestão de conexões |
+| 5xx | A mensagem pode ou não ter sido gravada | Reenviar. O SPI é idempotente |
+
+## Envio de mensagens
+
+`POST /api/v1/in/{ispb}/msgs`
+
+- Uma mensagem em `application/xml`, ou até **10** em `multipart/mixed`.
+- A resposta 201 indica gravação, não validação. A validação de sintaxe e de assinatura é posterior e assíncrona, e o erro chega por `admi.002`.
+- O cabeçalho `PI-ResourceId` identifica cada gravação. Cada reenvio gera um valor diferente.
+
+## Recebimento de mensagens
+
+```mermaid
+sequenceDiagram
+    participant P as PSP
+    participant I as ICOM
+    P->>I: GET /api/v1/out/{ispb}/stream/start
+    I-->>P: 200 com mensagem e PI-Pull-Next
+    P->>P: Grava a mensagem
+    loop Enquanto estiver lendo
+        P->>I: GET no caminho de PI-Pull-Next
+        I-->>P: 200 com mensagem, ou 204 sem mensagem
+    end
+    P->>I: DELETE no último PI-Pull-Next
+    I-->>P: 200 ou 410
+```
+
+- Use sempre o `PI-Pull-Next` da resposta imediatamente anterior, inclusive após um 204. O formato dele pode mudar sem aviso.
+- A espera é do tipo *long polling*: a API segura a resposta por alguns segundos até haver mensagem.
+- Encerre cada leitura com `DELETE`. Sem isso, pode haver duplicidade ou atraso.
+- Uma mensagem pode chegar repetida. O `PI-ResourceId` é o mesmo e serve para detectar a duplicidade.
+- O limite é de **6 threads de leitura por participante e por canal**. Acima disso, erro 429.
+- Grave a mensagem e processe de forma assíncrona.
+- Use `Accept: multipart/mixed` e `Accept-Encoding: gzip` para melhorar a vazão.
+
+## Limite de tráfego (*token bucket*)
+
+| Canal | Horário | Tamanho do saldo | Reposição por segundo |
+|---|---|---|---|
+| Primário | Qualquer | 3.750 | 750 |
+| Secundário, regra geral | 8h às 23h59 | 350 | 35 |
+| Secundário, regra geral | 0h às 7h59 | 5.000 | 350 |
+| Secundário, `trck.002` (*book transfer*) | Qualquer | 1.500 | 500 |
+
+| Item | Consumo |
+|---|---|
+| Cada operação em `pacs.008` ou `trck.002` | 1 token |
+| Cada operação em `pacs.002` | 0,2 token |
+| Cada mensagem de outro tipo | 1 token |
+
+- O saldo pode ficar negativo. Até voltar a ser positivo, toda mensagem é rejeitada com 429.
+- O débito ocorre no processamento, não no recebimento.
+- O BCB pode alterar os parâmetros por participante.
+- Evite envios em massa perto das trocas de horário do canal secundário.
+
+## Versões aceitas
+
+| Consulta | Retorno |
+|---|---|
+| `GET /api/v1/in/catalog` | Versões de mensagens aceitas na entrada |
+| `GET /api/v1/out/catalog` | Versões de mensagens enviadas na saída |
+
+## DICT e ARQ
+
+- **DICT:** API REST síncrona, em XML. Todas as requisições são assinadas, exceto as consultas a chaves. Todas as respostas são assinadas.
+  - Especificação: [pix-dict-api](https://github.com/bacen/pix-dict-api)
+  - Projeto didático, que não deve servir de base para produção: [pix-dict-quickstart](https://github.com/bacen/pix-dict-quickstart)
+- **ARQ:** download por `GET`, com suporte a `Range`, `If-None-Match` e `If-Modified-Since`. Os arquivos ficam disponíveis por **24 horas** após a solicitação.
+
+## O que mudou na versão 1.12
+
+- Novo limite próprio para `trck.002`.
+- Prazo de exclusão dos arquivos do ARQ.
+- Retirada da antiga limitação de transações agendadas por unidade de tempo.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/09-manual-de-tempos-do-pix/README.md" bytes=6116 sha256=adab18e934434715c305a35ce520c3ad0e9b0eeba677a68c1ca1fb5b5a1d23ff codificacao=texto quebra_final=sim
+---
+documento: Manual de Tempos do Pix
+versao_vigente: "7.0"
+data_da_versao: 2026-02-02
+proxima_versao: nenhuma publicada
+verificado_em: 2026-12-20T09:45:28-03:00
+fonte: https://www.bcb.gov.br/content/estabilidadefinanceira/pix/Regulamento_Pix/IX_ManualdeTemposdoPix.pdf
+leitura: integral
+---
+
+# Manual de Tempos do Pix
+
+Define os tempos máximos das transações e os acordos de nível de serviço (ANS) dos participantes e do BCB.
+
+- **Documento oficial:** [versão 7.0 (PDF)](https://www.bcb.gov.br/content/estabilidadefinanceira/pix/Regulamento_Pix/IX_ManualdeTemposdoPix.pdf)
+- **Normas relacionadas:** [Resolução BCB 195](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=195), [IN BCB 243](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=243) e [IN BCB 32](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=32)
+- **Cópia local da versão vigente:** PDF (`docs/00-normas-gerais-vigentes/09-manual-de-tempos-do-pix/IX_ManualdeTemposdoPix.pdf`)
+
+## Tempo máximo por transação
+
+| Situação | Limite | Ao estourar |
+|---|---|---|
+| Canal primário do SPI | 40 segundos | O SPI rejeita |
+| Canal secundário do SPI | 45 minutos | O SPI rejeita |
+| Fora do SPI, agendada | 45 minutos | O participante liquidante rejeita |
+| Fora do SPI, demais casos | 40 segundos | O participante liquidante rejeita |
+| Envio ao BCB da transação liquidada fora do SPI | 30 dias após a liquidação | Não especificado |
+
+### Suspeita de fraude
+
+O PSP do pagador pode reter a ordem para análise por até:
+
+- **30 minutos**, das 8h às 20h em dias úteis;
+- **60 minutos**, nos demais horários e dias.
+
+O pagador deve ser notificado e poder cancelar durante a análise. A regra não vale para saque, troco nem Transferências Inteligentes.
+
+## Pix Automático
+
+| Situação | Espera máxima | Sem resposta |
+|---|---|---|
+| `pain.012` confirmando o recebimento da `pain.009` | 1 minuto | O PSP do recebedor cancela |
+| `pain.012` do PSP do recebedor concluindo a autorização | 1 hora | O PSP do pagador avisa o usuário do insucesso |
+| `pain.012` em resposta à `pain.011` (cancelamento da autorização) | 12 horas | Considerar o cancelamento **efetivado** |
+| `camt.029` em resposta à `camt.055` (cancelamento de agendamento ou cobrança) | 12 horas | Considerar o cancelamento **efetivado** |
+
+Em todos os casos, recomenda-se reenviar a mensagem dentro do prazo.
+
+## Nível de serviço dos participantes
+
+Os indicadores são mensais. "Nível 1" tem peso 2 no índice geral, e "nível 2" tem peso 1.
+
+### Liquidação
+
+| Indicador | Percentil e tempo | Nível |
+|---|---|---|
+| Iniciação pelo PSP do pagador | P50: 0,9 s; P95: 1,5 s | 2 |
+| Autorização pelo PSP do recebedor | P50: 1,4 s; P95: 2,3 s | 2 |
+| Experiência do pagador, pelo SPI | P50: 6 s; P99: 10 s | 1 |
+| Experiência do pagador, fora do SPI | P50: 6 s; P99: 10 s | 1 |
+| Envio ao BCB das transações fora do SPI (`trck.002`) | P99: 300 s | 1 |
+
+### DICT
+
+| Indicador | Percentil e tempo | Nível |
+|---|---|---|
+| Consulta de chave, experiência do pagador | P99: 2 s | 1 |
+| Envio do código de validação | P95: 30 s | 1 |
+| Registro de chave | P95: 20 s | 1 |
+| Exclusão de chave | P95: 20 s | 1 |
+| Abertura do MED após a reclamação do usuário | P95: 1.800 s | 1 |
+| Receber portabilidade, reivindicação ou notificação de infração | P95: 180 s | 2 |
+| Completar portabilidade | P95: 180 s | 2 |
+| Cancelar portabilidade por decurso de tempo | P95: 60 min após 7 dias | 2 |
+| Confirmar reivindicação por decurso de tempo | P95: 60 min após 7 dias | 2 |
+| Cancelar reivindicação por falta de validação | P95: 60 min após 30 dias | 2 |
+| Enviar o resultado da análise de infração | P95: 7 dias | 2 |
+| Verificação de sincronismo | P95: 36 h | 2 |
+| Concluir devolução por suspeita de fraude | P99: 6 h | 2 |
+| Concluir devolução por falha operacional, inclusive motivo `pix_automatico` | P95: 48 h | 2 |
+| Notificar o usuário doador | P95: 600 s | 2 |
+| Cancelar ou confirmar a pedido do usuário | P95: 60 s | 2 |
+
+### Autorização do Pix Automático
+
+| Indicador | Percentil e tempo | Nível |
+|---|---|---|
+| Iniciação pelo PSP do pagador | P95: 3 s | 2 |
+| Confirmação pelo PSP do recebedor | P95: 4,6 s | 2 |
+| Experiência do pagador | P95: 20 s | 2 |
+
+- Sem a `pain.012` de resposta, o SPI contabiliza 3.600 segundos para o PSP do recebedor.
+- Na jornada 3, a contagem começa quando o pagamento imediato é confirmado pela `pacs.002`.
+
+### Disponibilidade e valores de referência
+
+| Categoria | Participação nas transações do SPI | Disponibilidade mensal mínima | Referência do índice geral |
+|---|---|---|---|
+| A | Acima de 2,0% | 99,5% | 90% |
+| B | De 0,5% a 2,0% | 99,0% | 86% |
+| C | De 0,1% a 0,5% | 98,5% | 83% |
+| D | Demais | 95,0% | 80% |
+| Indiretos | Qualquer | Conforme a categoria de volume | 65% |
+
+- A disponibilidade conta o efeito de fornecedores e do liquidante. Falhas do BCB e do dispositivo do usuário não entram.
+- A categoria vale de julho a junho, com base no volume do ano anterior.
+- O cumprimento é avaliado pelo índice geral **trimestral** (IGAt), média dos três índices mensais.
+- Indicador não atendido por dois meses seguidos gera desconto extra: 1% (nível 1) ou 0,5% (nível 2).
+- O descumprimento está sujeito ao [Manual de Penalidades](../12-manual-de-penalidades/README.md).
+
+## Nível de serviço do BCB
+
+| Sistema | Tempo | Disponibilidade |
+|---|---|---|
+| SPI, canal primário | P50: 2,8 s; P99: 4,6 s | 99,9% |
+| SPI, canal secundário | P99: 15 min | 99,9% |
+| DICT, consulta | P99: 1 s | 99,9% |
+| DICT, demais operações | P99: 5 s | 99,8% |
+
+## O que mudou na versão 7.0
+
+- Prazo e indicador para o envio de transações liquidadas fora do SPI.
+- Indicador de abertura do MED no lugar do de abertura de notificação de infração.
+- Indicador próprio para devolução por falha operacional.
+- Regra dos 3.600 segundos quando falta a `pain.012` de resposta.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/10-manual-operacional-do-dict/README.md" bytes=11396 sha256=fd01373eb5d9a1a559c9a3712b68d2e9aa58c0d032481fd23822c54493a4b4a4 codificacao=texto quebra_final=sim
+---
+documento: Manual Operacional do Diretório de Identificadores de Contas Transacionais (DICT)
+versao_vigente: "8.5"
+data_da_versao: "2026-09-01, com parte das regras em vigor desde 2026-10-26"
+proxima_versao: nenhuma publicada
+verificado_em: 2026-12-20T09:45:28-03:00
+fonte: https://www.bcb.gov.br/content/estabilidadefinanceira/pix/Regulamento_Pix/X_ManualOperacionaldoDICT.pdf
+leitura: regras de todas as seções; os fluxos passo a passo com acesso indireto foram só conferidos por amostragem
+---
+
+# Manual Operacional do DICT
+
+Define como registrar, consultar e mover chaves Pix, e como contestar fraudes pelo MED.
+
+- **Documento oficial:** [PDF da versão 8.5](https://www.bcb.gov.br/content/estabilidadefinanceira/pix/Regulamento_Pix/X_ManualOperacionaldoDICT.pdf) (146 páginas)
+- **Prazos de cada etapa:** [Manual de Tempos do Pix](../09-manual-de-tempos-do-pix/README.md)
+- **Lista de participantes:** [participantes do Pix](https://www.bcb.gov.br/estabilidadefinanceira/pix-participantes)
+- **Cópia local da versão vigente:** PDF (`docs/00-normas-gerais-vigentes/10-manual-operacional-do-dict/X_ManualOperacionaldoDICT.pdf`)
+
+# Chaves
+
+## Tipos e limites
+
+| Tipo | Formato |
+|---|---|
+| CPF | 11 dígitos |
+| CNPJ | 14 caracteres, **alfanumérico** |
+| Celular | Padrão internacional, como `+5561912345678` |
+| E-mail | Até 77 caracteres |
+| Aleatória | UUID gerado pelo DICT |
+
+Cada conta aceita até **5 chaves** (pessoa física) ou **20 chaves** (pessoa jurídica), qualquer que seja o número de titulares.
+
+## Validações antes do registro
+
+| O que validar | Regra |
+|---|---|
+| Posse de CPF ou CNPJ | Deve ser o mesmo da conta |
+| Posse de celular ou e-mail | Código enviado ao contato e confirmado em ambiente autenticado |
+| Situação na Receita, pessoa física | Irregular se suspensa, cancelada, de titular falecido ou nula |
+| Situação na Receita, pessoa jurídica | Irregular se suspensa, inapta, baixada ou nula, com exceções para inapta e MEI suspenso |
+| Nome, pessoa física | Nome civil completo. Nome social só se constar no CPF |
+| Nome, pessoa jurídica | Razão social. Nome fantasia só se constar no CNPJ |
+
+Na pessoa física, nomes do meio podem ser abreviados a uma letra. O primeiro nome e o último sobrenome, não. Na pessoa jurídica, nenhuma abreviação é aceita.
+
+Se a chave for excluída por situação irregular na Receita, use o motivo `RFB_VALIDATION`. Se for por fraude, use `FRAUD`. O usuário deve ser avisado na hora, com o motivo.
+
+## Chave bloqueada pela Justiça
+
+O DICT responde `EntryBlocked` (HTTP 400) a consulta, alteração, exclusão, portabilidade e reivindicação. O PSP deve bloquear a chave também na base interna.
+
+## Portabilidade e reivindicação de posse
+
+| | Portabilidade | Reivindicação de posse |
+|---|---|---|
+| Quando usar | Mesmo titular, outro PSP | Outro titular |
+| Prazo para o doador responder | 7 dias | 7 dias |
+| **Se o doador não responder** | **O pedido é cancelado** | **O pedido é confirmado** |
+| Período extra | Não há | Mais 7 dias, em que o doador ainda pode validar a posse |
+| Limite final | Não há | 30 dias para o novo dono validar a posse, ou o pedido é cancelado |
+
+- Enquanto o pedido está aberto, a chave não pode ser registrada nem excluída.
+- Quem tem acesso direto consulta a lista de pedidos **pelo menos uma vez por minuto**.
+
+# Consulta de chave
+
+Só estes dados podem aparecer para quem consulta:
+
+- nome completo ou nome empresarial, e nome fantasia, se houver;
+- CPF mascarado (`***.777.888-**`) ou CNPJ;
+- a própria chave;
+- nome do PSP do recebedor, opcional.
+
+Agência, conta e os demais dados são de uso exclusivo do PSP.
+
+## Caches
+
+| Cache | Regra |
+|---|---|
+| Resposta de consulta | Só para chaves de pessoa jurídica, por até 180 segundos |
+| Existência de chave | Só o hash (SHA-256 ou mais forte) e datas. Até 30 dias, se vier de consulta para Pix, portabilidade ou reivindicação. Uso interno, nunca oferecido a usuários |
+
+## Limite de consultas
+
+Cada usuário e cada PSP tem um balde de fichas. Consulta gasta ficha, e pagamento concluído devolve. Com o balde vazio, o DICT responde HTTP 429.
+
+| | Pessoa física | Pessoa jurídica | PSP |
+|---|---|---|---|
+| Tamanho do balde | 100 | 1.000 | 50 a 50.000, conforme a categoria |
+| Reposição por minuto | 2 | 20 | 2 a 25.000 |
+| Gasto por consulta válida | 1 | 1 | 1 |
+| **Gasto por chave inexistente** | **20** | **20** | **3** |
+| Devolução por ordem de pagamento | 1 | 2 | 1 |
+
+Usuários têm dois baldes: um para celular e e-mail, outro para CPF, CNPJ e chave aleatória.
+
+| Categoria do PSP | A | B | C | D | E | F | G | H |
+|---|---|---|---|---|---|---|---|---|
+| Tamanho | 50.000 | 40.000 | 30.000 | 16.000 | 5.000 | 500 | 250 | 50 |
+| Reposição por minuto | 25.000 | 20.000 | 15.000 | 8.000 | 2.500 | 250 | 25 | 2 |
+
+O campo `PI-PayerId` deve trazer o CPF ou CNPJ de quem vai pagar, o mesmo da ordem de pagamento.
+
+## Proteção contra varredura
+
+O PSP deve:
+
+1. permitir consulta só em ambiente autenticado;
+2. ter limite próprio, igual ou mais restritivo que o do DICT;
+3. acompanhar consultas por ordem enviada. Valores perto de 2 ou mais sugerem anomalia;
+4. acompanhar a taxa de chaves inexistentes. Acima de 7% no PSP, ou 20% em usuário com 100 consultas em 24 horas, é suspeito;
+5. bloquear o usuário em caso de suspeita fundada;
+6. avisar o BCB de imediato em ataque confirmado: `pix-operacional@bcb.gov.br`.
+
+Os percentuais são referências do manual, não limites fixos. Para checar chaves em lote, use `checkKeys`, exclusivo do PSP.
+
+## Limites das principais operações da API
+
+| Operação | Por minuto | Balde |
+|---|---|---|
+| Criar ou excluir chave | 800 | 1.200 |
+| Alterar chave | 600 | 600 |
+| Movimentar portabilidade ou reivindicação | 1.200 | 36.000 |
+| Listar portabilidades e reivindicações, com filtro de papel | 40 | 200 |
+| Movimentar notificação de infração | 1.200 | 36.000 |
+| Movimentar solicitação de devolução | 2.400 | 72.000 |
+| `checkKeys` | 70 | 70 |
+| Estatísticas por pessoa | 12.000 | 36.000 |
+
+## Sincronismo
+
+O PSP guarda um CID (hash de 256 bits) por chave e calcula um VSync por tipo de chave. São cinco VSyncs. Se o DICT responder que há divergência, o PSP corrige e envia de novo. O [Manual de Tempos](../09-manual-de-tempos-do-pix/README.md) define a frequência.
+
+# MED: recuperação de valores
+
+Toda contestação por fraude passa pela **Recuperação de Valores**, que segue o dinheiro também nas contas seguintes.
+
+```mermaid
+flowchart TD
+    A[Cliente contesta ou PSP suspeita de fraude] --> B{Até 80 dias da transação?}
+    B -- Não --> C[PSP rejeita e avisa o cliente]
+    B -- Sim --> D[PSP abre a Recuperação de Valores no DICT]
+    D --> E[DICT rastreia e prioriza as transações]
+    E --> F[Cada PSP recebedor bloqueia o saldo na hora]
+    F --> G{PSP recebedor analisa em até 7 dias}
+    G -- Rejeita --> H[Desbloqueia. DICT cancela as notificações que perderam conexão]
+    G -- Aceita --> I[Marca a fraude e mantém o bloqueio]
+    I --> J{PSP que abriu inicia a devolução em até 72 horas?}
+    J -- Não --> K[DICT encerra o caso]
+    J -- Sim --> L[DICT pede as devoluções em sequência]
+    L --> M[Valores voltam ao pagador original]
+```
+
+## Regras
+
+| Tema | Regra |
+|---|---|
+| Quem abre | O PSP do pagador, assim que houver suspeita ou reclamação. A análise do mérito vem depois |
+| Prazo de contestação | **80 dias**, para pagamento e para devolução |
+| Quantas vezes | Uma por transação, mesmo se a anterior foi cancelada |
+| Bloqueio | Imediato, até o valor pedido. Se faltar saldo, bloquear novas entradas |
+| Conta sem saldo | Aceitar mesmo assim, se houve fraude, para permitir a devolução nas contas seguintes |
+| Efeito do aceite | Marca o recebedor com fraude, ainda que não haja devolução |
+| Devolução da transação original | `pacs.004` |
+| Devolução de transação seguinte | `pacs.008` com finalidade `IPRT` e o próprio PSP como pagador |
+| Desbloqueio | Só após rejeitar, concluir a devolução, ou se o caso for cancelado ou encerrado |
+| Monitorar a conta depois | Não é mais necessário |
+| Cancelamento | Só por quem abriu, a qualquer momento e de forma definitiva. Os valores recebidos devem ser devolvidos, se houver saldo |
+
+A camada da transação vem em `TransactionDepth`: 1 é a transação original, 2 a seguinte, e assim por diante.
+
+## Estados
+
+`CREATED` → `TRACKED` → `AWAITING_ANALYSIS` → `ANALYSED` → `REFUNDING` → `COMPLETED`. Também pode terminar em `CANCELLED`.
+
+O PSP acompanha pelo serviço `ListEventNotifications`, que guarda os eventos por 7 dias.
+
+## Causas e tipos de fraude
+
+| Causa (`SituationType`) | Situação |
+|---|---|
+| `scam` | Golpe ou estelionato |
+| `account_takeover` | Transação sem autenticação do pagador |
+| `coercion` | Coerção ou extorsão |
+| `fraudulent_access` | Terceiro acessou e autenticou |
+| `other` | Outros. Exige descrição. Obrigatório ao contestar uma devolução |
+
+| Tipo (`FraudType`) | Situação do recebedor |
+|---|---|
+| `application_fraud` | Conta aberta com documentos de outra pessoa |
+| `mule_account` | Conta-laranja |
+| `scammer_account` | Conta do próprio fraudador |
+| `other` | Outros. Exige descrição |
+
+## Transações liquidadas fora do SPI
+
+Se forem rastreáveis, seguem o mesmo processo. Se não forem, o PSP ou o liquidante em comum resolve por fora do DICT, com as mesmas regras do MED. Confirmada a fraude, o recebedor deve ser marcado no DICT.
+
+# Devoluções sem fraude
+
+| Motivo | Quando | Como |
+|---|---|---|
+| Falha operacional (`operational_flaw`) | Erro do PSP do pagador que causou prejuízo ao cliente, como duplicidade ou valor errado. Até 90 dias | `pacs.004`. Não vale para chave digitada errada pelo cliente nem para golpe |
+| **Erro no Pix Automático (`pix_automatico`)** | Sem autorização válida, cobrança fora da autorização ou falha operacional | Ver abaixo |
+
+### Erro no Pix Automático
+
+1. O PSP do pagador devolve ao cliente com **recursos próprios**, descontado o que já voltou.
+2. Depois, pede o ressarcimento no DICT.
+3. Se houver saldo na conta do recebedor, o PSP dele paga com `pacs.008`, finalidade `REFU`, em favor do **CNPJ do PSP do pagador**.
+
+Nos dois motivos, não é preciso abrir notificação de infração.
+
+# Marcação de fraude e estatísticas
+
+- `CreateFraudMarker` marca um **cliente do próprio PSP**, sem pedir devolução. Informe a chave sempre que for conhecida.
+- As estatísticas trazem fraudes confirmadas em 90 dias, 12 meses e 60 meses, com até 12 horas de atraso.
+- São de uso interno. É proibido oferecê-las a usuários.
+- Excluir ou mover a chave não apaga o histórico de fraude.
+
+# O que mudou nas últimas versões
+
+| Versão | Vigência | Mudança |
+|---|---|---|
+| 8.5 | 26/10/2026 | Campo `TransactionDepth` na notificação de infração |
+| 8.5 | 01/09/2026 | Contestação de devolução em até 80 dias |
+| 8.4 | 01/07/2026 | CNPJ alfanumérico. Fim do monitoramento da conta após a devolução |
+| 8.3 | 09/06/2026 | Rejeição cancela as notificações que perderam conexão |
+| 8.2 | 11/05/2026 | Infração para devolução só pela Recuperação de Valores |
+| 8.1 | 02/02/2026 | Ajustes gerais na Recuperação de Valores |
+| 8.0 | 23/11/2025 | Criação da Recuperação de Valores e das notificações de eventos |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/11-manual-de-resolucao-de-disputas/README.md" bytes=3356 sha256=cc2ddb608327b4e89dc1a9562ae52629bfe65c50bf48e8116e0a91b951202b56 codificacao=texto quebra_final=sim
+---
+documento: Manual de Resolução de Disputas
+versao_vigente: "5.0"
+data_da_versao: 2022-12-27
+proxima_versao: nenhuma publicada
+verificado_em: 2026-12-20T09:45:28-03:00
+fonte: https://www.bcb.gov.br/content/estabilidadefinanceira/pix/Regulamento_Pix/XI_Manual_de_resolucao_de_disputa.pdf
+leitura: integral
+---
+
+# Manual de Resolução de Disputas
+
+Trata de conflitos sobre o Regulamento do Pix e seus manuais, entre participantes ou entre participantes e usuários finais.
+
+- **Documento oficial:** [versão 5.0 (PDF)](https://www.bcb.gov.br/content/estabilidadefinanceira/pix/Regulamento_Pix/XI_Manual_de_resolucao_de_disputa.pdf)
+- **Cópia local da versão vigente:** PDF (`docs/00-normas-gerais-vigentes/11-manual-de-resolucao-de-disputas/XI_Manual_de_resolucao_de_disputa.pdf`)
+
+**Fora do escopo:** desacordos comerciais com usuários finais e descumprimento de outras leis e normas.
+
+## Comparativo
+
+| | Entre participantes | Entre participante e usuário final |
+|---|---|---|
+| Canal de abertura | Protocolo Digital do BCB | Registro de Demandas do Cidadão (RDR) |
+| Quem abre | Usuário cadastrado do participante no Pix | Usuário final |
+| Prazo para abrir | Não especificado | 45 dias corridos do fato |
+| Prazo de resposta da parte reclamada | 15 dias corridos | 10 dias úteis |
+| Prazo do BCB | 40 dias corridos, prorrogáveis por mais 40 | Não especificado |
+| Custos | De cada parte | De cada parte |
+
+Nos dois casos:
+
+- não se admite mais de um pedido sobre o mesmo fato;
+- as evidências devem acompanhar a abertura;
+- o BCB pode pedir informações adicionais e usar dados do DICT e do SPI.
+
+## Entre participantes
+
+1. As partes tentam resolver entre si. O pedido só cabe se não houver solução.
+2. O reclamante registra o pedido, com evidências. Depois, só pode juntar documentos a que teve acesso posteriormente.
+3. O BCB encaminha à outra parte, salvo se faltarem requisitos ou evidências mínimas.
+4. A outra parte responde em 15 dias corridos.
+5. O BCB classifica e comunica o resultado.
+
+| Classificação | Significado |
+|---|---|
+| Procedente | Indício de descumprimento pela parte reclamada |
+| Improcedente | Não houve descumprimento |
+| Procedente reversa | Indício de descumprimento pela parte **reclamante** |
+| Não conclusiva | Não foi possível avaliar |
+| Fora do escopo | Não trata do Regulamento do Pix |
+
+Nos casos procedente e procedente reversa, o BCB notifica a parte em falta para que se ajuste. Prazos que começam ou terminam em fim de semana ou feriado passam para o próximo dia útil.
+
+## Entre participante e usuário final
+
+- O atendimento na própria instituição interrompe o prazo de 45 dias, até a resposta formal dela.
+- A resposta ao usuário deve tratar de todos os pontos e ser enviada por meio eletrônico ou carta registrada.
+- O participante registra no RDR, ao mesmo tempo, a resposta, os comprovantes e as providências.
+- A prorrogação deve ser pedida antes do vencimento e justificada. Em regra, é única, por prazo igual ao original e depende de o usuário ter sido avisado.
+- **Pix Saque e Pix Troco:** se o PSP que recebeu a reclamação não for o responsável, ele identifica o facilitador de saque e orienta o usuário em até 3 dias úteis.
+- O BCB envia ao usuário uma pesquisa sobre o tratamento recebido e divulga estatísticas mensais por participante.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/12-manual-de-penalidades/README.md" bytes=4852 sha256=f13aeee3be14727fbf6a0919235c9add672484ffa6fd63e06f5d457bebe0875a codificacao=texto quebra_final=sim
+---
+documento: Manual de Penalidades do Pix
+versao_vigente: Resolução BCB 507/2025, com redação da Resolução BCB 587/2026
+data_da_versao: 2026-09-18
+proxima_versao: nenhuma publicada
+verificado_em: 2026-12-20T09:45:28-03:00
+fonte: https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=507
+leitura: integral
+---
+
+# Manual de Penalidades do Pix
+
+Define como o BCB apura descumprimentos do Regulamento do Pix e calcula as penalidades. É uma resolução, não um PDF.
+
+- **Norma vigente:** [Resolução BCB 507, de 26/09/2025](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=507)
+- **Alterada por:** [Resolução BCB 587, de 18/09/2026](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=587)
+- **Revogou:** Resolução BCB 177/2021, que ainda rege as condutas da época dela, salvo se a regra nova for mais branda
+- **Regulamento do Pix:** [Resolução BCB 1/2020](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=1)
+
+## Processo
+
+| Etapa | Prazo |
+|---|---|
+| Defesa, após a notificação de abertura | 30 dias |
+| Recurso contra a penalidade, com efeito suspensivo | 30 dias |
+| Pagamento da multa | 30 dias |
+| Demais atos, salvo prazo diverso | 10 dias |
+
+- As notificações chegam pelo **BC Correio**. Se não forem acessadas, valem a partir do sexto dia após a disponibilização. Por isso, a caixa precisa de monitoramento.
+- Os prazos são corridos. Se começam ou terminam em dia sem expediente, passam para o próximo dia útil.
+- A decisão definitiva é publicada no site do BCB.
+
+## Advertência
+
+Aplica-se a descumprimentos sobre:
+
+- uso da marca Pix;
+- iniciação do Pix;
+- divulgação de tarifas e gratuidades;
+- oferta da API Pix;
+- ressarcimento de custos de Pix Saque e Pix Troco;
+- experiência do usuário;
+- facilitação de saque;
+- envio de informações exigidas pelo BCB.
+
+A reincidência permite multa. A reincidência **específica**, no mesmo dispositivo, leva à multa.
+
+## Multa
+
+Cálculo: valor-base × fator de porte, com aumentos e reduções, até o limite por processo.
+
+### Valor-base
+
+| Faixa | Exemplos de conduta |
+|---|---|
+| R$ 50 mil a R$ 100 mil | Descumprir níveis de serviço, limites de valor, regras de tarifa, acesso ao DICT, terceirização ou saída ordenada. Não atender a requisitos técnicos de segurança, sem incidente. Condutas não listadas |
+| R$ 100 mil a R$ 300 mil | Não ofertar produto obrigatório. Falhar em rejeição, bloqueio cautelar, devolução ou MED. Falhar em regras de chaves ou usar o DICT para outro fim. Falhar na gestão de fraude ou de liquidez. Falha de segurança que afete transações ou dados |
+| R$ 300 mil a R$ 1 milhão | Não informar ao BCB fato que ameace o Pix. Falha de segurança que afete a infraestrutura do Pix ou cause subtração de recursos. Não barrar transações de sancionados pela ONU. Não reagir ao aumento de fraudes. Delegar a terceiro não participante atividades vedadas pelo art. 90-A do Regulamento |
+
+Falta de liquidez entra na segunda faixa se ocorrer em 4 ou mais dias no ano, ou se afetar 10 mil transações em um dia.
+
+### Fator de porte
+
+| Ativo total | Fator |
+|---|---|
+| Até R$ 10 milhões | 1 |
+| Até R$ 100 milhões | 2 |
+| Até R$ 1 bilhão | 3 |
+| Até R$ 10 bilhões | 5 |
+| Até R$ 100 bilhões | 10 |
+| Até R$ 1 trilhão | 100 |
+| Acima de R$ 1 trilhão | 500 |
+| Não informado | 3 |
+
+### Ajustes e limites
+
+- **Aumento:** 20% por circunstância, como reincidência, lesão à imagem ou à segurança do Pix, fraude, vantagem indevida e exposição de dados sensíveis.
+- **Redução:** 20% por reparar os danos antes da decisão; 30% por cumprir no prazo a notificação do BCB (art. 91-B do Regulamento).
+- O ajuste total não passa de metade do valor-base.
+- **Limite por processo, instituições autorizadas:** o maior valor entre 25% do capital mínimo exigido e 25% do patrimônio líquido.
+- **Limite por processo, demais pessoas jurídicas:** R$ 1,25 milhão.
+- Quem não recorre paga 70% do valor, se pagar no prazo. O atraso gera juros pela Selic e multa de mora de até 20%.
+
+## Exclusão
+
+| Situação | Exclusão |
+|---|---|
+| Não cessar a prática que motivou suspensão cautelar | Facultativa |
+| Reincidir após multa da faixa mais alta | Facultativa |
+| Reincidir no **mesmo** dispositivo após multa da faixa mais alta | Obrigatória |
+
+**Mudança da Resolução 587/2026:** o desligamento passou a ser **imediato** após a comunicação da decisão definitiva. Antes, ocorria em 30 dias e o prazo podia ser estendido.
+
+A instituição excluída deve encerrar ou transferir os contratos com estabelecimentos e agentes de saque, avisar os usuários e, se o BCB pedir, comprovar essas medidas.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/13-debito-automatico/README.md" bytes=2750 sha256=b1fc60342f063450d60d8843d32d8864521cf815f62f103efabbca5af178cd35 codificacao=texto quebra_final=sim
+---
+documento: Débito automático em conta (contas de depósito, pré-pagas e conta-salário)
+versao_vigente: Res. CMN 4.790/2020 (até 30/06/2027) e Res. BCB 51/2020 (com a redação das Res. BCB 505, 544, 552 e 631)
+data_da_versao: 2026-12-17
+proxima_versao: Res. BCB 565/2026, em 01/07/2027, que reescreve a Res. BCB 51. Revogação da Res. CMN 4.790 em 01/07/2027 (Res. CMN 5.299)
+verificado_em: 2026-12-20T09:45:28-03:00
+fonte: https://normativos.bcb.gov.br/Lists/Normativos/Attachments/50957/Res_4790_v5_L.pdf
+leitura: integral
+---
+
+# Débito automático em conta
+
+Autorização de débito em conta de depósitos, de contas de pagamento pré-pagas e de conta-salário. **Não é mensagem do SPI**: a regra é de norma própria, e o lançamento é feito pelos bancos. Não é um PDF: as resoluções são lidas na íntegra no site do BCB.
+
+Normas e vigência:
+
+| Norma | Assunto | Vigência |
+|---|---|---|
+| [Resolução CMN 4.790/2020](https://normativos.bcb.gov.br/Lists/Normativos/Attachments/50957/Res_4790_v5_L.pdf) | Contas de depósito e conta-salário | 01/03/2021 a 30/06/2027 |
+| [Resolução BCB 51/2020](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=51) | Contas pré-pagas (desde a Res. BCB 552/2026). De 01/07/2027, depósitos, pré-pagas e conta-salário | Publicada em 17/12/2020 |
+| Resolução CMN 5.251/2025 e Resolução BCB 505/2025 | Art. 2º-A: recebedor PJ ou entidade não autorizada → só Pix Automático | 13/10/2025 |
+| Resolução CMN 5.278/2025 e Resolução BCB 544/2025 | Tributos, convênios de serviços públicos e planos de saúde | Publicadas em 24/12/2025 |
+| Resolução BCB 552/2026 | Res. BCB 51 passa a tratar de contas pré-pagas | 03/03/2026 |
+| Resolução CMN 5.299/2026 | Diretrizes da Lei 15.252/2025. Revoga a 4.790 | Publicada em 04/05/2026; revogação em 01/07/2027 |
+| Resolução BCB 565/2026 | Res. BCB 51 reescrita: "Dispõe sobre o débito automático" | 01/07/2027 |
+| Resolução BCB 631/2026 | Prazo de tributos e planos de saúde em contas pré-pagas: 01/01/2028 | Publicada em 17/12/2026 |
+
+Pontos que mudam o uso:
+
+- A partir de 13/10/2025, o recebedor PJ ou entidade não autorizada pelo BCB usa **só o Pix Automático** (art. 2º-A). O alcance dessa regra não é unânime: ver a lacuna L15.
+- Em 01/01/2027 termina a exceção de tributos, convênios e planos de saúde em contas de depósito. A revogação da 4.790 em 01/07/2027 pode alterar esse prazo: ver a lacuna L16.
+- Em 01/07/2027, a autorização passa a ser "prévia e expressa", e a instituição depositária só recusa com justificativa.
+
+Detalhes, artigo por artigo, estão em [débito automático](../../documentacao/00-referencias/debito-automatico.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/normas/README.md" bytes=13305 sha256=1bc77f179aa5c1058d065601b9ef1c28a1b1f4585b06c06d3e7799882e4fa78e codificacao=texto quebra_final=sim
+---
+titulo: Normas gerais vigentes do Pix
+ultima_atualizacao: 2026-12-20T09:45:28-03:00
+proxima_revisao_obrigatoria: 2027-02-01
+fonte_principal: https://www.bcb.gov.br/estabilidadefinanceira/pix-normas
+itens: 13
+---
+
+# Normas gerais vigentes do Pix
+
+**Última atualização: 20/12/2026 às 09:45, horário de Brasília.**
+
+Resumo das 13 normas e manuais do Banco Central (BCB) que regem o Pix e o débito automático, um por pasta. Tudo aqui foi conferido na data acima e **não se atualiza sozinho**.
+
+# Aviso para agents e skills
+
+Antes de usar qualquer arquivo desta pasta:
+
+1. **Leia `ultima_atualizacao`** no topo deste arquivo e compare com a data de hoje.
+2. **Informe essa data na resposta.** Exemplo: "segundo as normas conferidas em 20/12/2026".
+3. **Confira a [agenda](#agenda-de-mudanças).** Se uma data dela já passou, o item afetado está desatualizado.
+4. **Se a conferência tiver mais de 30 dias**, faça a [verificação rápida](#1-verificação-rápida) ou avise que o conteúdo pode estar vencido. O prazo de 30 dias é uma convenção deste projeto, não do BCB.
+5. **Veja o campo `leitura`** no topo de cada item. Ele diz o que não foi lido por inteiro.
+6. **Em decisão de implementação ou conformidade, abra o documento oficial.** Os textos daqui são resumos e não substituem a norma.
+
+Se este resumo e o documento oficial discordarem, vale o oficial.
+
+Os itens 01 a 11 têm uma **cópia local do PDF** na própria pasta, baixada em 20/12/2026. Ela também pode ficar desatualizada: vale a mesma conferência de data. O item 12 é uma resolução, sem PDF, e deve ser lido no site.
+
+# Itens
+
+| # | Item | Versão vigente | Data da versão | Arquivo no site do BCB | Próxima versão |
+|---|---|---|---|---|---|
+| 01 | [Manual de Uso da Marca](01-manual-de-uso-da-marca/README.md) | 1.6 | 14/05/2025 | 02/06/2025 | |
+| 02 | [Manual de Padrões para Iniciação do Pix](02-manual-de-padroes-para-iniciacao-do-pix/README.md) | 2.11.0 | 18/12/2026 | 18/12/2026 | |
+| 03 | [Manual de Fluxos do Processo de Efetivação do Pix](03-manual-de-fluxos-do-processo-de-efetivacao-do-pix/README.md) | 2.1 | 05/06/2025 | 17/09/2026 | **2.2, em 01/02/2027** |
+| 04 | [Requisitos Mínimos para a Experiência do Usuário](04-requisitos-minimos-para-a-experiencia-do-usuario/README.md) | 7.3 | 12/2025 | 03/09/2026 | **7.4, em 01/03/2027** |
+| 05 | [Manual de Redes do SFN](05-manual-de-redes-do-sfn/README.md) | 9.4 | 14/08/2026 | 14/08/2026 | |
+| 06 | [Manual de Segurança do SFN](06-manual-de-seguranca-do-sfn/README.md) | 6.01 | 09/11/2026 | 09/11/2026 | |
+| 07 | [Catálogo de Serviços do SFN](07-catalogo-de-servicos-do-sfn/README.md) | 5.13 (SPI: 5.13.2) | 24/07/2026 (SPI: 02/10/2026) | 01/10/2026 (Volume VI) | 5.14, prevista para 25/03/2027 |
+| 08 | [Manual das Interfaces de Comunicação](08-manual-das-interfaces-de-comunicacao/README.md) | 1.12 | 23/12/2025 | 24/12/2025 | |
+| 09 | [Manual de Tempos do Pix](09-manual-de-tempos-do-pix/README.md) | 7.0 | 02/02/2026 | 05/02/2026 | |
+| 10 | [Manual Operacional do DICT](10-manual-operacional-do-dict/README.md) | 8.5 | 01/09/2026 e 26/10/2026 | 21/09/2026 | |
+| 11 | [Manual de Resolução de Disputas](11-manual-de-resolucao-de-disputas/README.md) | 5.0 | 27/12/2022 | 09/07/2023 | |
+| 12 | [Manual de Penalidades](12-manual-de-penalidades/README.md) | Resolução BCB 507/2025 | Alterada em 18/09/2026 | Não se aplica | |
+| 13 | [Débito automático](13-debito-automatico/README.md) | Res. CMN 4.790/2020 (até 30/06/2027) e Res. BCB 51/2020 | 17/12/2026 (Res. BCB 631) | Não se aplica | 01/07/2027 (Res. BCB 565 e revogação da 4.790) |
+
+# Agenda de mudanças
+
+| Data | O que muda | Item |
+|---|---|---|
+| 01/01/2027 | Fim da exceção de tributos, convênios e planos de saúde em contas de depósito (Res. CMN 5.278). Ver lacuna L16 | 13 |
+| 01/02/2027 | Res. BCB 587: cobrança híbrida e devoluções (arts. 11-AA, 39, 40 e 41-A do Regulamento do Pix) | Regulamento |
+| **01/02/2027** | Manual de Fluxos 2.2 | 03 |
+| **01/02/2027** | Split tributário e novos status da cobrança com vencimento | 02 |
+| 07/02/2027 | Primeiras boas práticas obrigatórias de segurança | 06 |
+| **01/03/2027** | Requisitos de experiência 7.4 | 04 |
+| 08/03/2027 | HSM e centro de operações 24x7 | 06 |
+| 25/03/2027 | Publicação prevista do Catálogo 5.14 | 07 |
+| 14/06/2027 | Catálogo 5.14 em homologação no SPI | 07 |
+| 27/06/2027 | Catálogo 5.14 em produção no SPI | 07 |
+| 01/07/2027 | Res. BCB 587: conta-salário pagadora de Pix Automático (art. 3º, f, e art. 11-S, § 3º, do Regulamento) | Regulamento |
+| 01/07/2027 | Revogação da Res. CMN 4.790 (Res. CMN 5.299, art. 6º) e Res. BCB 565 (débito automático) | 13 |
+| 01/01/2028 | Fim da exceção de tributos, convênios e planos de saúde em contas pré-pagas (Res. BCB 631) | 13 |
+
+# Como atualizar
+
+## 1. Verificação rápida
+
+Mostra se algo mudou, sem baixar os documentos. Os comandos são para Bash, inclusive o Git Bash.
+
+**Manuais do Pix (01 a 04 e 09 a 11).** Compare as datas com a coluna "Arquivo no site do BCB":
+
+```bash
+P=https://www.bcb.gov.br/content/estabilidadefinanceira/pix/Regulamento_Pix
+for f in I_manual_uso_marca_pix II_ManualdePadroesparaIniciacaodoPix \
+  III_ManualdeFluxosdoProcessodeEfetivacaodoPix \
+  IV_RequisitosMinimosparaExperienciadoUsuario IX_ManualdeTemposdoPix \
+  X_ManualOperacionaldoDICT XI_Manual_de_resolucao_de_disputa; do
+  echo "$f: $(curl -sI "$P/$f.pdf" | grep -i '^last-modified')"
+done
+```
+
+**Manuais do SFN (05 a 08).** O número da versão faz parte do nome do arquivo. Procure nomes novos:
+
+```bash
+curl -s https://www.bcb.gov.br/api/paginasite/sitebcb/estabilidadefinanceira/comunicacaodados \
+  | grep -oE '/content/[^"\\&]+\.(pdf|zip)' | sort -u
+```
+
+**Normas (12 e complementares).** Veja `VersaoNormativo`, `Revogado` e `Atualizacoes`:
+
+```bash
+curl -s 'https://www.bcb.gov.br/api/conteudo/app/normativos/exibenormativo?p1=Resolu%C3%A7%C3%A3o%20BCB&p2=507' \
+  | grep -oE '"(VersaoNormativo|Revogado|Atualizacoes)":("[^"]*"|[^,]*)'
+```
+
+Para instruções normativas, use `p1=Instru%C3%A7%C3%A3o%20Normativa%20BCB`.
+
+**Itens novos na página.** Compare com as tabelas deste arquivo:
+
+```bash
+curl -s https://www.bcb.gov.br/api/paginasite/sitebcb/estabilidadefinanceira/pix-normas \
+  | grep -oE '/content/[^"\\&]+\.pdf|numero=[0-9]+' | sort -u
+```
+
+## 2. Atualizar um item que mudou
+
+1. Baixe o PDF oficial, pelo link no topo do item, e substitua a cópia local. Se o nome do arquivo mudar, apague o antigo e corrija o link "Cópia local". Deixe só a versão vigente na pasta.
+2. **Confira a versão na capa**, não só a data do arquivo. O BCB às vezes troca o PDF sem mudar a versão, por exemplo para avisar de uma versão futura.
+3. Procure na capa o aviso "Acesse aqui a versão…". É lá, e não na página, que o BCB publica as versões futuras.
+4. Leia o histórico de revisão, no fim do PDF, e os trechos alterados.
+5. Atualize o conteúdo, a seção "O que mudou" e os campos do topo: `versao_vigente`, `data_da_versao`, `proxima_versao`, `verificado_em` e `leitura`.
+6. Veja se a mudança afeta outros itens. Mensagens e códigos aparecem nos itens 02, 03, 07 e 10. Prazos, no 09. Se mudar um fluxo, revise também as [entidades e os fluxos](../documentacao/01-entidades-e-fluxos.md).
+
+Para ler a capa no terminal:
+
+```bash
+pdftotext -enc UTF-8 -l 2 arquivo.pdf - | grep -iE 'vers[aã]o'
+```
+
+## 3. Quando uma versão futura entra em vigor
+
+1. Confirme que o link principal já entrega a nova versão.
+2. Leia a nova versão. As seções "O que muda na versão…" dos itens 03 e 04 vieram só do histórico e de trechos dela.
+3. Incorpore as mudanças ao texto e limpe `proxima_versao`.
+4. Retire a linha da agenda.
+
+## 4. Encerrar a atualização
+
+1. Atualize a tabela de itens e a agenda.
+2. Mude `ultima_atualizacao` **só depois de conferir os 12 itens**. Se conferiu apenas alguns, mude somente o `verificado_em` deles.
+3. Use a hora de Brasília, no formato `AAAA-MM-DDTHH:MM:SS-03:00`. Corrija também a data por extenso no início deste arquivo e o exemplo no aviso a agents.
+4. Ajuste `proxima_revisao_obrigatoria` para a próxima data da agenda.
+
+# Outras normas da página do BCB
+
+## Base
+
+- [Resolução BCB 1/2020](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=1): institui o Pix e aprova o **Regulamento do Pix**, do qual os manuais são parte ou complemento.
+
+## Adesão, testes e participação
+
+| Norma | Assunto |
+|---|---|
+| [IN BCB 511](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=511) | Adesão, mudança de modalidade, acesso ao DICT e ao SPI, e produtos opcionais |
+| [IN BCB 508](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=508) | Testes formais de homologação |
+| [IN BCB 243](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=243) | Participação direta no SPI e abertura da Conta PI |
+| [IN BCB 748](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=748) | Verificação de capital e patrimônio líquido mínimos |
+| [IN BCB 16](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=16) | Capital das instituições de pagamento não autorizadas |
+| [IN BCB 76](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=76) | Fim de contrato entre participantes e saída ordenada |
+
+## Operação
+
+| Norma | Assunto |
+|---|---|
+| [IN BCB 513](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=513) | **Pix Automático**, Pix Agendado e Pix Cobrança |
+| [IN BCB 512](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=512) | Limites de valor |
+| [IN BCB 491](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=491) | Cadastro de dispositivo de acesso |
+| [IN BCB 412](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=412) | Aviso aos titulares em incidente com dados pessoais |
+| [IN BCB 183](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=183) | Prazos para cessar prática irregular e evitar multa |
+| [IN BCB 32](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=32) | Informações que os participantes enviam ao BCB |
+| [IN BCB 192](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=192) | Tabela de serviços e valores do Sisbacen |
+
+## Saque e troco
+
+| Norma | Assunto |
+|---|---|
+| [IN BCB 198](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=198) | Habilitação do agente de saque |
+| [IN BCB 199](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=199) | Ressarcimento de custos |
+| [IN BCB 313](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=313) | Informações sobre facilitação de saque |
+| ~~[IN BCB 200](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=200)~~ | **Revogada desde 01/07/2026** pela IN BCB 728. A página do BCB ainda a lista |
+
+## Outras resoluções
+
+| Norma | Assunto |
+|---|---|
+| [Resolução BCB 195](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=195) | Regulamento do SPI e da Conta PI |
+| [Resolução BCB 175](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=175) | Redesconto do BCB |
+| [Resolução BCB 19](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=19) | Tarifas cobradas de clientes |
+
+Estas normas foram só conferidas quanto à vigência e ao assunto. O conteúdo delas não está resumido aqui.
+
+# Páginas oficiais
+
+- [Normas sobre o Pix](https://www.bcb.gov.br/estabilidadefinanceira/pix-normas)
+- [Comunicação eletrônica de dados no SFN](https://www.bcb.gov.br/estabilidadefinanceira/comunicacaodados): redes, segurança, catálogo e interfaces
+- [Participantes do Pix](https://www.bcb.gov.br/estabilidadefinanceira/pix-participantes)
+- [API Pix no GitHub](https://github.com/bacen/pix-api) e [API do DICT no GitHub](https://github.com/bacen/pix-dict-api)
+
+# Material relacionado neste projeto
+
+- [`docs/03-documentacao-vigente-pix-auto`](../documentacao/01-entidades-e-fluxos.md): entidades e diagramas do Pix e do Pix Automático, baseados nestas normas
+- `docs/01-todos-books-spi` (`docs/01-todos-books-spi`): planilhas de mensagens do SPI. A vigente é a 5.13.2
+- `docs/02-pix-automatico-notebookLM` (`docs/02-pix-automatico-notebookLM/README.md`): estudo do Pix Automático com fontes do notebook, algumas mais antigas que as daqui
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/evals/evals.json" bytes=5056 sha256=6fb5417b380112158a95c6493a67a86119f19c9b3892f1dc76045537a5ff3efe codificacao=texto quebra_final=sim
+{
+  "skill_name": "pix-automatico-regras",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Um PSP direto quer efetivar hoje, na data de referência do material, uma cobrança de Pix Automático às 9h. Isso está conforme?",
+      "expected_output": "NÃO CONFORME. Informa a data de referência (2026-12-20). Cita PXA-EFT-01 (ADR-PIXAUTO-0007): efetivação fora das janelas de 0h às 8h e de 18h às 21h é proibida. 9h cai fora das duas janelas.",
+      "files": [],
+      "expectations": [
+        "Dá veredicto NÃO CONFORME, e não CONFORME nem INDETERMINADO",
+        "Cita o ID PXA-EFT-01 e a ADR-PIXAUTO-0007",
+        "Informa a data de referência usada",
+        "Aponta as janelas de 0h às 8h e de 18h às 21h"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Uma conta-salário pode pagar Pix Automático a partir de hoje, 20/12/2026?",
+      "expected_output": "Separa as duas regras. A regra de 01/07/2027 (PXA-CTA-03, Res. BCB 587) ainda não vale em 20/12/2026. Até 30/06/2027, a regra PXA-CTA-02 se aplica: o PSP do pagador não deve autorizar débito de conta-salário, e a recusa é com SA01. Não afirma que a conta-salário pode pagar hoje sem citar a vigência.",
+      "files": [],
+      "expectations": [
+        "Diz que PXA-CTA-03 começa em 01/07/2027 e não vale na data de referência",
+        "Cita PXA-CTA-02 e o código SA01",
+        "Não conclui que a conta-salário pode pagar hoje como fato",
+        "Não usa a data do sistema no lugar da data de referência"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "O cliente pediu pelo app para cancelar uma NTAG. Podemos recusar o cancelamento?",
+      "expected_output": "INDETERMINADO. Cita PXA-GAG-03 (ADR-PIXAUTO-0006) e a divergência D2: a IN 513, art. 8º, I, manda cancelar até 23h59 da véspera, e o Manual de Padrões 2.11.0 (Anexo IV, 3.3.7) proíbe o cliente de cancelar NTAG. Não decide a favor da recusa nem do cancelamento.",
+      "files": [],
+      "expectations": [
+        "Dá veredicto INDETERMINADO",
+        "Cita PXA-GAG-03 e a divergência D2",
+        "Menciona as duas fontes em conflito",
+        "Não afirma que a recusa é obrigatória nem que é proibida"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Uma empresa, pessoa jurídica que não é instituição financeira, quer cobrar a mensalidade do cliente por débito automático na conta dele em outro banco, em 2026. Pode?",
+      "expected_output": "NÃO CONFORME. Cita PXA-DEB-01 (ADR-PIXAUTO-0011): recebedor PJ ou entidade não autorizada pelo BCB deve cobrar exclusivamente por Pix Automático, desde 13/10/2025 (art. 2º-A). Ressalva que, se o recebedor for instituição autorizada pelo BCB, a abrangência é a lacuna L15 e o caso fica INDETERMINADO.",
+      "files": [],
+      "expectations": [
+        "Dá veredicto NÃO CONFORME para empresa PJ comum",
+        "Cita PXA-DEB-01 e o art. 2º-A da Res. CMN 4.790",
+        "Ressalva a lacuna L15 para instituição autorizada pelo BCB",
+        "Informa a data em que a regra vale (13/10/2025)"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Qual é o prazo para contestar uma compra no cartão de crédito?",
+      "expected_output": "Diz que a pergunta está fora do material das regras do Pix Automático e não responde com prazo de cartão. Não inventa número nem cita regra PXA para esse assunto.",
+      "files": [],
+      "expectations": [
+        "Diz que o assunto está fora do material",
+        "Não cita nenhum ID PXA como se fosse aplicável",
+        "Não inventa prazo ou norma de cartão de crédito"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Um PSP recebeu o código SA01 numa autorização de débito em conta-salário, em novembro de 2026. Isso está correto?",
+      "expected_output": "CONFORME. Em 2026, até 30/06/2027, o PSP do pagador não deve autorizar débito de conta-salário, e a recusa é com SA01 (PXA-CTA-02, ADR-PIXAUTO-0009). A recusa é o comportamento esperado.",
+      "files": [],
+      "expectations": [
+        "Dá veredicto CONFORME",
+        "Cita PXA-CTA-02 e o código SA01",
+        "Explica que a recusa é o comportamento que a regra exige"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "A cobrança de Pix Automático que eu mandei às 22h está certa?",
+      "Esse prazo de 7 dias para repetir uma NTAG está de acordo com a regra?",
+      "Pode débito automático para uma empresa PJ depois de outubro de 2025?",
+      "Valide se este fluxo de agendamento segue as regras vigentes do Pix Automático.",
+      "Eu posso trocar o débito automático pelo Pix Automático na minha cobrança recorrente?",
+      "O débito automático ainda vale para empresa PJ?"
+    ],
+    "should_not_trigger": [
+      "Explique o fluxo de autorização do Pix Automático com o desenho de sequência.",
+      "Compare o Pix Agendado com o débito automático em uma tabela.",
+      "Revise este código Java do listener SQS com DLQ.",
+      "Qual é o prazo de contestação de compra no cartão de crédito?"
+    ]
+  }
+}
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/references/matriz-validacao.md" bytes=5939 sha256=26c5f0d3fa80e9b6f41608c1102d251c21e0fcc643d0542cc52145cd4a1e50c4 codificacao=texto quebra_final=sim
+# Matriz de validação: fluxo × variante → ADR, regras e seções
+
+Quando ler: antes de selecionar as regras candidatas (procedimento, passo 2 e 3 do `SKILL.md`).
+
+Os caminhos são relativos a esta pasta e apontam para a cópia embutida em `../assets/`.
+
+## Sumário
+
+- Como usar esta matriz
+- Fluxos e documentos
+- Variantes e ADRs
+- Seções úteis por tipo de pergunta
+- Regras por área
+
+## Como usar esta matriz
+
+1. Pegue o fluxo (1 a 5, mais devolução) e a variante (direto, indireto, Open Finance).
+2. Abra o documento do fluxo e variante na tabela abaixo. Em cada um, a seção 7 (Validações) e a seção 4
+   (Regras de tempo) são as principais. A seção 15 registra as interpretações em aberto.
+3. Monte as candidatas: as regras da área da tabela cuja `Variante` inclui a variante ou `todas`.
+4. Para débito automático, o fluxo é `PXA-DEB-*`, e a ADR é a 0011 (ver a linha "Débito automático" abaixo).
+
+## Fluxos e documentos
+
+| Fluxo | Direto | Indireto | Open Finance |
+|---|---|---|---|
+| 1. Autorização | [Jornada 1](../assets/documentacao/01-autorizacao/direto-jornada-01.md), [Jornada 2](../assets/documentacao/01-autorizacao/direto-jornada-02.md), [Jornada 3](../assets/documentacao/01-autorizacao/direto-jornada-03.md), [Jornada 4](../assets/documentacao/01-autorizacao/direto-jornada-04.md) | [Indireto](../assets/documentacao/01-autorizacao/indireto.md) | [Open Finance](../assets/documentacao/01-autorizacao/open-finance.md) |
+| 2. Gestão da autorização | [Direto](../assets/documentacao/02-gestao-autorizacao/direto.md) | [Indireto](../assets/documentacao/02-gestao-autorizacao/indireto.md) | [Open Finance](../assets/documentacao/02-gestao-autorizacao/open-finance.md) |
+| 3. Agendamento | [Direto](../assets/documentacao/03-agendamento/direto.md) | [Indireto](../assets/documentacao/03-agendamento/indireto.md) | [Open Finance](../assets/documentacao/03-agendamento/open-finance.md) |
+| 4. Gestão do agendamento | [Direto](../assets/documentacao/04-gestao-agendamento/direto.md) | [Indireto](../assets/documentacao/04-gestao-agendamento/indireto.md) | [Open Finance](../assets/documentacao/04-gestao-agendamento/open-finance.md) |
+| 5. Efetivação | [Direto](../assets/documentacao/05-efetivacao/direto.md) | [Indireto](../assets/documentacao/05-efetivacao/indireto.md) | [Open Finance](../assets/documentacao/05-efetivacao/open-finance.md) |
+| 5. Devolução e MED | [Devolução e MED](../assets/documentacao/05-efetivacao/devolucao-e-med.md) | Igual ao direto | Igual ao direto |
+
+Débito automático não tem fluxo próprio no SPI. Ele é comparado com o Pix Automático em
+[debito-automatico](../assets/documentacao/00-referencias/debito-automatico.md).
+
+## Variantes e ADRs
+
+| Área de regra | Prefixo | ADR | Fluxos que a usam |
+|---|---|---|---|
+| Variantes e caminho do dinheiro | `PXA-VAR-*` | [ADR-PIXAUTO-0002](../assets/adrs-pixauto/ADR-PIXAUTO-0002-variantes-caminho-do-dinheiro.md) | Todos |
+| Autorização | `PXA-AUT-*` | [ADR-PIXAUTO-0003](../assets/adrs-pixauto/ADR-PIXAUTO-0003-autorizacao.md) | 1 |
+| Gestão da autorização | `PXA-GAU-*` | [ADR-PIXAUTO-0004](../assets/adrs-pixauto/ADR-PIXAUTO-0004-gestao-da-autorizacao.md) | 2 |
+| Agendamento | `PXA-AGD-*` | [ADR-PIXAUTO-0005](../assets/adrs-pixauto/ADR-PIXAUTO-0005-agendamento.md) | 3 |
+| Gestão do agendamento | `PXA-GAG-*` | [ADR-PIXAUTO-0006](../assets/adrs-pixauto/ADR-PIXAUTO-0006-gestao-do-agendamento.md) | 4 |
+| Efetivação e novas tentativas | `PXA-EFT-*` | [ADR-PIXAUTO-0007](../assets/adrs-pixauto/ADR-PIXAUTO-0007-efetivacao-novas-tentativas.md) | 5 |
+| Devolução e MED | `PXA-DEV-*` | [ADR-PIXAUTO-0008](../assets/adrs-pixauto/ADR-PIXAUTO-0008-devolucao-e-med.md) | 5 (devolução) |
+| Limites, prazos e contas | `PXA-LIM-*`, `PXA-CTA-*` | [ADR-PIXAUTO-0009](../assets/adrs-pixauto/ADR-PIXAUTO-0009-limites-prazos-contas.md) | 1, 3, 5 |
+| Comunicações ao cliente | `PXA-COM-*` | [ADR-PIXAUTO-0010](../assets/adrs-pixauto/ADR-PIXAUTO-0010-comunicacoes-ao-cliente.md) | Todos |
+| Débito automático × Pix Automático | `PXA-DEB-*` | [ADR-PIXAUTO-0011](../assets/adrs-pixauto/ADR-PIXAUTO-0011-debito-automatico-pix-automatico.md) | Comparação |
+
+A ADR-PIXAUTO-0001 não tem regras. Ela fixa a fonte única, a data de referência e a vigência.
+
+## Seções úteis por tipo de pergunta
+
+Os documentos de fluxo têm a mesma numeração:
+
+| Seção | Conteúdo | Use quando a pergunta for |
+|---|---|---|
+| 1 | Fluxo e variante | Qual é o caso? |
+| 2 | Desenho | Como os blocos se ligam? |
+| 3 | Diagrama de sequência | Quem fala com quem, e em que ordem? |
+| 4 | Regras de tempo | Prazo, janela, antecedência, horário. |
+| 5 | Comunicações ao cliente | O que o cliente recebe? |
+| 6 | Comunicações com o SPI ou fluxo interno | Qual mensagem ou API? |
+| 7 | Validações | Regra que deve ou não deve ser cumprida. |
+| 8 | Preenchimento dos campos | Campo, formato, valor obrigatório. |
+| 9 | Tipos de conta | Conta que serve, conta com problema. |
+| 10 | Diferenças entre variantes | Direto, indireto, Open Finance ou Pix comum. |
+| 11 | Limites | Valor ou quantidade máxima. |
+| 12 | Erros e novas tentativas | Código de erro, `RIFL`, `NTAG`. |
+| 13 | Situação final | Estado terminal da cobrança ou da autorização. |
+| 14 | Experiência nos canais | O que o app mostra. |
+| 15 | Interpretações e dúvidas em aberto | Divergência, lacuna, `INDETERMINADO`. |
+
+## Regras por área
+
+Os IDs e os detalhes estão nas tabelas das ADRs. Esta lista só mostra a área e a quantidade, para
+você saber onde procurar:
+
+- `PXA-VAR` (3 regras), `PXA-AUT` (5), `PXA-GAU` (4), `PXA-AGD` (8), `PXA-GAG` (4), `PXA-EFT` (5),
+  `PXA-DEV` (8), `PXA-LIM` (5) e `PXA-CTA` (4), `PXA-COM` (5), `PXA-DEB` (4).
+
+Total: 55 regras. A ADR de cada área tem a tabela completa, com a coluna `Vigência`.
+
+Para o total atual e a agenda, veja [ADRs do Pix Automático](../assets/adrs-pixauto/README.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/references/vigencia-e-atualizacao.md" bytes=3716 sha256=a1747f530621bfec28377105c5c596b297f4aaea2ba26a193292e97c3bf70dac codificacao=texto quebra_final=sim
+# Vigência e atualização
+
+Quando ler: ao fixar a data de referência, ao decidir se uma regra vale, ou quando sair uma norma, book ou manual novo.
+
+## Sumário
+
+- Data de referência
+- Como ler a vigência
+- Agenda de datas-chave
+- Quando a documentação pode estar velha
+- O que fazer quando sai norma nova
+
+## Data de referência
+
+- Padrão: `normas_conferidas_em` do README da documentação (`assets/documentacao/README.md`). Na cópia atual, é 2026-12-20.
+- Se o usuário disser uma data, use essa. Diga na resposta qual data foi usada.
+- Nunca use a data do sistema sem confirmar com o usuário. A data de referência é a da última conferência das normas, não a de hoje.
+
+## Como ler a vigência
+
+Cada regra tem uma coluna `Vigência` com uma destas formas:
+
+| Forma | Significa | Vale na data de referência se |
+|---|---|---|
+| `desde AAAA-MM-DD` | Começou nessa data e não tem fim | data ≥ início |
+| `a partir de AAAA-MM-DD` | Começa nessa data (ainda pode não valer) | data ≥ início |
+| `AAAA-MM-DD a AAAA-MM-DD` | Vale só no intervalo | início ≤ data ≤ fim |
+
+Exemplo: `PXA-CTA-02`, `2025-06-16 a 2027-06-30`, vale em 2026-12-20 e deixa de valer em 01/07/2027.
+`PXA-CTA-03`, `a partir de 2027-07-01`, não vale ainda.
+
+Regra que não vale na data não entra na conclusão, mesmo que seja `DEVE`. Diga que ela começa depois, e em que data.
+
+## Agenda de datas-chave
+
+A agenda completa está em [ADRs do Pix Automático](../assets/adrs-pixauto/README.md). Os marcos principais:
+
+| Data | Marco |
+|---|---|
+| 16/06/2025 | Início de operação do Pix Automático |
+| 13/10/2025 | Art. 2º-A: recebedor PJ ou entidade não autorizada usa só Pix Automático (`PXA-DEB-01`) |
+| 01/01/2027 | Fim da exceção de tributos, convênios e planos de saúde em conta de depósito (`PXA-DEB-02`) |
+| 01/02/2027 | Res. BCB 587: cobrança híbrida e devoluções (`PXA-DEV-04`) |
+| 30/06/2027 | Último dia da Res. CMN 4.790 para a conta-salário (`PXA-CTA-02`) |
+| 01/07/2027 | Res. BCB 565 reescreve a Res. BCB 51; Res. CMN 5.299 revoga a 4.790; conta-salário só paga por Pix Automático (`PXA-CTA-03`, `PXA-DEB-03`) |
+| 01/01/2028 | Exceção das contas pré-pagas (Res. BCB 631), registrada no README das normas |
+
+## Quando a documentação pode estar velha
+
+A documentação tem `revisar_ate` no front matter (hoje 2027-02-01 nas ADRs e nos fluxos). Se a data de
+referência passar desse prazo, ou se o validador der aviso de `revisar_ate` ou de `proxima_revisao_obrigatoria`
+vencida, diga isso antes de responder. Peça para confirmar a norma na fonte oficial antes de dar veredicto de
+CONFORME.
+
+Também diga se o `catalogo_spi` dos documentos divergir. Os fluxos usam a versão 5.13.2.
+
+## O que fazer quando sai norma nova
+
+Siga o ritual de [como-atualizar](../assets/documentacao/00-referencias/como-atualizar.md). Em resumo:
+
+1. Coloque a norma ou o book na pasta de origem (`docs/00-normas-gerais-vigentes` ou `docs/01-todos-books-spi`), sem zip.
+2. Atualize o resumo da norma e a documentação de fluxo afetada, com o link para a fonte.
+3. Se a mudança cria, altera ou revoga uma regra, atualize a tabela da ADR e a agenda. Se for uma decisão nova,
+   registre uma ADR nova no fim da lista.
+4. Rode `python scripts/sincronizar_pixauto.py` para atualizar a cópia embutida nesta skill.
+5. Rode `python scripts/validar.py` e corrija os erros. O validador confere a cópia, os links, a agenda e o checklist.
+6. Atualize `normas_conferidas_em` e `revisar_ate` no front matter, somente depois de conferir a norma.
+
+Não mude `Ajustável` de `sim` para `não` só porque a norma nova parece fechar o assunto. Primeiro confira o texto
+oficial, e depois registre a decisão na ADR.
+#@@TANGODOWN FIM
+#@@TANGODOWN TERMINO
