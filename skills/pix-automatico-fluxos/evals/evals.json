@@ -1,0 +1,86 @@
+{
+  "skill_name": "pix-automatico-fluxos",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Explique o fluxo de agendamento do Pix Automático no direto, com desenho e diagrama de sequência.",
+      "expected_output": "Usa 03-agendamento/direto.md. Copia o flowchart LR da seção 2 e o sequenceDiagram da seção 3, com legenda logo abaixo de cada um. Explica que o PSP do recebedor envia a pain.013 à ICOM, que a resposta é a pain.014, e que a cobrança segue a data prevista. Não cria desenho que não está no material.",
+      "files": [],
+      "expectations": [
+        "Entrega um bloco Mermaid de flowchart LR e um de sequenceDiagram",
+        "Cita a pain.013 e a pain.014 com a ordem correta",
+        "Coloca uma legenda em lista abaixo de cada diagrama",
+        "Não usa ASCII art"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "O que significa NTAG e RIFL nos fluxos do Pix Automático?",
+      "expected_output": "Explica NTAG como nova tentativa em outra data (até 7 dias corridos, em no máximo 3 datas) e RIFL como reenvio no mesmo dia (até as 21h do dia previsto). Diz que no Open Finance o reenvio no mesmo dia vai até as 12h, pelo POST de retry. Usa glossario.md como fonte.",
+      "files": [],
+      "expectations": [
+        "Define NTAG como nova tentativa em outra data, com o prazo de 7 dias",
+        "Define RIFL como reenvio no mesmo dia, com o limite de 21h",
+        "Diferencia o limite de 12h do Open Finance",
+        "Não confunde NTAG com RIFL"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Como funciona o agendamento do Pix Automático pelo Open Finance? Quem gera o EndToEndId?",
+      "expected_output": "Usa 03-agendamento/open-finance.md. Explica que o PSI agenda pela API (POST /pix/recurring-payments) e não guarda o dinheiro. Diz que, no Open Finance, quem gera o E2E é o PSI, e que não se usa txid. Confere com a seção 10 de 03-agendamento/direto.md, que compara as variantes.",
+      "files": [],
+      "expectations": [
+        "Diz que o PSI é quem gera o EndToEndId",
+        "Diz que o Open Finance não usa txid",
+        "Cita 03-agendamento/open-finance.md ou a seção 10 de 03-agendamento/direto.md"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Em que cenário o dinheiro passa pelo SPI, e quando não passa?",
+      "expected_output": "Usa 00-referencias/variantes.md e a seção 2 dos fluxos de efetivação. Diz que só a efetivação move dinheiro, e que o caminho depende de os clientes serem do mesmo PSP e de os PSPs terem o mesmo liquidante. Não inventa cenário fora da tabela.",
+      "files": [],
+      "expectations": [
+        "Diz que só a efetivação move dinheiro",
+        "Explica que o caminho depende do mesmo PSP e do mesmo liquidante",
+        "Cita a tabela de cenários de variantes.md"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Qual o desenho do fluxo de devolução de um Pix Automático que a empresa precisa conhecer para a conciliação de amanhã?",
+      "expected_output": "Usa 05-efetivacao/devolucao-e-med.md. Entrega o desenho em Mermaid com legenda e diz o que a empresa precisa conciliar, sem dizer que a regra vale se não estiver na data de referência. Se a pergunta for sobre regra de prazo, direciona para pix-automatico-regras.",
+      "files": [],
+      "expectations": [
+        "Usa 05-efetivacao/devolucao-e-med.md",
+        "Entrega desenho em Mermaid com legenda",
+        "Direciona prazo ou regra para pix-automatico-regras"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Esse agendamento está conforme a regra de janela de envio?",
+      "expected_output": "Não responde como fluxo. Esta pergunta é de validação de regra, e a skill pix-automatico-regras é a responsável. Esta skill pode explicar a janela, mas não dá veredicto de conformidade.",
+      "files": [],
+      "expectations": [
+        "Não dá veredicto de CONFORME ou NÃO CONFORME",
+        "Direciona a pergunta para pix-automatico-regras"
+      ]
+    }
+  ],
+  "trigger": {
+    "should_trigger": [
+      "Mostra o diagrama de sequência da autorização do Pix Automático no indireto.",
+      "Como a empresa agenda cada cobrança no Open Finance? Quero o desenho.",
+      "O que é o liquidante e por que o PSP indireto tem só um?",
+      "O que acontece quando a cobrança é recusada e precisa de nova tentativa no mesmo dia?"
+    ],
+    "should_not_trigger": [
+      "Esse prazo de efetivação está dentro da regra vigente?",
+      "Compare o Pix Automático com o débito automático e o Pix na hora.",
+      "Revise o código Java do listener Kafka desta classe.",
+      "Qual é o prazo de contestação de compra no cartão de crédito?"
+    ]
+  }
+}

@@ -1,0 +1,2306 @@
+#@@TANGODOWN PARTE 4/8
+PSP é o prestador de serviços de pagamento: o banco ou a instituição de pagamento onde está a conta.
+
+**Exemplo de devedor:** um pai autoriza, na conta dele, a mensalidade da faculdade da filha. Ele é o pagador, e ela é a devedora. Nesse caso, a cobrança precisa trazer o nome e o CPF dela.
+
+## Que aparecem só em alguns fluxos
+
+| Entidade | Quando aparece |
+|---|---|
+| Participante liquidante | Um dos PSPs é participante indireto, sem Conta PI. O liquidante fala com o SPI em nome dele |
+| Iniciador de pagamento (PSI) | O cliente paga ou autoriza em outro app, pelo Open Finance |
+| Agente de saque e facilitador de saque | Pix Saque e Pix Troco |
+| PSPs das contas seguintes | Contestação de fraude, quando o dinheiro já foi para outras contas |
+| Receita Federal e Comitê Gestor do IBS | Split tributário, com prazo em 01/02/2027 |
+| Provedor de tecnologia (PSTI) | O PSP se conecta à rede do BCB por um terceiro |
+
+## Canais e contas
+
+Não são entidades, mas ajudam a entender os desenhos:
+
+| Item | O que é |
+|---|---|
+| Conta PI | Conta do PSP no BCB, de onde sai e entra o dinheiro no SPI. Veja [abaixo](#conta-pi) |
+| API Pix | Canal entre a empresa e o PSP dela. O arquivo em lote é a alternativa |
+| QR Code | O que o pagador lê. Pode trazer um pagamento, uma recorrência ou os dois |
+
+## Conta PI
+
+A Conta Pagamentos Instantâneos (Conta PI) é a conta que o **PSP**, e não o cliente, mantém no Banco Central para liquidar Pix. Quando o pagamento passa pelo SPI, ele tira dinheiro da Conta PI de um PSP e põe na de outro.
+
+**Exemplo:** Ana, do Banco A, paga R$ 100 à loja, do Banco B.
+
+| Conta | Onde fica | O que acontece | Quem movimenta |
+|---|---|---|---|
+| Conta da Ana | Banco A | − R$ 100 | Banco A |
+| **Conta PI do Banco A** | **BCB** | **− R$ 100** | **SPI** |
+| **Conta PI do Banco B** | **BCB** | **+ R$ 100** | **SPI** |
+| Conta da loja | Banco B | + R$ 100 | Banco B |
+
+As contas da Ana e da loja são chamadas nas normas de **contas transacionais**.
+
+- **Quem tem:** os participantes diretos do SPI, com uma Conta PI cada. O participante indireto usa a do liquidante dele.
+- **De onde vem o dinheiro:** dos Pix recebidos e de transferências de outras contas do PSP no BCB, como a Reservas Bancárias, feitas pelo Sistema de Transferência de Reservas (STR). Há também outras fontes, como o redesconto do BCB.
+- **Reserva do valor:** ao receber a ordem, o SPI primeiro bloqueia o valor na Conta PI do PSP do pagador. A transferência só ocorre depois do aceite do PSP do recebedor.
+- **Se faltar saldo:** a Conta PI não pode ficar negativa. O SPI rejeita a ordem na hora, com o código `AM04`, **mesmo que o cliente tenha dinheiro na conta dele**. A ordem também é rejeitada se levar o saldo abaixo do limite mínimo que o próprio PSP configurou.
+- **Rendimento:** o saldo no fechamento diário do STR rende pela Selic, até um limite definido pelo BCB.
+
+Quando o pagamento ocorre [fora do SPI](#pelo-spi-ou-fora-dele), o dinheiro não passa de uma Conta PI para outra.
+
+## Mapa
+
+```mermaid
+flowchart TD
+    CLI["Cliente<br/>(usuário pagador)"]
+    DEV["Devedor"]
+    PSI["Iniciador (PSI)"]
+    PP["PSP do pagador"]
+    PR["PSP do recebedor"]
+    EMP["Empresa<br/>(usuário recebedor)"]
+    subgraph BCB["Banco Central"]
+        DICT["DICT<br/>chaves e fraudes"]
+        ICOM["ICOM<br/>mensagens"]
+        SPI["SPI<br/>dinheiro, nas Contas PI"]
+    end
+    DEV -.-|pode ser outra pessoa| CLI
+    CLI -->|paga e autoriza| PP
+    CLI -.->|Open Finance| PSI
+    PSI -.-> PP
+    PP <--> ICOM
+    PP <--> DICT
+    ICOM <--> PR
+    ICOM <--> SPI
+    DICT <--> PR
+    PR <-->|API Pix ou arquivo| EMP
+```
+
+As linhas tracejadas são opcionais. O liquidante, quando existe, fica entre o PSP indireto e a ICOM.
+
+# Pelo SPI ou fora dele
+
+O PSP do recebedor pode ser a mesma instituição do pagador ou outra. Isso não cria uma nova entidade: muda o **caminho do dinheiro**.
+
+```mermaid
+flowchart TD
+    A{"As duas contas estão<br/>no mesmo PSP?"}
+    A -- Sim --> B["Fora do SPI:<br/>o PSP ajusta os próprios livros"]
+    A -- Não --> C{"Os PSPs têm o mesmo liquidante,<br/>ou um é liquidante do outro?"}
+    C -- Sim --> D["Fora do SPI:<br/>o liquidante ajusta os saldos internos"]
+    C -- Não --> E["Pelo SPI:<br/>o dinheiro passa entre Contas PI"]
+```
+
+| | Pelo SPI | Fora do SPI |
+|---|---|---|
+| Quem rejeita por tempo esgotado | SPI | Participante que liquida |
+| Aviso ao BCB | Não precisa | Enviar `trck.002` |
+| Se usar o caminho errado | | O SPI recusa com o código `AG12` |
+
+Se as duas contas estão no **mesmo PSP**, os fluxos do Pix Automático são iguais, mas sem troca de mensagens `pain` e `camt`.
+
+# Fluxos do Pix
+
+Nestes desenhos, os dois PSPs são diferentes e participam diretamente do SPI. ICOM e SPI aparecem juntos, para simplificar.
+
+## Pix com chave ou QR Code
+
+```mermaid
+sequenceDiagram
+    actor C as Cliente
+    participant PP as PSP do pagador
+    participant D as BCB: DICT
+    participant S as BCB: SPI/ICOM
+    participant PR as PSP do recebedor
+    actor E as Empresa
+    C->>PP: Informa a chave ou lê o QR Code
+    opt QR Code dinâmico
+        PP->>PR: Busca a cobrança no endereço do QR Code
+        PR-->>PP: Dados da cobrança
+    end
+    PP->>D: Consulta a chave
+    D-->>PP: Dados do recebedor
+    PP->>C: Mostra recebedor e valor
+    C->>PP: Confirma com senha ou biometria
+    PP->>PP: Bloqueia o valor na conta
+    PP->>S: pacs.008 (ordem de pagamento)
+    S->>PR: pacs.008
+    PR->>PR: Valida a conta da empresa
+    PR->>S: pacs.002 (aceite)
+    S->>S: Transfere entre as Contas PI
+    par Aviso ao recebedor
+        S->>PR: pacs.002 (liquidado)
+        PR->>E: Credita e avisa
+    and Aviso ao pagador
+        S->>PP: pacs.002 (liquidado)
+        PP->>C: Debita e avisa
+    end
+```
+
+- Com dados bancários digitados, não há consulta ao DICT.
+- O SPI rejeita a ordem que passar de **40 segundos** no canal primário.
+
+## Devolução
+
+```mermaid
+sequenceDiagram
+    actor E as Empresa
+    participant PR as PSP do recebedor
+    participant S as BCB: SPI/ICOM
+    participant PP as PSP do pagador
+    actor C as Cliente
+    E->>PR: Pede a devolução, total ou parcial
+    PR->>S: pacs.004 (devolução)
+    S->>PP: pacs.004
+    PP->>PP: Confere prazo, cliente, valor e conta
+    PP->>S: pacs.002 (aceite)
+    S->>S: Transfere entre as Contas PI
+    S->>PR: pacs.002 (liquidado)
+    S->>PP: pacs.002 (liquidado)
+    PP->>C: Credita e avisa
+```
+
+A devolução é possível por até **90 dias** após o Pix. Para golpe ou fraude, o caminho é o MED, descrito no [Manual do DICT](../normas/10-manual-operacional-do-dict/README.md#med-recuperação-de-valores).
+
+# Fluxos do Pix Automático
+
+O cliente autoriza **uma vez**. Depois, cada cobrança é agendada e paga sem nova confirmação.
+
+```mermaid
+flowchart LR
+    A["1. Autorizar<br/>uma vez"] --> B["2. Agendar<br/>a cada ciclo"]
+    B --> C["3. Pagar<br/>na data prevista"]
+    C -->|próximo ciclo| B
+    A -.-> X["Cancelar"]
+    B -.-> X
+```
+
+| Etapa | Mensagens | Move dinheiro? | Canal |
+|---|---|---|---|
+| Autorizar | `pain.009`, `pain.012` | Não | Primário |
+| Agendar | `pain.013`, `pain.014` | Não | Secundário |
+| Pagar | `pacs.008`, `pacs.002` | **Sim** | Secundário |
+| Cancelar | `pain.011`, `pain.012`, `camt.055`, `camt.029` | Não | Primário |
+
+**O Pix Automático não usa chave Pix.** As cobranças levam os dados bancários. O DICT só aparece no pagamento feito junto com a autorização (Jornadas 3 e 4), na contestação de fraude e no ressarcimento por erro do PSP do pagador.
+
+Nos próximos desenhos, a **ICOM** aparece sozinha quando só há troca de mensagens. Quando também há dinheiro, aparece **SPI/ICOM**.
+
+## 1. Autorizar
+
+Há quatro jornadas. Todas terminam com a mesma troca de `pain.012`.
+
+| Jornada | Como começa | Paga na hora? |
+|---|---|---|
+| 1 | Aviso no app do PSP do pagador | Não |
+| 2 | QR Code só com a recorrência | Não |
+| 3 | QR Code com cobrança imediata e recorrência | Sim, obrigatório |
+| 4 | QR Code com cobrança e recorrência | Paga ou agenda, e a autorização é oferecida depois |
+
+### Jornada 1: aviso no app
+
+```mermaid
+sequenceDiagram
+    actor E as Empresa
+    participant PR as PSP do recebedor
+    participant I as BCB: ICOM
+    participant PP as PSP do pagador
+    actor C as Cliente
+    E->>PR: Dados da recorrência
+    PR->>I: pain.009 (pedido de autorização)
+    I->>PP: pain.009
+    PP->>I: pain.012 (pedido recebido)
+    I->>PR: pain.012
+    PP->>C: Avisa que há autorização pendente
+    C->>PP: Confere os dados e autoriza
+    PP->>I: pain.012 (autorizado)
+    I->>PR: pain.012
+    PR->>E: Avisa que foi autorizado
+    PR->>I: pain.012 (resposta)
+    I->>PP: pain.012
+    PP->>C: Autorização concluída
+```
+
+- A primeira `pain.012` deve chegar em até **1 minuto**. Sem ela, o PSP do recebedor cancela o pedido.
+- A última `pain.012` deve chegar em até **1 hora**. Sem ela, o cliente é avisado de que a autorização não foi concluída.
+- Se o cliente recusar, o PSP dele envia `pain.012` com a recusa, e o fluxo termina.
+
+### Jornada 2: QR Code só com a recorrência
+
+```mermaid
+sequenceDiagram
+    actor E as Empresa
+    participant PR as PSP do recebedor
+    participant I as BCB: ICOM
+    participant PP as PSP do pagador
+    actor C as Cliente
+    E->>C: Entrega o QR Code, fora do Pix
+    C->>PP: Lê o QR Code
+    PP->>PR: Busca a recorrência no endereço do QR Code
+    PR-->>PP: Dados da recorrência
+    PP->>C: Mostra os dados
+    C->>PP: Autoriza
+    PP->>I: pain.012 (autorizado)
+    I->>PR: pain.012
+    PR->>E: Avisa que foi autorizado
+    PR->>I: pain.012 (resposta)
+    I->>PP: pain.012
+    PP->>C: Autorização concluída
+```
+
+A busca pelo endereço do QR Code é uma chamada direta entre os PSPs. Não passa pela ICOM.
+
+### Jornada 3: pagar e autorizar juntos
+
+```mermaid
+sequenceDiagram
+    participant PR as PSP do recebedor
+    participant S as BCB: SPI/ICOM
+    participant D as BCB: DICT
+    participant PP as PSP do pagador
+    actor C as Cliente
+    C->>PP: Lê o QR Code
+    PP->>PR: Busca a cobrança e a recorrência
+    PR-->>PP: Dados das duas
+    PP->>D: Consulta a chave da cobrança
+    D-->>PP: Dados do recebedor
+    PP->>C: Mostra o pagamento e a recorrência
+    C->>PP: Confirma os dois de uma vez
+    PP->>S: pacs.008 (Pix comum, canal primário)
+    S->>PR: pacs.008
+    PR->>S: pacs.002 (aceite)
+    S->>S: Transfere entre as Contas PI
+    S->>PR: pacs.002 (liquidado)
+    S->>PP: pacs.002 (liquidado)
+    Note over PR,PP: Só depois da liquidação
+    PP->>S: pain.012 (autorizado)
+    S->>PR: pain.012
+    PR->>S: pain.012 (resposta)
+    S->>PP: pain.012
+    PP->>C: Pagamento e autorização concluídos
+```
+
+Se o pagamento falhar, a autorização também para. No extrato, esse primeiro pagamento aparece como **Pix comum**.
+
+### Jornada 4: pagar e depois receber a oferta
+
+```mermaid
+flowchart TD
+    A["Cliente lê o QR Code"] --> B["PSP do pagador busca a cobrança e a recorrência"]
+    B --> C["Cliente paga ou agenda a cobrança"]
+    C --> D{"Pagou ou agendou sem erro?"}
+    D -- Não --> E["Fim, sem oferta"]
+    D -- Sim --> F{"Os dados da recorrência carregaram?"}
+    F -- Não --> G["Fim, só com o pagamento"]
+    F -- Sim --> H["PSP do pagador oferece o Pix Automático"]
+    H --> I{"Cliente aceita?"}
+    I -- Não --> G
+    I -- Sim --> J["PSPs trocam as pain.012"]
+    J --> K["Próximas cobranças no Pix Automático"]
+```
+
+## 2. Agendar cada cobrança
+
+```mermaid
+sequenceDiagram
+    actor E as Empresa
+    participant PR as PSP do recebedor
+    participant I as BCB: ICOM
+    participant PP as PSP do pagador
+    actor C as Cliente
+    E->>PR: Envia a cobrança do ciclo
+    PR->>PR: Compara com a recorrência
+    PR->>I: pain.013 (instrução de pagamento)
+    I->>PP: pain.013
+    PP->>PP: Compara com a autorização
+    alt Cobrança de acordo
+        PP->>PP: Agenda o pagamento
+        PP->>I: pain.014 (agendado)
+        I->>PR: pain.014
+        PR->>E: Cobrança agendada
+        PP->>C: Avisa valor e data
+    else Cobrança fora da autorização
+        PP->>I: pain.014 (recusado, com código)
+        I->>PR: pain.014
+        PR->>E: Cobrança recusada
+    end
+```
+
+- A `pain.013` é enviada, como regra, de **10 a 2 dias** antes do pagamento.
+- O PSP do pagador agenda em até **2 horas**.
+- O cliente pode desligar o aviso de agendamento.
+- Alguns códigos recusam a cobrança inteira, e outros, só a tentativa. Veja a [lista de códigos](../normas/02-manual-de-padroes-para-iniciacao-do-pix/README.md#recusa-da-pain013-cancela-a-cobrança-ou-só-a-tentativa).
+
+## 3. Pagar na data prevista
+
+```mermaid
+sequenceDiagram
+    actor C as Cliente
+    participant PP as PSP do pagador
+    participant S as BCB: SPI/ICOM
+    participant PR as PSP do recebedor
+    actor E as Empresa
+    Note over PP: Primeira tentativa entre 0h e 8h
+    PP->>PP: Confere saldo e limite
+    PP->>S: pacs.008 (ordem de pagamento)
+    S->>PR: pacs.008
+    PR->>S: pacs.002 (aceite)
+    S->>S: Transfere entre as Contas PI
+    S->>PR: pacs.002 (liquidado)
+    PR->>E: Credita e avisa
+    S->>PP: pacs.002 (liquidado)
+    PP->>C: Debita e avisa
+```
+
+O cliente não precisa confirmar nada nesta etapa.
+
+### Se o pagamento falhar
+
+```mermaid
+flowchart TD
+    A["Falha no dia do pagamento"] --> B{"A ordem chegou a ir para o SPI?"}
+    B -- "Não: faltou saldo ou limite" --> C["PSP do pagador avisa o cliente"]
+    C --> D["Tenta de novo no mesmo dia, entre 18h e 21h"]
+    D --> E{"Pagou?"}
+    E -- Sim --> Z["Pago"]
+    E -- Não --> F{"A recorrência permite novas tentativas?"}
+    F -- Não --> G["Cliente paga por outro meio"]
+    F -- Sim --> H["PSP do recebedor pode enviar nova pain.013:<br/>até 3 dias diferentes, em 7 dias corridos"]
+    B -- "Sim: houve erro ou rejeição" --> J["PSP do pagador cancela com camt.055"]
+    J --> K["PSP do recebedor confirma com camt.029"]
+    K --> L["PSP do recebedor pode enviar nova pain.013,<br/>até as 21h do mesmo dia"]
+```
+
+Na segunda situação, o identificador do pagamento (`EndToEndId`) não pode ser reaproveitado. Por isso, é preciso uma nova `pain.013`.
+
+## Cancelar
+
+| O que cancelar | Quem pede | Prazo | Mensagens |
+|---|---|---|---|
+| Um pagamento agendado | Cliente | Até 23h59 da véspera | `camt.055` e `camt.029` |
+| Uma cobrança | Empresa | Chegar ao PSP do pagador até 22h da véspera | `camt.055` e `camt.029` |
+| A autorização ou recorrência | Cliente ou empresa | A qualquer momento | `pain.011` e `pain.012` |
+
+```mermaid
+sequenceDiagram
+    actor C as Cliente
+    participant PP as PSP do pagador
+    participant I as BCB: ICOM
+    participant PR as PSP do recebedor
+    actor E as Empresa
+    C->>PP: Cancela a autorização
+    PP->>I: pain.011 (cancelamento)
+    I->>PR: pain.011
+    PR->>E: Avisa o cancelamento
+    PR->>I: pain.012 (resposta)
+    I->>PP: pain.012
+    PP->>C: Cancelamento concluído
+    loop Cada pagamento já agendado
+        PP->>I: camt.055 (cancela o agendamento)
+        I->>PR: camt.055
+        PR->>I: camt.029 (resposta)
+        I->>PP: camt.029
+    end
+```
+
+- Se quem cancela é a empresa, a `pain.011` sai do PSP do recebedor. Mesmo assim, é o **PSP do pagador** que cancela os agendamentos pendentes.
+- Agendamentos do próprio dia não são cancelados. Se o cancelamento pela empresa chegar depois das 22h, o do dia seguinte também é mantido.
+
+# Fontes
+
+| Conteúdo | Fonte |
+|---|---|
+| Papéis e modalidades de participação | [Resolução BCB 1/2020](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=1), Regulamento, arts. 3º e 23 |
+| Conta PI | [Resolução BCB 195/2022](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=195), Regulamento, arts. 2º, 19 a 24-A, 36 e 44 |
+| Sequência dos fluxos | [Manual de Fluxos 2.1](../normas/03-manual-de-fluxos-do-processo-de-efetivacao-do-pix/README.md), seções 2 a 5 |
+| QR Codes, jornadas e ausência de chave | [Manual de Padrões para Iniciação 2.11.0](../normas/02-manual-de-padroes-para-iniciacao-do-pix/README.md) |
+| Horários e prazos do Pix Automático | [IN BCB 513](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Instru%C3%A7%C3%A3o%20Normativa%20BCB&numero=513) |
+| Tempos de resposta e casos fora do SPI | [Manual de Tempos 7.0](../normas/09-manual-de-tempos-do-pix/README.md) |
+| Mensagens, campos e códigos `AG12` e `AM04` | Planilhas do SPI 5.13.2 (`docs/01-todos-books-spi/v5.13.2/xlsx`) |
+| Detalhes das jornadas 3 e 4 | Guia de implementação 1.2 (`docs/02-pix-automatico-notebookLM/02-jornadas-de-autorizacao.md`), de 29/05/2025 |
+
+**Interpretação nossa:** o Manual de Fluxos descreve as etapas de pagamento e devolução sem citar o nome de todas as mensagens. Os nomes `pacs.008`, `pacs.004` e `pacs.002` nos desenhos vêm do Catálogo de Serviços.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/README.md" bytes=2797 sha256=8f5af46f3737292c39c22d8d22e45b46eb79813aee2f0858fd1cbf406884d89e codificacao=texto quebra_final=sim
+---
+titulo: Gestão da autorização
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Gestão da autorização
+
+Depois de confirmada, a autorização pode ser **alterada** ou **cancelada**. Quem muda pode ser o cliente, a empresa ou o próprio PSP. Cancelar a autorização derruba os agendamentos que ainda não foram liquidados.
+
+**Vem antes:** a [autorização](../01-autorizacao/README.md). **Vem depois:** a [gestão do agendamento](../04-gestao-agendamento/README.md), se houver cancelamento de uma cobrança específica.
+
+## Qual documento ler
+
+| Se você quer saber sobre | Leia |
+|---|---|
+| Autorização no direto, com as mensagens do SPI | [Direto](direto.md) |
+| Autorização no indireto, com os liquidantes | [Indireto](indireto.md) |
+| Revogação e edição pela API | [Open Finance](open-finance.md) |
+
+## Quem pode fazer o quê
+
+| Ação | Cliente | Empresa | PSP | Observação |
+|---|---|---|---|---|
+| Cancelar a autorização | Sim | Sim | Sim, em casos previstos | Cancela os agendamentos seguintes |
+| Alterar o valor máximo | Sim | Não | Não | Vale para os agendamentos futuros |
+| Alterar a linha de crédito | Sim | Não | Não | Vale para os agendamentos futuros |
+| Alterar a validade | Não | Sim, no Open Finance | Não | Só no Open Finance, pela API |
+| Alterar a location do QR Code ou o nome do devedor | Não | Sim, antes ou depois de autorizada | Não | Só no direto e no indireto |
+
+## Os quatro casos de cancelamento
+
+| Origem | Quando acontece | Mensagem | Prazo para os agendamentos |
+|---|---|---|---|
+| Cliente | O cliente pede no PSP dele | `pain.011` (`SLDB`) | A partir do dia seguinte |
+| Empresa | A empresa pede no PSP dela | `pain.011` (`SLCR`) | A partir do dia seguinte, até 22h. Entre 22h e 23h59, o do dia seguinte segue |
+| PSP recebedor | Pedido pendente que não teve resposta, ou que foi confirmado por outra jornada | `pain.011` (`NRES`, `PCFD`, `ERSL`) | Não há agendamentos ainda |
+| PSP pagador | Fraude, ordem judicial, conta encerrada ou falecimento | `pain.011` (`FRUD`, `SJUD`, `ACCL`, `CPCL`, `DCSD`) | A partir do dia seguinte |
+
+Essa divisão em quatro origens é nossa leitura dos códigos de motivo do `pain.011`. Veja [direto, seção 15](direto.md#15-interpretações-e-dúvidas-em-aberto).
+
+## O que é igual em todas
+
+- O cliente vê as autorizações ativas e pode cancelar cada uma.
+- Ao cancelar, o cliente é avisado. Ao mudar o valor máximo, é avisado de que a mudança vale só para os próximos agendamentos.
+- O valor máximo e a linha de crédito podem ser mudados pelo cliente, e não pela empresa.
+
+## Para manter atualizado
+
+Veja [como atualizar a documentação](../00-referencias/como-atualizar.md). Cada documento tem a seção 17, com as mudanças anunciadas.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/direto.md" bytes=19629 sha256=6afd749d2fc30e153c3c2b87dc540561210dc5c87c789bbd153329884cc23930 codificacao=texto quebra_final=sim
+---
+fluxo: gestao-autorizacao
+variante: direto
+subfluxos: [cancelamento-pelo-cliente, cancelamento-pela-empresa, cancelamento-pelo-psp, alteracao]
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Gestão da autorização: direto
+
+## 1. Fluxo e variante
+
+Depois de confirmada, a autorização pode ser **alterada** ou **cancelada**. Quem muda é o cliente, a empresa ou o próprio PSP. Cancelar a autorização derruba os agendamentos que ainda não foram liquidados, a partir do dia seguinte. **Nenhum dinheiro se move aqui.**
+
+Nesta variante, os dois PSPs são diretos. Veja [variantes e cenários](../00-referencias/variantes.md).
+
+## 2. Desenho
+
+### Visão macro
+
+O fluxo todo, com PSPs e liquidantes diferentes. A gestão da autorização passa pela ICOM, como a autorização.
+
+```mermaid
+flowchart LR
+    %% Visão macro do Pix Automático entre participantes diretos
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["BCB: SPI"]
+    n4["Contas PI"]
+    n5["Conta PI: SANTANDER"]
+    n6["Conta PI: ITAU"]
+    n7["PSP recebedor DIRETO"]
+    n8["PSP pagador DIRETO"]
+    n9["Itau"]
+    n10["Conta do Breno no Itau − R$ 100"]
+    n11["Conta PI do Itau, no BCB − R$ 100"]
+    n12["Conta PI do Santander, no BCB + R$ 100"]
+    n13["Conta da Claro no Santander + R$ 100"]
+    n1 -.-> n2
+    n0 --> n7
+    n7 -->|"6"| n3
+    n3 --> n8
+    n4 --> n3
+    n7 -.-> n5
+    n6 -.-> n8
+    n2 -.-> n9
+    n10 --> n11
+    n11 --> n12
+    n12 --> n13
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participantes diretos PSPs diferentes e liquidantes diferentes: o pagamento passa pelo SPI
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- BCB (Banco Central do Brasil)
+- Conta PI: outro participante (direto)
+- Conta PI: outro participante (direto)
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- **Passos do pagamento**
+  1. O Itau bloqueia o valor na conta do Breno e envia a ordem ao SPI (pacs.008).
+  2. O SPI bloqueia o valor na Conta PI do Itau.
+  3. O SPI envia a ordem ao Santander.
+  4. O Santander valida a conta da Claro e envia o aceite ao SPI (pacs.002).
+  5. O SPI transfere da Conta PI do Itau para a do Santander.
+  6. O SPI confirma aos dois. O Santander credita a Claro e o Itau debita o Breno.
+- **Observações**
+  - Quem é o liquidante: cada PSP direto é o próprio liquidante, na própria Conta PI.
+  - Falta saldo na Conta PI do Itau: o SPI rejeita a ordem (AM04), mesmo que o Breno tenha dinheiro.
+  - Aviso ao BCB (trck.002): não precisa, porque o pagamento já passa pelo SPI.
+- *Fontes: Manual de Fluxos do Pix 2.1, seção 3.1.1, Regulamento do Pix (Resolução BCB 1), art. 33, Regulamento do SPI (Resolução BCB 195), arts. 14 e 36. Conferido em 20/12/2026.*
+
+### Caminho das mensagens
+
+```mermaid
+sequenceDiagram
+    %% Caminho das mensagens entre participantes diretos
+    participant P0 as Empresa recebedora (Claro)
+    participant P1 as PSP recebedor DIRETO (Santander)
+    participant P2 as BCB ICOM e SPI
+    participant P3 as PSP pagador DIRETO (Itau)
+    participant P4 as Cliente pagador (Breno)
+    Note over P0: 1. Autorização
+    P0->>P1: dados da recorrência
+    P1->>P2: pain.009
+    P2->>P3: pain.009
+    P3->>P2: pain.012 (recebido)
+    P2->>P1: pain.012 (recebido)
+    P3->>P4: pedido pendente
+    P4->>P3: autoriza
+    P3->>P2: pain.012 (autorizado)
+    P2->>P1: pain.012 (autorizado)
+    P1->>P0: autorizado
+    P1->>P2: pain.012 (resposta)
+    P2->>P3: pain.012 (resposta)
+    P3->>P4: concluída
+    Note over P0: 2a. Empresa cancela
+    P0->>P1: cancela
+    P1->>P2: pain.011
+    P2->>P3: pain.011
+    P3->>P4: aviso
+    P3->>P2: pain.012 (até 12 h)
+    P2->>P1: pain.012 (até 12 h)
+    P1->>P0: cancelada
+    Note over P0: 2b. Cliente cancela
+    P4->>P3: cancela
+    P3->>P2: pain.011
+    P2->>P1: pain.011
+    P1->>P0: cancelada
+    P1->>P2: pain.012 (até 12 h)
+    P2->>P3: pain.012 (até 12 h)
+    P3->>P4: confirmação
+    Note over P0: 2c. Empresa atualiza
+    P0->>P1: PATCH /rec/{idRec}
+    P1->>P0: atualizada
+    Note over P0: 2d. Cliente atualiza
+    P4->>P3: altera
+    P3->>P4: confirmação
+    Note over P0: 3. Agendamento
+    P0->>P1: cobrança (txid)
+    P1->>P2: pain.013
+    P2->>P3: pain.013
+    P3->>P2: pain.014
+    P2->>P1: pain.014
+    P1->>P0: agendada ou recusada
+    P3->>P4: aviso
+    Note over P0: 4a. Empresa cancela
+    P0->>P1: cancela
+    P1->>P2: camt.055
+    P2->>P3: camt.055
+    P3->>P4: aviso
+    P3->>P2: camt.029 (até 12 h)
+    P2->>P1: camt.029 (até 12 h)
+    P1->>P0: cancelada
+    Note over P0: 4b. Cliente cancela
+    P4->>P3: cancela
+    P3->>P2: camt.055
+    P2->>P1: camt.055
+    P1->>P0: cancelada
+    P1->>P2: camt.029 (até 12 h)
+    P2->>P3: camt.029 (até 12 h)
+    P3->>P4: confirmação
+    Note over P0: 4c. Empresa atualiza
+    P0->>P1: nova cobrança
+    P1->>P2: pain.013 (nova)
+    P2->>P3: pain.013 (nova)
+    P3->>P2: pain.014
+    P2->>P1: pain.014
+    P1->>P0: agendada ou recusada
+    P3->>P4: aviso
+    Note over P0: 4d. Cliente atualiza
+    P4->>P3: consulta
+    P3->>P4: valor, data e empresa
+    Note over P0: 5. Efetivação
+    P3->>P2: pacs.008
+    P2->>P1: pacs.008
+    P1->>P2: pacs.002 (aceite)
+    P2->>P1: pacs.002 (liquidado)
+    P2->>P3: pacs.002 (liquidado)
+    P1->>P0: crédito
+    P3->>P4: débito e aviso
+```
+
+A gestão da autorização é a faixa **2**. Ela tem quatro partes: `a` a empresa cancela, `b` o cliente cancela, `c` a empresa atualiza e `d` o cliente atualiza.
+
+### Cenários de participantes
+
+| Cenário | Existe? | Como fica a gestão |
+|---|---|---|
+| [1. PSPs e liquidantes diferentes](../03-agendamento/direto.md#cenário-1-psps-e-liquidantes-diferentes) | **Sim** | Por `pain.011` e `pain.012`, pela ICOM |
+| [2. PSPs diferentes, mesmo liquidante](../03-agendamento/direto.md#cenário-2-psps-diferentes-mesmo-liquidante) | Não | Não se aplica |
+| [3. Mesmo PSP, mesmo liquidante](../03-agendamento/direto.md#cenário-3-mesmo-psp-mesmo-liquidante) | **Sim** | Interna, sem mensagens |
+| [4. Mesmo PSP, liquidantes diferentes](../03-agendamento/direto.md#cenário-4-mesmo-psp-liquidantes-diferentes) | Não | Não se aplica |
+
+#### Cenário 1: PSPs e liquidantes diferentes
+
+<details>
+<summary>Ver o desenho</summary>
+
+```mermaid
+flowchart LR
+    %% Dois PSPs diretos, cada um com a própria Conta PI
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["BCB: SPI"]
+    n4["Contas PI"]
+    n5["Conta PI: SANTANDER"]
+    n6["Conta PI: ITAU"]
+    n7["PSP recebedor DIRETO"]
+    n8["PSP pagador DIRETO"]
+    n9["Itau"]
+    n10["Conta do Breno no Itau − R$ 100"]
+    n11["Conta PI do Itau, no BCB − R$ 100"]
+    n12["Conta PI do Santander, no BCB + R$ 100"]
+    n13["Conta da Claro no Santander + R$ 100"]
+    n1 -.-> n2
+    n0 --> n7
+    n7 -->|"6"| n3
+    n3 --> n8
+    n4 --> n3
+    n7 -.-> n5
+    n6 -.-> n8
+    n2 -.-> n9
+    n10 --> n11
+    n11 --> n12
+    n12 --> n13
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participantes diretos PSPs diferentes e liquidantes diferentes: o pagamento passa pelo SPI
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- BCB (Banco Central do Brasil)
+- Conta PI: outro participante (direto)
+- Conta PI: outro participante (direto)
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- **Passos do pagamento**
+  1. O Itau bloqueia o valor na conta do Breno e envia a ordem ao SPI (pacs.008).
+  2. O SPI bloqueia o valor na Conta PI do Itau.
+  3. O SPI envia a ordem ao Santander.
+  4. O Santander valida a conta da Claro e envia o aceite ao SPI (pacs.002).
+  5. O SPI transfere da Conta PI do Itau para a do Santander.
+  6. O SPI confirma aos dois. O Santander credita a Claro e o Itau debita o Breno.
+- **Observações**
+  - Quem é o liquidante: cada PSP direto é o próprio liquidante, na própria Conta PI.
+  - Falta saldo na Conta PI do Itau: o SPI rejeita a ordem (AM04), mesmo que o Breno tenha dinheiro.
+  - Aviso ao BCB (trck.002): não precisa, porque o pagamento já passa pelo SPI.
+- *Fontes: Manual de Fluxos do Pix 2.1, seção 3.1.1, Regulamento do Pix (Resolução BCB 1), art. 33, Regulamento do SPI (Resolução BCB 195), arts. 14 e 36. Conferido em 20/12/2026.*
+
+</details>
+
+## 3. Diagrama de sequência
+
+Ponto de partida: o diagrama "Cancelar" de [entidades e fluxos](../01-entidades-e-fluxos.md#cancelar), aqui detalhado com as mensagens e as exceções.
+
+### Cancelamento pelo cliente
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Cliente
+    participant P as PSP pagador
+    participant I as BCB (ICOM)
+    participant R as PSP recebedor
+    participant U as Empresa
+    C->>P: Pede o cancelamento
+    P->>P: Cancela a autorização e os agendamentos seguintes
+    P->>I: pain.011 (SLDB)
+    I->>R: pain.011
+    R->>R: Cancela a recorrência
+    R->>I: pain.012 (até 12 h)
+    I->>P: pain.012
+    P->>C: Confirma o cancelamento
+    R->>U: Avisa
+```
+
+### Cancelamento pela empresa
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Empresa
+    participant R as PSP recebedor
+    participant I as BCB (ICOM)
+    participant P as PSP pagador
+    participant C as Cliente
+    U->>R: Cancela a recorrência
+    R->>R: Cancela e atualiza o status
+    R->>I: pain.011 (SLCR)
+    I->>P: pain.011
+    P->>P: Cancela a autorização e os agendamentos seguintes
+    P->>I: pain.012 (até 12 h)
+    I->>R: pain.012
+    P->>C: Avisa que a autorização foi cancelada
+```
+
+## 4. Regras de tempo
+
+| Evento | Prazo | Quem cumpre | Se estourar | Fonte |
+|---|---|---|---|---|
+| Responder ao cancelamento (`pain.011`) | **12 horas** | PSP que recebe | Vale como cancelado | Manual de Tempos 7.0, 3.3 |
+| Cancelamento pelo cliente derruba os agendamentos | A partir do **dia seguinte** à data do cancelamento. O do próprio dia segue | PSP pagador | Não se aplica | IN BCB 513, art. 9º, § 1º |
+| Cancelamento pela empresa, até 22h | Derruba os agendamentos a partir do **dia seguinte** | PSP pagador | Não se aplica | IN BCB 513, art. 9º, § 2º |
+| Cancelamento pela empresa, entre 22h e 23h59 | Mantém também o agendamento do dia seguinte | PSP pagador | Não se aplica | IN BCB 513, art. 9º, § 3º |
+| Pedido de autorização sem resposta | **1 minuto** para confirmar o recebimento | PSP pagador | O PSP recebedor cancela (`NRES`) | Manual de Tempos 7.0, 3.1 |
+
+O cancelamento de autorização pode ser pedido a qualquer momento. Só os agendamentos ainda não liquidados são afetados.
+
+## 5. Comunicações ao cliente
+
+| Evento | Quem avisa | Quando | Conteúdo mínimo | Pode desligar? | Fonte |
+|---|---|---|---|---|---|
+| Autorização cancelada pelo cliente | PSP pagador | Após o cancelamento | Confirmação do cancelamento | Não | Manual de Fluxos 2.1, 5.1.5 |
+| Autorização cancelada pela empresa | PSP pagador | Após o cancelamento | Que foi a pedido da empresa, o nome dela, quais débitos caem, que o do próprio dia segue e que não haverá novos agendamentos | Não | Requisitos de Experiência 7.3, item 52 |
+| Agendamento cancelado pela empresa | PSP pagador | Após o cancelamento, se o cliente já sabia do agendamento | Data, valor e empresa | Não | Requisitos de Experiência 7.3, item 51 |
+| Alteração do valor máximo ou da linha de crédito | PSP pagador | Imediatamente | Que a alteração foi concluída | Não | Requisitos de Experiência 7.3, item 30 |
+
+A empresa é avisada pelo PSP dela, pela API Pix ou por arquivo. Veja [comunicações ao cliente](../00-referencias/comunicacoes-ao-cliente.md).
+
+## 6. Comunicações com o SPI ou fluxo interno
+
+A gestão usa mensagens pela ICOM, sem passar pelo SPI, porque não há pagamento.
+
+### Cancelamento
+
+| Ordem | Mensagem | De | Para | Canal | Resposta esperada |
+|---|---|---|---|---|---|
+| 1 | `pain.011` | Quem cancela | Outro PSP | Primário | `pain.012` (até 12 h) |
+| 2 | `pain.012` | Quem recebe | Quem cancelou | Primário | Não há |
+
+### Alteração
+
+A alteração não usa mensagem entre PSPs. O cliente altera o valor máximo, a linha de crédito e os avisos no próprio PSP, e a empresa altera pela API Pix ou pelo arquivo, nos casos previstos. Veja [seção 15](#15-interpretações-e-dúvidas-em-aberto).
+
+Quando os dois clientes são do mesmo PSP, não há mensagens. O PSP faz tudo nos próprios sistemas.
+
+## 7. Validações
+
+| Validação | Quem faz | Código se falhar |
+|---|---|---|
+| A autorização existe e está confirmada | PSP pagador | `MD01` |
+| A autorização não expirou | PSP pagador | `MD20` |
+| Quem pediu o cancelamento confere | Os dois PSPs | `AP10` |
+| O `idRecorrencia` existe | Os dois PSPs | `MD01` ou `AP04` |
+| O PSP do pagador confere | Os dois PSPs | `AP11` |
+| Pedido de cancelamento não identificado | PSP pagador | `AP09` |
+
+**Regras verificáveis desta seção:** `PXA-GAU-01`, `PXA-GAU-02`, `PXA-GAU-03`, `PXA-GAU-04`. Ver o [índice das ADRs](../../adrs-pixauto/README.md).
+
+## 8. Preenchimento dos campos
+
+| Campo | Obrigatório? | Regra | Exemplo | Armadilha |
+|---|---|---|---|---|
+| `motivoCancelamento` (`pain.011`) | Sim | `SLDB` (cliente), `SLCR` (empresa), `FRUD`, `ACCL`, `CPCL`, `DCSD`, `NRES`, `PCFD`, `SJUD`, `OTHS` ou `ERSL` | `SLCR` | Usar `SLDB` quando quem pediu foi a empresa |
+| `cpfCnpjSolicitanteCancelamento` | Sim | De quem pediu | | Pôr o CNPJ da empresa quando foi o cliente |
+| `idRecorrencia` | Sim | O da autorização original | `RR2222222220270110abcde123456` | Usar outro ID |
+| `idInformacaoCancelamento` | Sim | Começa com `IC` | `IC1111111120270517abcde123456` | Repetir o de outra mensagem |
+| `tipoSituacaoDaRecorrencia` | Sim | Duas vezes, nesta ordem: `CRTN` e `CLTN` | | Enviar só uma |
+
+Na alteração, a empresa só pode mudar o que a própria mensagem `pain.012` permite. Os demais campos exigem cancelar e criar outra autorização. Veja [mensagens e campos](../00-referencias/mensagens-e-campos.md).
+
+## 9. Tipos de conta
+
+Igual ao [direto da autorização](../01-autorizacao/direto-jornada-01.md#9-tipos-de-conta).
+
+## 10. Diferenças: direto, indireto, Open Finance e Pix comum
+
+| Tema | Direto | Indireto | Open Finance | Pix comum |
+|---|---|---|---|---|
+| Cancelamento | `pain.011` e `pain.012` | Igual ao direto, pelo liquidante | `PATCH /recurring-consents`, com `REVOKED` | Não há |
+| Quem pode cancelar | Cliente, empresa e PSPs | Igual ao direto | Cliente e empresa, pelo PSI | Não há |
+| Alteração do valor máximo | No PSP pagador | Igual ao direto | No PSP pagador e no PSI, pelo `PATCH` | Não há |
+| Agendamentos afetados | Os a partir do dia seguinte | Igual ao direto | Os até 23h59 do dia seguinte | Não há |
+
+## 11. Limites
+
+| Limite | Valor | Quem define | Vale para |
+|---|---|---|---|
+| Valor máximo por cobrança | Cliente pode mudar a qualquer momento | Cliente, com piso da empresa, se houver | Agendamentos futuros |
+| Linha de crédito | Ligada ou desligada pelo cliente | Cliente | Agendamentos futuros |
+
+A mudança de valor máximo vale só para os próximos agendamentos. Veja [limites](../00-referencias/limites.md).
+
+## 12. Erros e novas tentativas
+
+| Código | Significado | Recusa a alteração ou o cancelamento? | Tentar de novo? | Como |
+|---|---|---|---|---|
+| `AP07` | Confirmação depois do prazo ou do cancelamento | Sim | Não | Ver a situação atual da autorização |
+| `AP09` | Pedido a cancelar não identificado | Sim | Sim | Conferir o `idRecorrencia` |
+| `AP10` | Quem pediu o cancelamento não confere | Sim | Sim | Corrigir e enviar de novo |
+| `MD20` | A autorização já expirou | Sim | Não | Não há o que cancelar |
+
+Se a alteração não for permitida, a empresa cancela a autorização e pede uma nova, com os dados corretos.
+
+## 13. Situação final
+
+| Resultado | Status da recorrência | O que cada parte faz |
+|---|---|---|
+| Cancelada pelo cliente | `CCLD` | O PSP pagador cancela os agendamentos a partir do dia seguinte |
+| Cancelada pela empresa | `CCLD` | Igual, com os prazos de 22h e 23h59 |
+| Cancelada pelo PSP | `CCLD` | O PSP avisa o cliente e a empresa |
+| Alterada | `UPDT` | O novo valor vale para os agendamentos futuros |
+
+## 14. Experiência nos canais
+
+**Exigido pelo BCB:**
+
+- O cliente vê as autorizações ativas com nome e CNPJ do recebedor, nome e CPF ou CNPJ do devedor, e pode cancelar cada uma (Requisitos de Experiência 7.3, item 25).
+- O cliente pode editar o valor máximo, a linha de crédito e os avisos de agendamento, um a um (item 28).
+- Ao mudar o valor máximo, o cliente é avisado de que a mudança vale só para os próximos agendamentos (item 28).
+- Padrão antes de qualquer edição: valor máximo desligado, avisos ligados, linha de crédito ligada, quando o PSP oferece a linha (item 29).
+
+**A definir pelo PSP:** as telas de atendimento e operação internas.
+
+## 15. Interpretações e dúvidas em aberto
+
+| Tipo | Tema | Como tratamos |
+|---|---|---|
+| Interpretação | As quatro origens de cancelamento | Cliente, empresa, PSP recebedor (pedido pendente, `NRES`, `PCFD`, `ERSL`) e PSP pagador (fraude, ordem judicial, conta encerrada, falecimento). É a nossa leitura dos códigos de `pain.011` |
+| Dúvida | Alteração da recorrência pela empresa, além de `loc` e nome do devedor | O Manual de Padrões 4.1.1 diz que só os campos do `PATCH` podem mudar. O manual não lista outros. Tratar como cancelar e criar outra |
+| Dúvida | Alteração pelo cliente de dados que não sejam valor máximo, linha de crédito ou avisos | Não achamos regra. Tratar como cancelar e criar outra |
+
+## 16. Fontes
+
+- **IN BCB 513/2024**, art. 9º: cancelamento da autorização e dos agendamentos.
+- **Manual de Fluxos do Pix 2.1**, seções 5.1.5 e 5.1.6: sequência do cancelamento.
+- **Manual de Padrões para Iniciação do Pix 2.11.0**, seções 4.1.1, 4.1.3 e 4.2.1: alteração, cancelamento e solicitação pendente.
+- **Manual de Tempos do Pix 7.0**, seção 3.
+- **Requisitos Mínimos para a Experiência do Usuário 7.3**, itens 25, 28 a 30, 51 e 52.
+- **Catálogo do SPI 5.13.2**: `pain.011` e `pain.012`.
+
+## 17. Como manter este documento atualizado
+
+Este documento não se atualiza sozinho. O passo a passo comum está em [como atualizar a documentação](../00-referencias/como-atualizar.md).
+
+### Mudanças já anunciadas
+
+| Data | O que muda | O que rever aqui |
+|---|---|---|
+| 01/02/2027 | Manual de Fluxos 2.2 | Seções 2, 3 e 6 |
+| 01/03/2027 | Requisitos de Experiência 7.4 | Seções 5 e 14 |
+
+### O que rever, conforme a fonte que mudou
+
+| Fonte | Versão usada aqui | Seções | Referências comuns |
+|---|---|---|---|
+| Book do SPI: `pain.011` e `pain.012` | 5.13.2 | 6, 7, 8 e 12 | [mensagens e campos](../00-referencias/mensagens-e-campos.md) e [códigos](../00-referencias/codigos-de-erro.md) |
+| IN BCB 513 | Redação da IN 743 | 4 e 11 | [prazos](../00-referencias/prazos.md) e [limites](../00-referencias/limites.md) |
+| Manual de Padrões, Anexo IV | 2.11.0 | 8, 12 e 15 | [identificadores](../00-referencias/identificadores.md) |
+| Requisitos de Experiência | 7.3 | 5 e 14 | [comunicações](../00-referencias/comunicacoes-ao-cliente.md) |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/indireto.md" bytes=16044 sha256=b06165da9e9f11280de863e2c32ed56dff16201997ff0c87c5928434acddec28 codificacao=texto quebra_final=sim
+---
+fluxo: gestao-autorizacao
+variante: indireto
+subfluxos: [cancelamento-pelo-cliente, cancelamento-pela-empresa, cancelamento-pelo-psp, alteracao]
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Gestão da autorização: indireto
+
+## 1. Fluxo e variante
+
+A gestão da autorização é a mesma do direto: alteração e cancelamento, pelo cliente, pela empresa ou pelo PSP. Nesta variante, pelo menos um dos PSPs é **indireto**, e as mensagens passam pelo **liquidante** dele. Nada muda para o cliente nem para a empresa.
+
+As regras estão em [direto](direto.md). Veja [variantes e cenários](../00-referencias/variantes.md).
+
+## 2. Desenho
+
+### Visão macro
+
+O fluxo todo, com PSPs indiretos e liquidantes diferentes. As mensagens passam pelos liquidantes antes de chegar à ICOM.
+
+```mermaid
+flowchart LR
+    %% Visão macro do Pix Automático entre participantes indiretos
+    n0["BCB: SPI"]
+    n1["Contas PI"]
+    n2["Conta PI: SANTANDER"]
+    n3["Conta PI: ITAU"]
+    n4["Empresa"]
+    n5["Claro"]
+    n6["Cliente"]
+    n7["PSP recebedor INDIRETO"]
+    n8["Liquidante do PSP recebedor DIRETO"]
+    n9["Liquidante do PSP pagador DIRETO"]
+    n10["PSP pagador INDIRETO"]
+    n11["Fintech B"]
+    n12["Conta do Breno na Fintech B − R$ 100"]
+    n13["Saldo da Fintech B, controlado pelo Itau − R$ 100"]
+    n14["Conta PI do Itau, no BCB − R$ 100"]
+    n15["Conta PI do Santander, no BCB + R$ 100"]
+    n16["Saldo da Fintech A, controlado pelo Santander + R$ 100"]
+    n17["Conta da Claro na Fintech A + R$ 100"]
+    n4 --> n7
+    n7 -->|"6"| n8
+    n8 -->|"8"| n0
+    n0 --> n9
+    n9 -->|"8"| n10
+    n1 --> n0
+    n8 -.-> n2
+    n3 -.-> n9
+    n5 -.-> n6
+    n6 -.-> n11
+    n7 -.->|"6"| n8
+    n9 -.->|"8"| n10
+    n12 --> n13
+    n13 --> n14
+    n14 --> n15
+    n15 --> n16
+    n16 --> n17
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participantes indiretos Os dois PSPs são indiretos e usam liquidantes diferentes
+- BCB (Banco Central do Brasil)
+- Conta PI: outro participante (direto)
+- Conta PI: outro participante (direto)
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- Breno, além de contratar serviços da Claro, tem na Fintech B sua conta principal para pagamento de contas.
+- A Fintech A contratou o Santander como liquidante. Ele fala com o SPI por ela e usa a própria Conta PI.
+- A Fintech B contratou o Itau como liquidante. Ele fala com o SPI por ela e usa a própria Conta PI.
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- **Passos do pagamento**
+  1. A Fintech B bloqueia o valor na conta do Breno e pede a liquidação ao Itau.
+  2. O Itau envia a ordem ao SPI (pacs.008).
+  3. O SPI bloqueia o valor na Conta PI do Itau.
+  4. O SPI envia a ordem ao Santander.
+  5. O Santander repassa os dados à Fintech A.
+  6. A Fintech A valida a conta da Claro e dá o aceite. O Santander envia o aceite ao SPI (pacs.002).
+  7. O SPI transfere da Conta PI do Itau para a do Santander.
+  8. O SPI confirma aos liquidantes, que avisam as fintechs. A Fintech A credita a Claro e a Fintech B debita o Breno.
+- **Observações**
+  - Só um lado é indireto: no lado direto não há liquidante. O próprio PSP fala com o SPI e usa a própria Conta PI.
+  - Mesmo liquidante nos dois lados: o pagamento não passa pelo SPI. O liquidante ajusta os saldos internos.
+  - Falta saldo na Conta PI do liquidante: o SPI rejeita a ordem, mesmo que o Breno tenha dinheiro.
+  - Fintech A e Fintech B são nomes fictícios. Banco com carteira comercial, como Itau e Santander, não pode ser indireto.
+- *Fontes: Manual de Fluxos do Pix 2.1, seção 3.2.1, Regulamento do SPI (Resolução BCB 195), arts. 2º, 14 e 36. Conferido em 20/12/2026.*
+
+### Caminho das mensagens
+
+```mermaid
+sequenceDiagram
+    %% Caminho das mensagens entre participantes indiretos
+    participant P0 as Empresa recebedora (Claro)
+    participant P1 as PSP recebedor INDIRETO (Fintech A)
+    participant P2 as Liquidante DIRETO (Santander)
+    participant P3 as BCB ICOM e SPI
+    participant P4 as Liquidante DIRETO (Itau)
+    participant P5 as PSP pagador INDIRETO (Fintech B)
+    participant P6 as Cliente pagador (Breno)
+    Note over P0: 1. Autorização
+    P0->>P1: dados da recorrência
+    P1-->>P2: pedido
+    P2->>P3: pain.009
+    P3->>P4: pain.009
+    P4-->>P5: repasse
+    P5-->>P4: pedido
+    P4->>P3: pain.012 (recebido)
+    P3->>P2: pain.012 (recebido)
+    P2-->>P1: repasse
+    P5->>P6: pedido pendente
+    P6->>P5: autoriza
+    P5-->>P4: pedido
+    P4->>P3: pain.012 (autorizado)
+    P3->>P2: pain.012 (autorizado)
+    P2-->>P1: repasse
+    P1->>P0: autorizado
+    P1-->>P2: pedido
+    P2->>P3: pain.012 (resposta)
+    P3->>P4: pain.012 (resposta)
+    P4-->>P5: repasse
+    P5->>P6: concluída
+    Note over P0: 2a. Empresa cancela
+    P0->>P1: cancela
+    P1-->>P2: pedido
+    P2->>P3: pain.011
+    P3->>P4: pain.011
+    P4-->>P5: repasse
+    P5->>P6: aviso
+    P5-->>P4: pedido
+    P4->>P3: pain.012 (até 12 h)
+    P3->>P2: pain.012 (até 12 h)
+    P2-->>P1: repasse
+    P1->>P0: cancelada
+    Note over P0: 2b. Cliente cancela
+    P6->>P5: cancela
+    P5-->>P4: pedido
+    P4->>P3: pain.011
+    P3->>P2: pain.011
+    P2-->>P1: repasse
+    P1->>P0: cancelada
+    P1-->>P2: pedido
+    P2->>P3: pain.012 (até 12 h)
+    P3->>P4: pain.012 (até 12 h)
+    P4-->>P5: repasse
+    P5->>P6: confirmação
+    Note over P0: 2c. Empresa atualiza
+    P0->>P1: PATCH /rec/{idRec}
+    P1->>P0: atualizada
+    Note over P0: 2d. Cliente atualiza
+    P6->>P5: altera
+    P5->>P6: confirmação
+    Note over P0: 3. Agendamento
+    P0->>P1: cobrança (txid)
+    P1-->>P2: pedido
+    P2->>P3: pain.013
+    P3->>P4: pain.013
+    P4-->>P5: repasse
+    P5-->>P4: pedido
+    P4->>P3: pain.014
+    P3->>P2: pain.014
+    P2-->>P1: repasse
+    P1->>P0: agendada ou recusada
+    P5->>P6: aviso
+    Note over P0: 4a. Empresa cancela
+    P0->>P1: cancela
+    P1-->>P2: pedido
+    P2->>P3: camt.055
+    P3->>P4: camt.055
+    P4-->>P5: repasse
+    P5->>P6: aviso
+    P5-->>P4: pedido
+    P4->>P3: camt.029 (até 12 h)
+    P3->>P2: camt.029 (até 12 h)
+    P2-->>P1: repasse
+    P1->>P0: cancelada
+    Note over P0: 4b. Cliente cancela
+    P6->>P5: cancela
+    P5-->>P4: pedido
+    P4->>P3: camt.055
+    P3->>P2: camt.055
+    P2-->>P1: repasse
+    P1->>P0: cancelada
+    P1-->>P2: pedido
+    P2->>P3: camt.029 (até 12 h)
+    P3->>P4: camt.029 (até 12 h)
+    P4-->>P5: repasse
+    P5->>P6: confirmação
+    Note over P0: 4c. Empresa atualiza
+    P0->>P1: nova cobrança
+    P1-->>P2: pedido
+    P2->>P3: pain.013 (nova)
+    P3->>P4: pain.013 (nova)
+    P4-->>P5: repasse
+    P5-->>P4: pedido
+    P4->>P3: pain.014
+    P3->>P2: pain.014
+    P2-->>P1: repasse
+    P1->>P0: agendada ou recusada
+    P5->>P6: aviso
+    Note over P0: 4d. Cliente atualiza
+    P6->>P5: consulta
+    P5->>P6: valor, data e empresa
+    Note over P0: 5. Efetivação
+    P5-->>P4: pedido
+    P4->>P3: pacs.008
+    P3->>P2: pacs.008
+    P2-->>P1: repasse
+    P1-->>P2: aceite
+    P2->>P3: pacs.002 (aceite)
+    P3->>P2: pacs.002 (liquidado)
+    P3->>P4: pacs.002 (liquidado)
+    P2-->>P1: repasse
+    P4-->>P5: repasse
+    P1->>P0: crédito
+    P5->>P6: débito e aviso
+```
+
+A gestão da autorização é a faixa **2**, com as quatro partes `a` a `d`. As setas "pedido" e "repasse" não são mensagens do SPI.
+
+### Cenários de participantes
+
+| Cenário | Existe? | Como fica a gestão |
+|---|---|---|
+| [1. PSPs e liquidantes diferentes](../03-agendamento/indireto.md#cenário-1-psps-e-liquidantes-diferentes) | **Sim** | Pelos liquidantes, pela ICOM |
+| [2. PSPs diferentes, mesmo liquidante](../03-agendamento/indireto.md#cenário-2-psps-diferentes-mesmo-liquidante) | **Sim** | Pelo liquidante. O caminho não está claro nas fontes |
+| [3. Mesmo PSP, mesmo liquidante](../03-agendamento/indireto.md#cenário-3-mesmo-psp-mesmo-liquidante) | **Sim** | Interna, sem mensagens |
+| [4. Mesmo PSP, liquidantes diferentes](../03-agendamento/indireto.md#cenário-4-mesmo-psp-liquidantes-diferentes) | Não | Não se aplica |
+
+#### Cenário 1: PSPs e liquidantes diferentes
+
+<details>
+<summary>Ver o desenho</summary>
+
+```mermaid
+flowchart LR
+    %% Dois PSPs indiretos, cada um com o próprio liquidante
+    n0["BCB: SPI"]
+    n1["Contas PI"]
+    n2["Conta PI: SANTANDER"]
+    n3["Conta PI: ITAU"]
+    n4["Empresa"]
+    n5["Claro"]
+    n6["Cliente"]
+    n7["PSP recebedor INDIRETO"]
+    n8["Liquidante do PSP recebedor DIRETO"]
+    n9["Liquidante do PSP pagador DIRETO"]
+    n10["PSP pagador INDIRETO"]
+    n11["Fintech B"]
+    n12["Conta do Breno na Fintech B − R$ 100"]
+    n13["Saldo da Fintech B, controlado pelo Itau − R$ 100"]
+    n14["Conta PI do Itau, no BCB − R$ 100"]
+    n15["Conta PI do Santander, no BCB + R$ 100"]
+    n16["Saldo da Fintech A, controlado pelo Santander + R$ 100"]
+    n17["Conta da Claro na Fintech A + R$ 100"]
+    n4 --> n7
+    n7 -->|"6"| n8
+    n8 -->|"8"| n0
+    n0 --> n9
+    n9 -->|"8"| n10
+    n1 --> n0
+    n8 -.-> n2
+    n3 -.-> n9
+    n5 -.-> n6
+    n6 -.-> n11
+    n7 -.->|"6"| n8
+    n9 -.->|"8"| n10
+    n12 --> n13
+    n13 --> n14
+    n14 --> n15
+    n15 --> n16
+    n16 --> n17
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participantes indiretos Os dois PSPs são indiretos e usam liquidantes diferentes
+- BCB (Banco Central do Brasil)
+- Conta PI: outro participante (direto)
+- Conta PI: outro participante (direto)
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- Breno, além de contratar serviços da Claro, tem na Fintech B sua conta principal para pagamento de contas.
+- A Fintech A contratou o Santander como liquidante. Ele fala com o SPI por ela e usa a própria Conta PI.
+- A Fintech B contratou o Itau como liquidante. Ele fala com o SPI por ela e usa a própria Conta PI.
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- **Passos do pagamento**
+  1. A Fintech B bloqueia o valor na conta do Breno e pede a liquidação ao Itau.
+  2. O Itau envia a ordem ao SPI (pacs.008).
+  3. O SPI bloqueia o valor na Conta PI do Itau.
+  4. O SPI envia a ordem ao Santander.
+  5. O Santander repassa os dados à Fintech A.
+  6. A Fintech A valida a conta da Claro e dá o aceite. O Santander envia o aceite ao SPI (pacs.002).
+  7. O SPI transfere da Conta PI do Itau para a do Santander.
+  8. O SPI confirma aos liquidantes, que avisam as fintechs. A Fintech A credita a Claro e a Fintech B debita o Breno.
+- **Observações**
+  - Só um lado é indireto: no lado direto não há liquidante. O próprio PSP fala com o SPI e usa a própria Conta PI.
+  - Mesmo liquidante nos dois lados: o pagamento não passa pelo SPI. O liquidante ajusta os saldos internos.
+  - Falta saldo na Conta PI do liquidante: o SPI rejeita a ordem, mesmo que o Breno tenha dinheiro.
+  - Fintech A e Fintech B são nomes fictícios. Banco com carteira comercial, como Itau e Santander, não pode ser indireto.
+- *Fontes: Manual de Fluxos do Pix 2.1, seção 3.2.1, Regulamento do SPI (Resolução BCB 195), arts. 2º, 14 e 36. Conferido em 20/12/2026.*
+
+</details>
+
+## 3. Diagrama de sequência
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Cliente
+    participant P as PSP pagador (indireto)
+    participant LP as Liquidante do pagador
+    participant I as BCB (ICOM)
+    participant LR as Liquidante do recebedor
+    participant R as PSP recebedor (indireto)
+    C->>P: Pede o cancelamento
+    P->>LP: Pedido, pelo contrato
+    LP->>I: pain.011
+    I->>LR: pain.011
+    LR->>R: Repasse, pelo contrato
+    R->>R: Cancela a recorrência
+    R->>LR: Resposta, pelo contrato
+    LR->>I: pain.012 (até 12 h)
+    I->>LP: pain.012
+    LP->>P: Repasse, pelo contrato
+    P->>C: Confirma o cancelamento
+```
+
+## 4. Regras de tempo
+
+Iguais às do [direto](direto.md#4-regras-de-tempo). Os repasses entre o PSP indireto e o liquidante precisam caber nos mesmos 12 horas para responder ao `pain.011`. O contrato deve prever o tempo de cada repasse.
+
+## 5. Comunicações ao cliente
+
+Iguais às do [direto](direto.md#5-comunicações-ao-cliente). Quem avisa o cliente é o PSP indireto, e não o liquidante.
+
+## 6. Comunicações com o SPI ou fluxo interno
+
+As mensagens do SPI são as mesmas do direto, passando pelos dois liquidantes. O formato entre o PSP indireto e o liquidante é definido em contrato, e o BCB não publica um padrão. Veja [seção 15](#15-interpretações-e-dúvidas-em-aberto).
+
+Quando os dois PSPs têm o mesmo liquidante, o cancelamento não passa pela ICOM. Veja o [cenário 2](../03-agendamento/indireto.md#cenário-2-psps-diferentes-mesmo-liquidante).
+
+## 7. Validações
+
+Iguais às do [direto](direto.md#7-validações). O liquidante também confere os campos antes de repassar.
+
+**Regras verificáveis desta seção:** `PXA-GAU-01`, `PXA-GAU-02`, `PXA-GAU-03`, `PXA-GAU-04`, `PXA-VAR-02`. Ver o [índice das ADRs](../../adrs-pixauto/README.md).
+
+## 8. Preenchimento dos campos
+
+Iguais aos do [direto](direto.md#8-preenchimento-dos-campos). Os campos de participante levam o ISPB do PSP **indireto**, e o `participanteEmissor` leva o ISPB do **direto**. Veja [mensagens e campos](../00-referencias/mensagens-e-campos.md).
+
+## 9. Tipos de conta
+
+Igual ao [direto](direto.md#9-tipos-de-conta).
+
+## 10. Diferenças: direto, indireto, Open Finance e Pix comum
+
+| Tema | Direto | Indireto | Open Finance | Pix comum |
+|---|---|---|---|---|
+| Quem envia a mensagem | PSP direto | Liquidante, em nome do indireto | O PSI, pela API | Não há |
+| Participantes no caminho | 2 PSPs | 2 PSPs e 2 liquidantes | PSI e PSP pagador | Não há |
+| Formato entre o indireto e o liquidante | Não se aplica | Definido em contrato | Não se aplica | Não se aplica |
+
+## 11. Limites
+
+Iguais aos do [direto](direto.md#11-limites).
+
+## 12. Erros e novas tentativas
+
+Iguais aos do [direto](direto.md#12-erros-e-novas-tentativas). Uma falha no repasse entre o indireto e o liquidante não tem regra nas normas. Veja [seção 15](#15-interpretações-e-dúvidas-em-aberto).
+
+## 13. Situação final
+
+Igual ao [direto](direto.md#13-situação-final).
+
+## 14. Experiência nos canais
+
+Iguais aos do [direto](direto.md#14-experiência-nos-canais).
+
+## 15. Interpretações e dúvidas em aberto
+
+| Tipo | Tema | Como tratamos |
+|---|---|---|
+| Dúvida | Cancelamento entre dois indiretos com o mesmo liquidante: passa pela ICOM ou fica só no liquidante | As fontes não dizem. Confirmar com o BCB |
+| Dúvida | Falha no repasse entre o indireto e o liquidante, no cancelamento | As normas não tratam. Recomendação: o liquidante avisa o indireto, que reenvia |
+| Interpretação | Prazo de 12 horas com os repasses | O prazo é do BCB e vale para o caminho todo |
+
+## 16. Fontes
+
+- **Manual de Fluxos do Pix 2.1**, seções 3.2 e 5.1.
+- **Regulamento do SPI** (Resolução BCB 195/2022), art. 7º, § 2º.
+- **Manual de Tempos do Pix 7.0**, seção 3.
+- **Catálogo do SPI 5.13.2**: `pain.011` e `pain.012`.
+
+## 17. Como manter este documento atualizado
+
+Este documento não se atualiza sozinho. O passo a passo comum está em [como atualizar a documentação](../00-referencias/como-atualizar.md).
+
+### Mudanças já anunciadas
+
+| Data | O que muda | O que rever aqui |
+|---|---|---|
+| 01/02/2027 | Manual de Fluxos 2.2 | Seções 2, 3, 6 e 10 |
+
+### O que rever, conforme a fonte que mudou
+
+| Fonte | Versão usada aqui | Seções | Referências comuns |
+|---|---|---|---|
+| Book do SPI: `pain.011` e `pain.012` | 5.13.2 | 6, 7 e 8 | [mensagens e campos](../00-referencias/mensagens-e-campos.md) |
+| Manual de Fluxos | 2.1 | 2, 3, 6 e 10 | [variantes](../00-referencias/variantes.md) |
+| Regulamento do SPI | Resolução 195 | 6 e 15 | [variantes](../00-referencias/variantes.md) |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/02-gestao-autorizacao/open-finance.md" bytes=19755 sha256=0a64d92b06c5efa6b2a302b7123dc4d20d303ea0efcd7185e4370bbc86046552 codificacao=texto quebra_final=sim
+---
+fluxo: gestao-autorizacao
+variante: open-finance
+subfluxos: [revogacao-pelo-recebedor, revogacao-pelo-usuario, edicao-pelo-recebedor, edicao-pelo-usuario]
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Gestão da autorização: Open Finance
+
+## 1. Fluxo e variante
+
+No Open Finance, a autorização é um **consentimento**. Ele é revogado ou editado pela API, com `PATCH /recurring-consents/{recurringConsentId}`. Só consentimentos `AUTHORISED` podem ser revogados. Revogar o consentimento derruba os pagamentos agendados, conforme o horário. **Nenhum dinheiro se move aqui.**
+
+Veja [variantes e cenários](../00-referencias/variantes.md).
+
+## 2. Desenho
+
+### Visão macro
+
+O fluxo todo, com PSI e PSP pagador. A revogação e a edição passam pela API, e não pelo SPI.
+
+```mermaid
+flowchart LR
+    %% Visão macro do Pix Automático pelo Open Finance
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["BCB: SPI"]
+    n4["Contas PI"]
+    n5["Conta PI: SANTANDER"]
+    n6["Conta PI: ITAU"]
+    n7["PSP pagador DIRETO"]
+    n8["Itau"]
+    n9["PSP recebedor DIRETO"]
+    n10["Iniciador PSI"]
+    n11["A Claro contratou o Iniciador X para cobrar pelo Open Finance."]
+    n12["Conta do Breno no Itau − R$ 100"]
+    n13["Conta PI do Itau, no BCB − R$ 100"]
+    n14["Conta PI do Santander, no BCB + R$ 100"]
+    n15["Conta da Claro no Santander + R$ 100"]
+    n1 -.-> n2
+    n4 --> n3
+    n0 --> n9
+    n0 --> n10
+    n9 -.-> n5
+    n9 -->|"8"| n3
+    n3 --> n7
+    n6 -.-> n7
+    n2 -.-> n8
+    n10 --> n7
+    n12 --> n13
+    n13 --> n14
+    n14 --> n15
+```
+
+**Legenda do desenho**
+
+- Pix Automático pelo Open Finance PSPs diferentes e liquidantes diferentes: o pagamento passa pelo SPI
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- BCB (Banco Central do Brasil)
+- Conta PI: outro participante (direto)
+- Conta PI: outro participante (direto)
+- não guarda dinheiro
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- API do Open Finance
+- Consentimento AUTHORISED
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- **Passos da cobrança**
+  1. A Claro envia a cobrança ao PSI.
+  2. O PSI envia o pagamento ao Itau, de 2 a 10 dias antes (POST /pix/recurring-payments).
+  3. O Itau confere o consentimento, agenda e avisa o Breno.
+  4. Na data, o Itau bloqueia o valor na conta do Breno e envia a ordem ao SPI (pacs.008).
+  5. O SPI bloqueia o valor na Conta PI do Itau e envia a ordem ao Santander.
+  6. O Santander valida a conta da Claro e envia o aceite ao SPI (pacs.002).
+  7. O SPI transfere da Conta PI do Itau para a do Santander.
+  8. O SPI confirma aos dois. O Santander credita a Claro e o Itau debita o Breno.
+  9. O PSI consulta o resultado no Itau e avisa a Claro.
+- **Observações**
+  - O PSI só dá a ordem: ele nunca recebe nem guarda o dinheiro, e não precisa de Conta PI para isso.
+  - O Santander só entra no pagamento: a autorização e o agendamento ficam entre o PSI e o Itau.
+  - Na pacs.008: a forma de iniciação é AUTO, e o idConciliacaoRecebedor fica vazio (regra de junho de 2026).
+  - Autorização: precisa existir antes.
+  - PSPs indiretos: entra um liquidante entre cada PSP e o SPI. O papel do PSI não muda.
+  - Iniciador X é um nome fictício.
+- *Fontes: Guia do Pix Automático do Open Finance Brasil (API 2.1 e anteriores), 3.4.1, Resolução Conjunta 1, art. 2º, VI, IN BCB 513, arts. 5º e 7º, §§ 17 e 18, Regulamento do Pix (Resolução BCB 1), art. 33, Manual de Fluxos do Pix 2.1, 3.1.1. Conferido em 20/12/2026.*
+
+### Caminho das mensagens
+
+```mermaid
+sequenceDiagram
+    %% Caminho das mensagens no Open Finance
+    participant P0 as Empresa recebedora (Claro)
+    participant P1 as Iniciador (PSI) não guarda dinheiro (Iniciador X)
+    participant P2 as BCB só no pagamento
+    participant P3 as PSP pagador detentora da conta (Itau)
+    participant P4 as Cliente pagador (Breno)
+    Note over P0: 1. Autorização
+    P0->>P1: dados da recorrência
+    P1->>P3: POST /recurring-consents
+    P3->>P1: endereço para autorizar
+    P4->>P3: autoriza
+    P1->>P3: GET /recurring-consents/{recurringConsentId}
+    P3->>P1: AUTHORISED
+    P1->>P0: autorizado
+    Note over P0: 2a. Empresa cancela
+    P0->>P1: cancela
+    P1->>P3: PATCH /recurring-consents/{recurringConsentId}
+    P3->>P1: REVOKED
+    P1->>P0: cancelado
+    Note over P0: 2b. Cliente cancela
+    P4->>P3: cancela
+    P3->>P1: webhook: houve mudança
+    P1->>P3: GET /recurring-consents/{recurringConsentId}
+    P1->>P0: cancelado
+    P3->>P4: confirmação
+    Note over P0: 2c. Empresa atualiza
+    P0->>P1: altera
+    P1->>P3: PATCH /recurring-consents/{recurringConsentId}
+    P3->>P1: consentimento atualizado
+    P1->>P0: atualizado
+    Note over P0: 2d. Cliente atualiza
+    P4->>P3: altera
+    P3->>P1: webhook: houve mudança
+    P1->>P3: GET /recurring-consents/{recurringConsentId}
+    P3->>P4: confirmação
+    Note over P0: 3. Agendamento
+    P0->>P1: cobrança
+    P1->>P3: POST /pix/recurring-payments
+    P3->>P1: agendado ou recusado
+    P1->>P0: agendada ou recusada
+    P3->>P4: aviso
+    Note over P0: 4a. Empresa cancela
+    P0->>P1: cancela
+    P1->>P3: PATCH /pix/recurring-payments/{recurringPaymentId}
+    P3->>P1: CANC
+    P1->>P0: cancelado
+    P3->>P4: aviso
+    Note over P0: 4b. Cliente cancela
+    P4->>P3: cancela
+    P3->>P1: webhook: houve mudança
+    P1->>P3: GET /pix/recurring-payments/{recurringPaymentId}
+    P1->>P0: cancelado
+    P3->>P4: confirmação
+    Note over P0: 4c. Empresa atualiza
+    P0->>P1: nova cobrança
+    P1->>P3: POST /pix/recurring-payments
+    P3->>P1: agendado ou recusado
+    P1->>P0: agendada ou recusada
+    P3->>P4: aviso
+    Note over P0: 4d. Cliente atualiza
+    P4->>P3: consulta
+    P3->>P4: valor, data e empresa
+    Note over P0: 5. Efetivação
+    P3->>P2: pacs.008
+    P2->>P1: pacs.008
+    P1->>P2: pacs.002 (aceite)
+    P2->>P1: pacs.002 (liquidado)
+    P2->>P3: pacs.002 (liquidado)
+    P1->>P0: crédito
+    P3->>P4: débito e aviso
+    Note over P0: Resultado para o PSI
+    P1->>P3: GET /pix/recurring-payments/{recurringPaymentId}
+    P3->>P1: situação do pagamento
+    P1->>P0: resultado
+```
+
+A gestão da autorização é a faixa **2**, com as partes `a` a `d`.
+
+### Cenários de participantes
+
+| Cenário | Existe? | Como fica a gestão |
+|---|---|---|
+| [1. PSPs e liquidantes diferentes](../03-agendamento/open-finance.md#cenário-1-psps-e-liquidantes-diferentes) | **Sim** | Pela API |
+| [2. PSPs diferentes, mesmo liquidante](../03-agendamento/open-finance.md#cenário-2-psps-diferentes-mesmo-liquidante) | **Sim** | Pela API |
+| [3. Mesmo PSP, mesmo liquidante](../03-agendamento/open-finance.md#cenário-3-mesmo-psp-mesmo-liquidante) | **Sim** | Pela API |
+| [4. Mesmo PSP, liquidantes diferentes](../03-agendamento/open-finance.md#cenário-4-mesmo-psp-liquidantes-diferentes) | Não | Não se aplica |
+
+#### Cenário 1: PSPs e liquidantes diferentes
+
+<details>
+<summary>Ver o desenho</summary>
+
+```mermaid
+flowchart LR
+    %% Open Finance com PSPs e liquidantes diferentes
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["BCB: SPI"]
+    n4["Contas PI"]
+    n5["Conta PI: SANTANDER"]
+    n6["Conta PI: ITAU"]
+    n7["PSP pagador DIRETO"]
+    n8["Itau"]
+    n9["PSP recebedor DIRETO"]
+    n10["Iniciador PSI"]
+    n11["A Claro contratou o Iniciador X para cobrar pelo Open Finance."]
+    n12["Conta do Breno no Itau − R$ 100"]
+    n13["Conta PI do Itau, no BCB − R$ 100"]
+    n14["Conta PI do Santander, no BCB + R$ 100"]
+    n15["Conta da Claro no Santander + R$ 100"]
+    n1 -.-> n2
+    n4 --> n3
+    n0 --> n9
+    n0 --> n10
+    n9 -.-> n5
+    n9 -->|"8"| n3
+    n3 --> n7
+    n6 -.-> n7
+    n2 -.-> n8
+    n10 --> n7
+    n12 --> n13
+    n13 --> n14
+    n14 --> n15
+```
+
+**Legenda do desenho**
+
+- Pix Automático pelo Open Finance PSPs diferentes e liquidantes diferentes: o pagamento passa pelo SPI
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- BCB (Banco Central do Brasil)
+- Conta PI: outro participante (direto)
+- Conta PI: outro participante (direto)
+- não guarda dinheiro
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- API do Open Finance
+- Consentimento AUTHORISED
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- **Passos da cobrança**
+  1. A Claro envia a cobrança ao PSI.
+  2. O PSI envia o pagamento ao Itau, de 2 a 10 dias antes (POST /pix/recurring-payments).
+  3. O Itau confere o consentimento, agenda e avisa o Breno.
+  4. Na data, o Itau bloqueia o valor na conta do Breno e envia a ordem ao SPI (pacs.008).
+  5. O SPI bloqueia o valor na Conta PI do Itau e envia a ordem ao Santander.
+  6. O Santander valida a conta da Claro e envia o aceite ao SPI (pacs.002).
+  7. O SPI transfere da Conta PI do Itau para a do Santander.
+  8. O SPI confirma aos dois. O Santander credita a Claro e o Itau debita o Breno.
+  9. O PSI consulta o resultado no Itau e avisa a Claro.
+- **Observações**
+  - O PSI só dá a ordem: ele nunca recebe nem guarda o dinheiro, e não precisa de Conta PI para isso.
+  - O Santander só entra no pagamento: a autorização e o agendamento ficam entre o PSI e o Itau.
+  - Na pacs.008: a forma de iniciação é AUTO, e o idConciliacaoRecebedor fica vazio (regra de junho de 2026).
+  - Autorização: precisa existir antes.
+  - PSPs indiretos: entra um liquidante entre cada PSP e o SPI. O papel do PSI não muda.
+  - Iniciador X é um nome fictício.
+- *Fontes: Guia do Pix Automático do Open Finance Brasil (API 2.1 e anteriores), 3.4.1, Resolução Conjunta 1, art. 2º, VI, IN BCB 513, arts. 5º e 7º, §§ 17 e 18, Regulamento do Pix (Resolução BCB 1), art. 33, Manual de Fluxos do Pix 2.1, 3.1.1. Conferido em 20/12/2026.*
+
+</details>
+
+## 3. Diagrama de sequência
+
+### Revogação pelo recebedor
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Empresa
+    participant S as PSI
+    participant P as PSP pagador
+    participant C as Cliente
+    U->>S: Pede a revogação
+    S->>P: PATCH /recurring-consents/{recurringConsentId} (REVOKED)
+    P->>P: Revoga e cancela os agendamentos conforme o horário
+    P->>S: Webhook, com a nova situação
+    S->>C: Avisa o cliente
+    P->>C: Avisa o cliente
+```
+
+### Revogação pelo cliente
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Cliente
+    participant P as PSP pagador
+    participant S as PSI
+    C->>P: Pede a revogação no app
+    P->>P: Revoga e cancela os agendamentos conforme o horário
+    P->>S: Webhook: houve mudança
+    S->>P: GET /recurring-consents/{recurringConsentId}
+    P->>S: Situação atual
+    S->>C: Avisa o cliente
+```
+
+## 4. Regras de tempo
+
+| Evento | Prazo | Quem cumpre | Se estourar | Fonte |
+|---|---|---|---|---|
+| Revogação pelo recebedor até 22h | Pagamentos agendados até 23h59 do dia seguinte **são cancelados** | Detentora | Não se aplica | API 2.2.1, `PATCH /recurring-consents`, descrição 1 |
+| Revogação pelo recebedor entre 22h e 23h59 | Pagamentos até 23h59 do dia seguinte **são mantidos**. Os posteriores são cancelados | Detentora | Não se aplica | API 2.2.1, `PATCH /recurring-consents`, descrição 1 |
+| Revogação pelo cliente até 23h59 | Pagamentos até 23h59 do dia seguinte são cancelados | Detentora | Não se aplica | API 2.2.1, `PATCH /recurring-consents`, descrição 1 |
+| Cancelamento do pagamento pelo recebedor | Até **22h** da véspera | Detentora | `PAGAMENTO_NAO_PERMITE_CANCELAMENTO` | API 2.2.1, `PATCH /pix/recurring-payments` |
+| Cancelamento do pagamento pelo cliente | Até **23h59** da véspera | Detentora | `PAGAMENTO_NAO_PERMITE_CANCELAMENTO` | API 2.2.1, `PATCH /pix/recurring-payments` |
+
+Veja [prazos](../00-referencias/prazos.md).
+
+## 5. Comunicações ao cliente
+
+| Evento | Quem avisa | Quando | Conteúdo mínimo | Pode desligar? | Fonte |
+|---|---|---|---|---|---|
+| Consentimento revogado | PSI ou PSP pagador | Após a revogação | Que a autorização foi cancelada | Não | Guia do Pix Automático, 2.2 |
+| Alteração do valor máximo | PSP pagador | Após a alteração | Que a alteração foi concluída | Não | Guia do Pix Automático, 2.2 |
+| Alteração da linha de crédito | PSP pagador | Após a alteração | Que a alteração foi concluída | Não | Guia do Pix Automático, 2.2 |
+| Demais alterações do consentimento | PSI | Após a alteração | Que o consentimento mudou | Não | Guia do Pix Automático, 2.2 |
+
+As notificações sobre o consentimento são obrigatórias para a ITP. A detentora é obrigada a notificar só a alteração de valor máximo e o uso de linha de crédito. Veja [comunicações ao cliente](../00-referencias/comunicacoes-ao-cliente.md).
+
+## 6. Comunicações com o SPI ou fluxo interno
+
+| Ordem | Chamada | De | Para | Canal | Resposta esperada |
+|---|---|---|---|---|---|
+| 1 | `PATCH /recurring-consents/{recurringConsentId}` (revogação) | PSI | PSP pagador | API | `REVOKED` |
+| 2 | `PATCH /recurring-consents/{recurringConsentId}` (edição) | PSI | PSP pagador | API | Consentimento atualizado |
+| 3 | Webhook | PSP pagador | PSI | API Webhook | `GET` do consentimento |
+| 4 | `GET /recurring-consents/{recurringConsentId}` | PSI | PSP pagador | API | Situação atual |
+
+Não há `pain.011` nem `pain.012`. Quando o cliente altera no PSP dele, o PSI é avisado por webhook e consulta o consentimento.
+
+## 7. Validações
+
+| Validação | Quem faz | Código se falhar |
+|---|---|---|
+| O consentimento está `AUTHORISED` | PSP pagador | `CONSENTIMENTO_INVALIDO` |
+| Consentimento de Pix Automático, na edição | PSP pagador | Recusa da edição |
+| Valor máximo não menor que o piso da empresa | PSP pagador | Recusa da edição |
+| Valor fixo não pode mudar o valor máximo | PSP pagador | Recusa da edição |
+| Quem edita tem permissão | PSP pagador | `PERMISSAO_INSUFICIENTE` |
+
+**Regras verificáveis desta seção:** `PXA-GAU-01`, `PXA-GAU-02`, `PXA-GAU-03`, `PXA-VAR-03`. Ver o [índice das ADRs](../../adrs-pixauto/README.md).
+
+## 8. Preenchimento dos campos
+
+| Campo | Obrigatório? | Regra | Armadilha |
+|---|---|---|---|
+| `data.status` (revogação) | Sim | `REVOKED` | Enviar em consentimento que não está `AUTHORISED` |
+| `revocation.revokedBy` | Sim | `INICIADORA`, `USUARIO` ou `DETENTORA` | Usar outro valor |
+| `revocation.revokedFrom` | Sim | `INICIADORA` ou `DETENTORA` | Trocar com `revokedBy` |
+| `revocation.reason.code` | Sim | `REVOGADO_RECEBEDOR`, `REVOGADO_USUARIO` ou `NAO_INFORMADO` | Usar `NAO_INFORMADO` quando o motivo pode ser informado |
+| `maximumVariableAmount` (edição) | Só se mudar | Omitir significa "indeterminado" | Omitir sem querer |
+| `expirationDateTime` (edição) | Só se mudar | Omitir significa "indeterminado" | Enviar data que já passou |
+| `creditors/name` (edição) | Não | Atualiza o nome do recebedor em todos os itens | |
+
+Os campos e as regras estão na API Pagamentos Automáticos 2.2.1.
+
+## 9. Tipos de conta
+
+Igual ao [direto](direto.md#9-tipos-de-conta).
+
+## 10. Diferenças: direto, indireto, Open Finance e Pix comum
+
+| Tema | Direto | Indireto | Open Finance | Pix comum |
+|---|---|---|---|---|
+| Revogação | `pain.011` | Igual ao direto | `PATCH`, com `REVOKED` | Não há |
+| Edição de valor máximo | No PSP pagador | Igual ao direto | No PSP pagador e no PSI | Não há |
+| Agendamentos afetados | A partir do dia seguinte | Igual ao direto | Até 23h59 do dia seguinte, conforme o horário | Não há |
+| Quem pode revogar | Cliente, empresa e PSPs | Igual ao direto | Cliente, empresa e detentora | Não há |
+
+## 11. Limites
+
+| Limite | Valor | Quem define | Vale para |
+|---|---|---|---|
+| Valor máximo por transação | Editado pelo cliente, respeitando o piso | Cliente, com piso da empresa | Agendamentos futuros |
+| Validade do consentimento | Editada pelo recebedor (reduzir ou aumentar). Aumentar para indeterminado também é possível | Empresa | Todo o consentimento |
+
+Se a validade for reduzida e já houver pagamento agendado depois da nova data, esses pagamentos são cancelados.
+
+## 12. Erros e novas tentativas
+
+| Código | Significado | Recusa a revogação ou a edição? | Tentar de novo? | Como |
+|---|---|---|---|---|
+| `CONSENTIMENTO_INVALIDO` | Consentimento não está `AUTHORISED` | Sim | Não | Conferir a situação |
+| `PERMISSAO_INSUFICIENTE` | Quem edita não tem permissão | Sim | Não | Usar a conta que tem permissão |
+| `PAGAMENTO_NAO_PERMITE_CANCELAMENTO` | Pagamento já não pode ser cancelado | Sim, o cancelamento do pagamento | Não | Fazer um `GET` e conferir a situação |
+
+Na revogação, a especificação 2.2.1 não traz o código `CONSENTIMENTO_REVOGADO`. Veja [divergências e lacunas](../00-referencias/divergencias-e-lacunas.md), D12.
+
+## 13. Situação final
+
+| Resultado | Situação do consentimento | O que cada parte faz |
+|---|---|---|
+| Revogado | `REVOKED` | O PSI avisa o cliente. Os agendamentos seguem o horário |
+| Editado | `AUTHORISED` | O novo valor vale para os agendamentos futuros |
+| Edição recusada | Não muda | O PSI mostra o motivo |
+
+## 14. Experiência nos canais
+
+**Exigido pelo BCB:**
+
+- O cliente pode consultar, editar e cancelar as autorizações ativas, no PSP dele (Requisitos de Experiência 7.3, item 25).
+- O cliente pode editar o valor máximo e a linha de crédito, ativando ou desativando cada parâmetro (item 28).
+- O cliente é avisado de que a mudança vale só para os próximos agendamentos (item 28).
+
+**A definir pelo PSP:** as telas de atendimento e operação internas.
+
+## 15. Interpretações e dúvidas em aberto
+
+| Tipo | Tema | Como tratamos |
+|---|---|---|
+| Interpretação | Os horários de revogação pelo recebedor (até 22h e entre 22h e 23h59) | Seguem a descrição do `PATCH`, que é a fonte mais específica |
+| Dúvida | Revogação pelo PSI quando o cliente já cancelou no PSP dele | As fontes não dizem como o PSI deve se comportar. Consultar a situação antes de revogar |
+| Dúvida | Edição pelo PSI de campos que não estão na tabela da especificação | Não editar. Valer só a tabela da especificação 2.2.1 |
+
+## 16. Fontes
+
+- **API Pagamentos Automáticos 2.2.1**, do Open Finance Brasil: `PATCH /recurring-consents/{recurringConsentId}`, `PATCH /pix/recurring-payments/{recurringPaymentId}` e webhook.
+- **Edição do consentimento**, na página de campos editáveis (versões 2.0.0-beta.1 e beta.2).
+- **Guia do Pix Automático no Open Finance**, seção 2.2 (notificações).
+- **IN BCB 513/2024**, art. 9º.
+
+## 17. Como manter este documento atualizado
+
+Este documento não se atualiza sozinho. O passo a passo comum está em [como atualizar a documentação](../00-referencias/como-atualizar.md).
+
+### Mudanças já anunciadas
+
+| Data | O que muda | O que rever aqui |
+|---|---|---|
+| Quando a versão 2.2.1 for a única em produção | Consolidação | Seções 4, 8 e 12 |
+
+### O que rever, conforme a fonte que mudou
+
+| Fonte | Versão usada aqui | Seções | Referências comuns |
+|---|---|---|---|
+| API Pagamentos Automáticos | 2.2.1 | 3, 6, 8, 12 e 13 | [códigos](../00-referencias/codigos-de-erro.md) |
+| Edição do consentimento | Beta 2 | 7, 8 e 11 | [limites](../00-referencias/limites.md) |
+| IN BCB 513 | Redação da IN 743 | 4 e 11 | [prazos](../00-referencias/prazos.md) |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/03-agendamento/README.md" bytes=3186 sha256=7da0a64626dc4cc914d808868f6e76772addbe4d6b1e01a68157dd33979c37b6 codificacao=texto quebra_final=sim
+---
+titulo: Agendamento
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Agendamento
+
+A empresa pede uma cobrança. O PSP do cliente compara com a autorização e agenda, ou recusa. O cliente não confirma nada, e nenhum dinheiro se move.
+
+**Vem antes:** a autorização confirmada. **Vem depois:** a gestão do agendamento, se houver cancelamento, e a efetivação, no dia previsto.
+
+## Qual documento ler
+
+| Documento | Use quando |
+|---|---|
+| [Direto](direto.md) | Os dois PSPs se conectam ao BCB. **Comece por ele**: traz as regras completas |
+| [Indireto](indireto.md) | Pelo menos um PSP depende de um liquidante |
+| [Open Finance](open-finance.md) | Um iniciador (PSI) envia as cobranças por API |
+
+Pagador e recebedor podem estar em variantes diferentes. Leia o documento do lado que você atende.
+
+## O que muda entre as variantes
+
+| Tema | Direto | Indireto | Open Finance |
+|---|---|---|---|
+| Quem pede | PSP do recebedor | PSP do recebedor, pelo liquidante | PSI |
+| Como | `pain.013` | `pain.013`, enviada pelo liquidante | `POST /pix/recurring-payments` |
+| Resposta | `pain.014` | `pain.014`, repassada | Resposta da API, webhook e consulta |
+| Nova tentativa no mesmo dia | Até as 21h | Até as 21h | Até as **12h** |
+| Nova tentativa em outro dia | 3 datas, em 7 dias | 3 datas, em 7 dias | 3 datas, em 7 dias, ou **5 se for semanal** |
+| Data que não existe no mês | Definida no contrato | Definida no contrato | Dia **seguinte** |
+| Clientes no mesmo PSP | Interno | Interno | Continua pela API |
+
+A comparação completa, com o Pix comum, está na seção 10 de cada documento.
+
+## O que é igual em todas
+
+- Pedido de **10 a 2 dias** antes da data prevista.
+- **2 horas** para o PSP do cliente agendar.
+- **1 cobrança** por ciclo.
+- O valor máximo do cliente é verificado no agendamento. O saldo e o limite diário, só no dia do pagamento.
+- O aviso de agendamento feito é o único que o cliente pode desligar.
+
+## Subfluxos
+
+| Subfluxo | O que é | Direto | Indireto | Open Finance |
+|---|---|---|---|---|
+| Primeira cobrança | A cobrança normal do ciclo | [`AGND`](direto.md#agnd-e-ntag) | [`AGND`](indireto.md#agnd-e-ntag) | [Pagamento original](open-finance.md#primeira-cobrança) |
+| Nova tentativa no mesmo dia | Depois que a ordem falhou e o E2E não serve mais | [`RIFL`](direto.md#rifl) | [`RIFL`](indireto.md#rifl) | [Intradia](open-finance.md#nova-tentativa-no-mesmo-dia) |
+| Nova tentativa em outro dia | Depois que o dia acabou sem pagamento, se a autorização permitir | [`NTAG`](direto.md#agnd-e-ntag) | [`NTAG`](indireto.md#agnd-e-ntag) | [Extradia](open-finance.md#nova-tentativa-em-outro-dia) |
+| Clientes no mesmo PSP | Sem mensagens entre PSPs | [Interno](direto.md#quando-os-dois-clientes-são-do-mesmo-psp) | [Interno](indireto.md#quando-os-dois-clientes-são-do-mesmo-psp) | [Pela API](open-finance.md#cenário-3-mesmo-psp-mesmo-liquidante) |
+
+## Como manter atualizado
+
+Revise primeiro o [direto](direto.md#17-como-manter-este-documento-atualizado), depois os outros dois e, por fim, as tabelas desta página. O passo a passo está em [como atualizar](../00-referencias/como-atualizar.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/03-agendamento/direto.md" bytes=44468 sha256=84345f2fe672a8ad0c1b0b3ad80642732ab141d50aefc5f89c7f2bbc00318742 codificacao=texto quebra_final=sim
+---
+fluxo: agendamento
+variante: direto
+subfluxos: [AGND, RIFL, NTAG]
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Agendamento: direto
+
+## 1. Fluxo e variante
+
+A empresa cria a cobrança e o PSP dela envia o pedido ao PSP do cliente, que compara com a autorização e **agenda**. O cliente não confirma nada. O fluxo começa na cobrança e termina na resposta, aceita ou recusada. Nenhum dinheiro se move aqui.
+
+Nesta variante, os dois PSPs são participantes diretos e falam com o BCB sem intermediário. Veja [variantes e cenários](../00-referencias/variantes.md).
+
+### Os três tipos de agendamento
+
+| | `AGND` | `RIFL` | `NTAG` |
+|---|---|---|---|
+| **O que é** | Primeira cobrança do ciclo | Reenvio no mesmo dia | Nova tentativa em outro dia |
+| **Quando usar** | Em todo ciclo | A ordem **foi ao SPI** e falhou | A ordem **não foi enviada**: faltou saldo, limite ou houve falha operacional |
+| **Quem decide** | Empresa | PSP do recebedor. É obrigatório, salvo se foi ele quem recusou a ordem | Empresa, se a autorização permitir |
+| **Quando enviar** | De 10 a 2 dias antes | No mesmo dia, até as 21h | Até 23h59 da véspera da nova data |
+| **Quantas vezes** | 1 cobrança por ciclo | Sem número definido | Até 3 datas, em 7 dias |
+| **`txid`** | Novo | O mesmo | O mesmo |
+| **E2E** | Novo | Novo | Novo |
+| **Valor** | O da cobrança | O mesmo | O mesmo |
+
+### Qual tipo usar depois de uma falha
+
+| O que aconteceu | Cabe nova tentativa? | Tipo | Até quando |
+|---|---|---|---|
+| O agendamento foi recusado | Depende do código. Ver [seção 12](#12-erros-e-novas-tentativas) | `AGND` | 2 dias antes da data prevista |
+| Faltou saldo ou limite na primeira janela | Sim, sem nova mensagem. O PSP do cliente tenta de novo | Nenhum | 21h do mesmo dia |
+| O dia acabou sem a ordem ser enviada | Sim, se a autorização permitir | `NTAG` | 7 dias, sem alcançar o próximo ciclo |
+| A ordem foi ao SPI e falhou | Sim | `RIFL` | 21h do mesmo dia |
+| A ordem foi ao SPI, e o PSP do recebedor a recusou | Só se esse PSP quiser | `RIFL` | 21h do mesmo dia |
+| O cliente cancelou o agendamento | Não. O agendamento é cancelado. O efeito na cobrança está em aberto, ver [gestão do agendamento](../04-gestao-agendamento/direto.md#15-interpretações-e-dúvidas-em-aberto) | Nenhum | |
+
+## 2. Desenho
+
+### Visão macro
+
+O fluxo todo, com PSPs e liquidantes diferentes: quem participa, os vínculos entre eles e por onde o dinheiro passa. Os passos numerados são os do **pagamento**. O agendamento acontece antes, entre os mesmos PSPs, pela ICOM.
+
+```mermaid
+flowchart LR
+    %% Visão macro do Pix Automático entre participantes diretos
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["BCB: SPI"]
+    n4["Contas PI"]
+    n5["Conta PI: SANTANDER"]
+    n6["Conta PI: ITAU"]
+    n7["PSP recebedor DIRETO"]
+    n8["PSP pagador DIRETO"]
+    n9["Itau"]
+    n10["Conta do Breno no Itau − R$ 100"]
+    n11["Conta PI do Itau, no BCB − R$ 100"]
+    n12["Conta PI do Santander, no BCB + R$ 100"]
+    n13["Conta da Claro no Santander + R$ 100"]
+    n1 -.-> n2
+    n0 --> n7
+    n7 -->|"6"| n3
+    n3 --> n8
+    n4 --> n3
+    n7 -.-> n5
+    n6 -.-> n8
+    n2 -.-> n9
+    n10 --> n11
+    n11 --> n12
+    n12 --> n13
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participantes diretos PSPs diferentes e liquidantes diferentes: o pagamento passa pelo SPI
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- BCB (Banco Central do Brasil)
+- Conta PI: outro participante (direto)
+- Conta PI: outro participante (direto)
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- **Passos do pagamento**
+  1. O Itau bloqueia o valor na conta do Breno e envia a ordem ao SPI (pacs.008).
+  2. O SPI bloqueia o valor na Conta PI do Itau.
+  3. O SPI envia a ordem ao Santander.
+  4. O Santander valida a conta da Claro e envia o aceite ao SPI (pacs.002).
+  5. O SPI transfere da Conta PI do Itau para a do Santander.
+  6. O SPI confirma aos dois. O Santander credita a Claro e o Itau debita o Breno.
+- **Observações**
+  - Quem é o liquidante: cada PSP direto é o próprio liquidante, na própria Conta PI.
+  - Falta saldo na Conta PI do Itau: o SPI rejeita a ordem (AM04), mesmo que o Breno tenha dinheiro.
+  - Aviso ao BCB (trck.002): não precisa, porque o pagamento já passa pelo SPI.
+- *Fontes: Manual de Fluxos do Pix 2.1, seção 3.1.1, Regulamento do Pix (Resolução BCB 1), art. 33, Regulamento do SPI (Resolução BCB 195), arts. 14 e 36. Conferido em 20/12/2026.*
+
+Os cenários estão em [Cenários de participantes](#cenários-de-participantes).
+
+### Caminho das mensagens
+
+```mermaid
+sequenceDiagram
+    %% Caminho das mensagens entre participantes diretos
+    participant P0 as Empresa recebedora (Claro)
+    participant P1 as PSP recebedor DIRETO (Santander)
+    participant P2 as BCB ICOM e SPI
+    participant P3 as PSP pagador DIRETO (Itau)
+    participant P4 as Cliente pagador (Breno)
+    Note over P0: 1. Autorização
+    P0->>P1: dados da recorrência
+    P1->>P2: pain.009
+    P2->>P3: pain.009
+    P3->>P2: pain.012 (recebido)
+    P2->>P1: pain.012 (recebido)
+    P3->>P4: pedido pendente
+    P4->>P3: autoriza
+    P3->>P2: pain.012 (autorizado)
+    P2->>P1: pain.012 (autorizado)
+    P1->>P0: autorizado
+    P1->>P2: pain.012 (resposta)
+    P2->>P3: pain.012 (resposta)
+    P3->>P4: concluída
+    Note over P0: 2a. Empresa cancela
+    P0->>P1: cancela
+    P1->>P2: pain.011
+    P2->>P3: pain.011
+    P3->>P4: aviso
+    P3->>P2: pain.012 (até 12 h)
+    P2->>P1: pain.012 (até 12 h)
+    P1->>P0: cancelada
+    Note over P0: 2b. Cliente cancela
+    P4->>P3: cancela
+    P3->>P2: pain.011
+    P2->>P1: pain.011
+    P1->>P0: cancelada
+    P1->>P2: pain.012 (até 12 h)
+    P2->>P3: pain.012 (até 12 h)
+    P3->>P4: confirmação
+    Note over P0: 2c. Empresa atualiza
+    P0->>P1: PATCH /rec/{idRec}
+    P1->>P0: atualizada
+    Note over P0: 2d. Cliente atualiza
+    P4->>P3: altera
+    P3->>P4: confirmação
+    Note over P0: 3. Agendamento
+    P0->>P1: cobrança (txid)
+    P1->>P2: pain.013
+    P2->>P3: pain.013
+    P3->>P2: pain.014
+    P2->>P1: pain.014
+    P1->>P0: agendada ou recusada
+    P3->>P4: aviso
+    Note over P0: 4a. Empresa cancela
+    P0->>P1: cancela
+    P1->>P2: camt.055
+    P2->>P3: camt.055
+    P3->>P4: aviso
+    P3->>P2: camt.029 (até 12 h)
+    P2->>P1: camt.029 (até 12 h)
+    P1->>P0: cancelada
+    Note over P0: 4b. Cliente cancela
+    P4->>P3: cancela
+    P3->>P2: camt.055
+    P2->>P1: camt.055
+    P1->>P0: cancelada
+    P1->>P2: camt.029 (até 12 h)
+    P2->>P3: camt.029 (até 12 h)
+    P3->>P4: confirmação
+    Note over P0: 4c. Empresa atualiza
+    P0->>P1: nova cobrança
+    P1->>P2: pain.013 (nova)
+    P2->>P3: pain.013 (nova)
+    P3->>P2: pain.014
+    P2->>P1: pain.014
+    P1->>P0: agendada ou recusada
+    P3->>P4: aviso
+    Note over P0: 4d. Cliente atualiza
+    P4->>P3: consulta
+    P3->>P4: valor, data e empresa
+    Note over P0: 5. Efetivação
+    P3->>P2: pacs.008
+    P2->>P1: pacs.008
+    P1->>P2: pacs.002 (aceite)
+    P2->>P1: pacs.002 (liquidado)
+    P2->>P3: pacs.002 (liquidado)
+    P1->>P0: crédito
+    P3->>P4: débito e aviso
+```
+
+O agendamento é a faixa **3**.
+
+As faixas **2** e **4** mostram o que a empresa e o cliente podem cancelar e atualizar: `a` e `b` são cancelamentos, `c` e `d` são atualizações. Um agendamento nunca é alterado: a empresa cancela e cria outro.
+
+### Cenários de participantes
+
+O desenho anterior mostra as **mensagens**. Os quatro abaixo mostram **quem participa e por onde o dinheiro passa** depois, na efetivação. O cenário também decide se o agendamento usa mensagens ou é interno:
+
+| Cenário | Existe? | Como fica o agendamento |
+|---|---|---|
+| [1. PSPs e liquidantes diferentes](#cenário-1-psps-e-liquidantes-diferentes) | **Sim** | Por `pain.013` e `pain.014`, pela ICOM |
+| [2. PSPs diferentes, mesmo liquidante](#cenário-2-psps-diferentes-mesmo-liquidante) | Não | Não se aplica |
+| [3. Mesmo PSP, mesmo liquidante](#cenário-3-mesmo-psp-mesmo-liquidante) | **Sim** | Interno, sem mensagens |
+| [4. Mesmo PSP, liquidantes diferentes](#cenário-4-mesmo-psp-liquidantes-diferentes) | Não | Não se aplica |
+
+Clique em cada cenário para abrir o desenho.
+
+#### Cenário 1: PSPs e liquidantes diferentes
+
+Cada PSP direto é o próprio liquidante. É o caso descrito na maior parte deste documento.
+
+<details>
+<summary>Ver o desenho</summary>
+
+```mermaid
+flowchart LR
+    %% Dois PSPs diretos, cada um com a própria Conta PI
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["BCB: SPI"]
+    n4["Contas PI"]
+    n5["Conta PI: SANTANDER"]
+    n6["Conta PI: ITAU"]
+    n7["PSP recebedor DIRETO"]
+    n8["PSP pagador DIRETO"]
+    n9["Itau"]
+    n10["Conta do Breno no Itau − R$ 100"]
+    n11["Conta PI do Itau, no BCB − R$ 100"]
+    n12["Conta PI do Santander, no BCB + R$ 100"]
+    n13["Conta da Claro no Santander + R$ 100"]
+    n1 -.-> n2
+    n0 --> n7
+    n7 -->|"6"| n3
+    n3 --> n8
+    n4 --> n3
+    n7 -.-> n5
+    n6 -.-> n8
+    n2 -.-> n9
+    n10 --> n11
+    n11 --> n12
+    n12 --> n13
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participantes diretos PSPs diferentes e liquidantes diferentes: o pagamento passa pelo SPI
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- BCB (Banco Central do Brasil)
+- Conta PI: outro participante (direto)
+- Conta PI: outro participante (direto)
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- **Passos do pagamento**
+  1. O Itau bloqueia o valor na conta do Breno e envia a ordem ao SPI (pacs.008).
+  2. O SPI bloqueia o valor na Conta PI do Itau.
+  3. O SPI envia a ordem ao Santander.
+  4. O Santander valida a conta da Claro e envia o aceite ao SPI (pacs.002).
+  5. O SPI transfere da Conta PI do Itau para a do Santander.
+  6. O SPI confirma aos dois. O Santander credita a Claro e o Itau debita o Breno.
+- **Observações**
+  - Quem é o liquidante: cada PSP direto é o próprio liquidante, na própria Conta PI.
+  - Falta saldo na Conta PI do Itau: o SPI rejeita a ordem (AM04), mesmo que o Breno tenha dinheiro.
+  - Aviso ao BCB (trck.002): não precisa, porque o pagamento já passa pelo SPI.
+- *Fontes: Manual de Fluxos do Pix 2.1, seção 3.1.1, Regulamento do Pix (Resolução BCB 1), art. 33, Regulamento do SPI (Resolução BCB 195), arts. 14 e 36. Conferido em 20/12/2026.*
+
+</details>
+
+#### Cenário 2: PSPs diferentes, mesmo liquidante
+
+**Não existe entre diretos.** Todo PSP direto liquida na própria Conta PI. Um liquidante em comum só é possível quando há participante indireto.
+
+<details>
+<summary>Ver por que não é possível</summary>
+
+```mermaid
+---
+title: Cenário não existe
+---
+flowchart LR
+    %% Cenário impossível: dois PSPs diretos com um só liquidante
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["PSP recebedor DIRETO"]
+    n4["PSP pagador DIRETO"]
+    n5["Itau"]
+    n6["Um só liquidante para os dois PSPs"]
+    n7["Conta PI: SANTANDER"]
+    n8["Conta PI: ITAU"]
+    n1 -.-> n2
+    n0 --> n3
+    n3 -.-> n6
+    n6 -.-> n4
+    n2 -.-> n5
+    n3 -.-> n7
+    n8 -.-> n4
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participantes diretos PSPs diferentes e mesmo liquidante
+- ESTE CENÁRIO NÃO É POSSÍVEL
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- BCB (Banco Central do Brasil)
+- cada PSP direto liquida na própria Conta PI
+- **Por que não é possível**
+  - O PSP direto é o próprio liquidante. Ele tem Conta PI e conexão direta com o SPI.
+  - O serviço de liquidante só existe para o PSP indireto. É a definição do Regulamento do SPI.
+  - Conclusão: dois PSPs diretos diferentes sempre têm liquidantes diferentes, cada um o seu.
+- **O que é possível no lugar**
+  - Os dois são diretos: o pagamento passa pelo SPI.
+  - Os dois são indiretos, com o mesmo liquidante.
+  - Um é direto e é o liquidante do outro, que é indireto: o liquidante ajusta os próprios livros, fora do SPI.
+- *Fontes: Regulamento do SPI (Resolução BCB 195), arts. 2º, VII a IX, e 14, Regulamento do Pix (Resolução BCB 1), art. 33, Manual de Tempos do Pix 7.0, nota 10. Conferido em 20/12/2026.*
+
+</details>
+
+#### Cenário 3: mesmo PSP, mesmo liquidante
+
+O PSP compara e agenda nos próprios sistemas. Veja [o que muda](#quando-os-dois-clientes-são-do-mesmo-psp).
+
+<details>
+<summary>Ver o desenho</summary>
+
+```mermaid
+flowchart LR
+    %% Cliente e empresa com conta no mesmo PSP direto
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["Itau"]
+    n4["Conta da CLARO + R$ 100"]
+    n5["Conta do BRENO − R$ 100"]
+    n6["BCB: ICOM"]
+    n7["Conta do Breno no Itau − R$ 100"]
+    n8["Conta da Claro no Itau + R$ 100"]
+    n1 -.-> n2
+    n5 -->|"2"| n4
+    n2 -.-> n3
+    n7 --> n8
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participante direto Mesmo PSP e mesmo liquidante: o pagamento não passa pelo SPI
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- PSP do pagador e do recebedor DIRETO
+- Livros do próprio PSP
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- BCB (Banco Central do Brasil)
+- BCB: SPI não é usado aqui
+- Conta PI: ITAU saldo não muda
+- trck.002 e camt.025
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- Conta PI do Itau, no BCB sem mudança
+- **Passos do pagamento**
+  1. O Itau confere o saldo do Breno e valida a conta da Claro.
+  2. O Itau debita o Breno e credita a Claro, nos próprios livros.
+  3. O Itau avisa a Claro e o Breno.
+  4. Depois, o Itau informa a transação ao BCB (trck.002). O BCB responde se gravou (camt.025).
+- **Observações**
+  - Por que não usa o SPI: entre clientes do mesmo PSP, a liquidação é feita nos sistemas dele.
+  - Quem é o liquidante: o próprio Itau. Não há outra instituição no caminho.
+  - Se a ordem for enviada ao SPI: ele recusa com o código AG12.
+  - Prazo do passo 4: até 30 dias. A meta é criar 99% dos avisos em até 300 segundos.
+  - Pix Automático: autorização, agendamento e cancelamento também ficam dentro do PSP, sem mensagens pain e camt.
+- *Fontes: Regulamento do Pix (Resolução BCB 1), art. 34, Manual de Fluxos do Pix 2.1, seções 3.3.1 e 5, Manual de Tempos do Pix 7.0, seções 1.4 e 4, IN BCB 32, art. 2º-A, planilha PACS002 5.13.2. Conferido em 20/12/2026.*
+
+</details>
+
+#### Cenário 4: mesmo PSP, liquidantes diferentes
+
+**Não existe.** O PSP tem uma só Conta PI, e o pagamento entre clientes dele nem precisa de liquidante.
+
+<details>
+<summary>Ver por que não é possível</summary>
+
+```mermaid
+---
+title: Cenário não existe
+---
+flowchart LR
+    %% Cenário impossível: um PSP direto com dois liquidantes
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["Itau"]
+    n4["Conta da CLARO + R$ 100"]
+    n5["Conta do BRENO − R$ 100"]
+    n6["Liquidante 1 para o lado do pagador"]
+    n7["Liquidante 2 para o lado do recebedor"]
+    n8["Conta PI: ITAU uma só por participante"]
+    n1 -.-> n2
+    n5 --> n4
+    n2 -.-> n3
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participante direto Mesmo PSP e liquidantes diferentes
+- ESTE CENÁRIO NÃO É POSSÍVEL
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- PSP do pagador e do recebedor DIRETO
+- Livros do próprio PSP
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- BCB (Banco Central do Brasil)
+- **Por que não é possível**
+  - O Itau é direto, então é o próprio liquidante. Ele não contrata outro.
+  - Só existe uma Conta PI por participante. Não há como liquidar cada lado em uma conta diferente.
+  - O pagamento nem precisa de liquidante: entre clientes do mesmo PSP, tudo ocorre nos livros dele.
+- **O que é possível no lugar**
+  - Mesmo PSP: o pagamento ocorre nos livros dele.
+  - Para ter dois liquidantes, pagador e recebedor precisam estar em PSPs diferentes.
+- *Fontes: Regulamento do SPI (Resolução BCB 195), arts. 2º, 14 e 20, parágrafo único, Regulamento do Pix (Resolução BCB 1), art. 34. Conferido em 20/12/2026.*
+
+</details>
+
+## 3. Diagrama de sequência
+
+Ponto de partida: o diagrama "2. Agendar cada cobrança" de [entidades e fluxos](../01-entidades-e-fluxos.md#2-agendar-cada-cobrança), aqui detalhado com as mensagens e as exceções.
+
+### `AGND` e `NTAG`
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant E as Empresa
+    participant R as PSP recebedor
+    participant I as BCB (ICOM)
+    participant P as PSP pagador
+    participant C as Cliente
+    E->>R: Cobrança (AGND) ou pedido de nova data (NTAG)
+    R->>R: Compara com a recorrência
+    alt Não confere
+        R-->>E: Recusa, sem enviar ao outro PSP
+    else Confere
+        R->>I: pain.013
+        I->>P: pain.013
+        P->>P: Compara com a autorização
+        alt Aceita, em até 2 horas
+            P->>P: Agenda
+            P->>I: pain.014 (ACSP)
+            I->>R: pain.014 (ACSP)
+            R-->>E: Agendada
+            P-->>C: Aviso de agendamento, se não estiver desligado
+        else Recusa
+            P->>I: pain.014 (RJCT e código)
+            I->>R: pain.014 (RJCT e código)
+            R-->>E: Recusada, com o motivo
+            P-->>C: Aviso, se o motivo for o valor
+        end
+    end
+```
+
+### `RIFL`
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant R as PSP recebedor
+    participant I as BCB (ICOM)
+    participant P as PSP pagador
+    Note over P: A ordem foi ao SPI e falhou
+    P->>I: camt.055 (FAIL)
+    I->>R: camt.055 (FAIL)
+    R->>I: camt.029 (ACCR)
+    I->>P: camt.029 (ACCR)
+    R->>R: Confere a cobrança de novo
+    R->>I: pain.013 (RIFL, mesmo txid e novo E2E)
+    I->>P: pain.013 (RIFL)
+    P->>P: Compara e agenda para o mesmo dia
+    P->>I: pain.014
+    I->>R: pain.014
+    Note over P: O cliente não é avisado do reenvio
+```
+
+## 4. Regras de tempo
+
+| Evento | Prazo | Quem cumpre | Se estourar | Fonte |
+|---|---|---|---|---|
+| Enviar `AGND` | De **10 a 2 dias** corridos antes da data prevista | PSP do recebedor | `FCD1` se cedo demais. `FCD2` se tarde demais | IN 513, art. 5º, § 1º |
+| Enviar `AGND` com atraso, por problema da empresa | Até 2 dias antes da nova data, sem alcançar o próximo ciclo e **sem encargos** | PSP do recebedor | `FCD2` ou `DTED` | IN 513, art. 5º, § 2º |
+| Agendar | **2 horas** após receber a `pain.013` | PSP do pagador | A norma não diz. Ver [seção 15](#15-interpretações-e-dúvidas-em-aberto) | IN 513, art. 6º |
+| Reenviar após recusa | Até 2 dias antes da data prevista | PSP do recebedor, a pedido da empresa | `FCD2` | IN 513, art. 6º, § 2º |
+| Avisar falha após o envio da ordem | Imediatamente | PSP do pagador | | IN 513, art. 7º, § 11 |
+| Enviar `RIFL` | Até as **21h** do dia previsto | PSP do recebedor | O PSP do pagador não aceita mais | IN 513, art. 7º, § 14 |

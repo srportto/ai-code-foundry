@@ -1,0 +1,1390 @@
+#@@TANGODOWN PARTE 2/8
+- [ ] PXA-GAU-04 (DEVE): PSP que recebe o cancelamento DEVE checar quem pediu e a qual PSP a autorização pertence, e recusar com AP10 ou AP11 se não conferir. (ADR-PIXAUTO-0004)
+
+## Agendamento (`PXA-AGD-*`)
+
+- [ ] PXA-AGD-01 (DEVE): PSP do recebedor DEVE enviar a primeira cobrança (AGND) de 10 a 2 dias corridos antes da data prevista. (ADR-PIXAUTO-0005)
+- [ ] PXA-AGD-02 (DEVE): PSP do pagador DEVE agendar a cobrança em até 2 horas após receber a pain.013. (ADR-PIXAUTO-0005)
+- [ ] PXA-AGD-03 (NÃO DEVE): PSP do pagador NÃO DEVE agendar cobrança com valor diferente do fixo (AM09) ou acima do valor máximo do cliente (AM02). (ADR-PIXAUTO-0005)
+- [ ] PXA-AGD-04 (DEVE): PSP do recebedor DEVE reenviar a cobrança recusada até 2 dias antes da data prevista. Depois disso, a recusa é FCD2. (ADR-PIXAUTO-0005)
+- [ ] PXA-AGD-05 (DEVE): Cobrança por NTAG DEVE ocorrer até 7 dias corridos após a data prevista original, em no máximo 3 datas, sem passar do próximo ciclo. (ADR-PIXAUTO-0005)
+- [ ] PXA-AGD-07 (DEVE): PSP do recebedor DEVE enviar a RIFL até as 21h do dia previsto. Depois disso, o PSP do pagador não aceita mais. (ADR-PIXAUTO-0005)
+
+## Gestão do agendamento (`PXA-GAG-*`)
+
+- [ ] PXA-GAG-01 (DEVE): Cliente pode cancelar um agendamento até 23h59 da véspera. Depois disso, o pagamento segue. (ADR-PIXAUTO-0006)
+- [ ] PXA-GAG-02 (DEVE): PSP do recebedor DEVE enviar o pedido de cancelamento da empresa ao PSP do pagador até as 22h da véspera. Depois disso, o PSP do pagador recusa com FBRD. (ADR-PIXAUTO-0006)
+- [ ] PXA-GAG-03 (NÃO DEVE): NTAG cancelada pelo cliente: a norma é divergente. Pelo art. 8º, I, da IN 513, o cancelamento é obrigatório até 23h59; pelo Manual de Padrões 2.11.0, o cliente não pode cancelar NTAG. Valor em aberto: INDETERMINADO até confirmação do BCB. (ADR-PIXAUTO-0006)
+
+## Efetivação e novas tentativas (`PXA-EFT-*`)
+
+- [ ] PXA-EFT-01 (NÃO DEVE): PSP do pagador NÃO DEVE efetivar a cobrança fora das janelas de 0h às 8h e de 18h às 21h. (ADR-PIXAUTO-0007)
+- [ ] PXA-EFT-02 (DEVE): PSP do pagador DEVE verificar o saldo e o limite diário na efetivação. Falta de saldo gera AM04 ou AB10 na tentativa. (ADR-PIXAUTO-0007)
+- [ ] PXA-EFT-03 (DEVE): PSP do pagador DEVE liquidar a ordem no canal secundário em até 45 minutos. Passado esse prazo, o SPI rejeita. (ADR-PIXAUTO-0007)
+
+## Devolução e MED (`PXA-DEV-*`)
+
+- [ ] PXA-DEV-01 (DEVE): Na devolução por cobrança indevida (MED), o PSP DEVE devolver ao cliente em 24 horas após o pedido, com recursos próprios. (ADR-PIXAUTO-0008)
+- [ ] PXA-DEV-02 (DEVE): Iniciar devolução no MED DEVE acontecer até 90 dias da transação original. Depois disso, não há mais devolução. (ADR-PIXAUTO-0008)
+- [ ] PXA-DEV-07 (DEVE): A pacs.004 de devolução DEVE trazer no idFimAFim (OrgnlEndToEndId) o E2E da pacs.008 original, e no idOperacao (RtrId) um identificador único, com 32 caracteres no formato D, ISPB do agente, yyyyMMddHHmm em UTC e sequencial de 11 caracteres. (ADR-PIXAUTO-0008)
+- [ ] PXA-DEV-08 (DEVE): Na devolução de golpe (fundada suspeita de fraude, MED de fraude), a pacs.004 DEVE usar o código FR01 em codigoDevolucao. (ADR-PIXAUTO-0008)
+
+## Limites (`PXA-LIM-*`)
+
+- [ ] PXA-LIM-01 (DEVE): PSP do pagador DEVE verificar o limite diário do dia em que o pagamento é feito, e não o do dia do agendamento. (ADR-PIXAUTO-0009)
+- [ ] PXA-LIM-02 (DEVE): O valor máximo começa desligado e só vale para agendamentos futuros. O PSP DEVE tratar como sem limite até o cliente ligá-lo. (ADR-PIXAUTO-0009)
+- [ ] PXA-LIM-04 (NÃO DEVE): Não DEVE haver mais de uma cobrança por ciclo (sem contar RIFL e NTAG). A recusa do agendamento é a consequência. (ADR-PIXAUTO-0009)
+- [ ] PXA-LIM-05 (NÃO DEVE): Uma pain.013 NÃO DEVE conter mais de 500 cobranças. (ADR-PIXAUTO-0009)
+
+## Contas (`PXA-CTA-*`)
+
+- [ ] PXA-CTA-01 (DEVE): O recebedor DEVE ser empresa, com CNPJ ativo há pelo menos 6 meses e sem indícios de fraude. (ADR-PIXAUTO-0009)
+- [ ] PXA-CTA-02 (NÃO DEVE): Até 30/06/2027, PSP do pagador NÃO DEVE autorizar débito de conta-salário: a autorização é recusada com SA01. (ADR-PIXAUTO-0009)
+- [ ] PXA-CTA-04 (DEVE): Número da conta: até 20 dígitos, com dígito verificador. Agência: até 4 dígitos, sem dígito verificador. Letra vira 0. (ADR-PIXAUTO-0009)
+
+## Comunicações (`PXA-COM-*`)
+
+- [ ] PXA-COM-04 (NÃO DEVE): No Open Finance, o PSI NÃO DEVE dizer à empresa que faltou saldo ou limite, nem informar o valor máximo do cliente. (ADR-PIXAUTO-0010)
+
+## Débito automático (`PXA-DEB-*`)
+
+- [ ] PXA-DEB-01 (DEVE): Recebedor PJ ou entidade não autorizada pelo BCB DEVE cobrar exclusivamente por Pix Automático, e não por débito automático (art. 2º-A). O alcance da expressão é INDETERMINADO (lacuna L15). (ADR-PIXAUTO-0011)
+- [ ] PXA-DEB-04 (DEVE): A Res. CMN 4.790/2020 é revogada em 01/07/2027 pela Res. CMN 5.299/2026. Até essa data, a 4.790 continua a reger as contas de depósito e a conta-salário. (ADR-PIXAUTO-0011)
+
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/codigos-de-erro.md" bytes=11023 sha256=ee42d7df15c75640f7551f6efeac4667b8fcb24ca75dc113b2b61100a3547c4b codificacao=texto quebra_final=sim
+---
+titulo: Códigos de erro
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Códigos de erro
+
+**Usado em:** [01-autorizacao/direto-jornada-01.md](../01-autorizacao/direto-jornada-01.md), [01-autorizacao/direto-jornada-02.md](../01-autorizacao/direto-jornada-02.md), [01-autorizacao/direto-jornada-03.md](../01-autorizacao/direto-jornada-03.md), [01-autorizacao/direto-jornada-04.md](../01-autorizacao/direto-jornada-04.md), [01-autorizacao/open-finance.md](../01-autorizacao/open-finance.md), [02-gestao-autorizacao/direto.md](../02-gestao-autorizacao/direto.md), [02-gestao-autorizacao/open-finance.md](../02-gestao-autorizacao/open-finance.md), [03-agendamento/direto.md](../03-agendamento/direto.md), [03-agendamento/open-finance.md](../03-agendamento/open-finance.md), [04-gestao-agendamento/direto.md](../04-gestao-agendamento/direto.md), [04-gestao-agendamento/open-finance.md](../04-gestao-agendamento/open-finance.md), [05-efetivacao/devolucao-e-med.md](../05-efetivacao/devolucao-e-med.md), [05-efetivacao/direto.md](../05-efetivacao/direto.md), [05-efetivacao/indireto.md](../05-efetivacao/indireto.md) e [05-efetivacao/open-finance.md](../05-efetivacao/open-finance.md). Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+O mesmo código pode ter sentidos diferentes em cada mensagem. Procure sempre pela mensagem.
+
+## `pain.014`: recusa do agendamento
+
+Quem preenche é sempre o PSP do pagador. Todo código recusa a tentativa, e alguns recusam também a **cobrança inteira**.
+
+| Código | Significado | Recusa a cobrança? |
+|---|---|---|
+| `AB10` | Erro no PSP do pagador | Não |
+| `AC05` | Conta do pagador encerrada | **Sim** |
+| `AC06` | Conta do pagador bloqueada | Não |
+| `AM02` | Valor acima do máximo definido pelo cliente | Não |
+| `AM09` | Valor diferente do fixado na autorização | **Sim** |
+| `CRNC` | CNPJ da empresa diferente do da autorização | **Sim** |
+| `DENC` | CPF ou CNPJ do pagador diferente do da autorização | **Sim** |
+| `DTED` | Vencimento incompatível com a periodicidade ou com as regras do produto | **Sim** |
+| `DTNT` | `NTAG` fora do prazo de 7 dias | Não |
+| `FCD1` | `pain.013` com mais de 10 dias de antecedência | Não |
+| `FCD2` | `pain.013` com menos de 2 dias de antecedência | **Sim** |
+| `GRER` | Erro genérico, só se nenhum outro servir | **Sim** |
+| `IRNT` | A autorização não permite `NTAG` | Não |
+| `MIDI` | `idRecorrencia` inexistente ou incorreto | **Sim** |
+| `MSUC` | Autorização sem o status `CFDB` | **Sim** |
+| `NIEC` | A mesma cobrança já tem ordem agendada, ainda não enviada | Não |
+| `NIPA` | A cobrança já foi paga | Não |
+| `NITX` | `RIFL` ou `NTAG` com `txid` sem cobrança anterior | **Sim** |
+| `QUNT` | Mais de 3 `NTAG` em 7 dias | Não |
+| `UDEI` | CPF ou CNPJ do devedor incorreto | **Sim** |
+
+## `camt.055`: motivo do cancelamento
+
+| Código | Significado | Quem usa |
+|---|---|---|
+| `ACCT` | Conta encerrada | Os dois PSPs |
+| `BLCK` | Conta bloqueada | Os dois PSPs |
+| `CCLD` | A autorização foi cancelada | Só o PSP do pagador |
+| `FAIL` | Falha na liquidação. Abre caminho para a `RIFL` | Só o PSP do pagador |
+| `OTHR` | Outros motivos | Os dois PSPs |
+| `SLBD` | Pedido do cliente pagador | PSP do pagador |
+| `SLCR` | Pedido da empresa | PSP do recebedor |
+
+Atenção: o pedido do pagador é `SLBD` na `camt.055` e `SLDB` na `pain.011`.
+
+## `camt.029`: recusa do cancelamento
+
+| Código | Significado | Quem preenche |
+|---|---|---|
+| `AB09` | Erro no PSP do recebedor | PSP do recebedor |
+| `AB10` | Erro no PSP do pagador | PSP do pagador |
+| `CH16` | `txid` diferente do original | Os dois |
+| `CRNC` | CNPJ da empresa não confere | Os dois |
+| `DENC` | CPF ou CNPJ do pagador não confere | Os dois |
+| `FBRD` | Pedido da empresa chegou depois das 22h da véspera | PSP do pagador |
+| `FF08` | E2E diferente do original | Os dois |
+| `PRJL` | O pagamento já foi concluído | Os dois |
+
+## `pain.012`: recusa da autorização
+
+| Código | Significado | Quem preenche |
+|---|---|---|
+| `AC01` | Conta não localizada ou de outra pessoa | PSP do pagador |
+| `AC04` | Conta encerrada | PSP do pagador |
+| `AC06` | Conta bloqueada | PSP do pagador |
+| `AM05` | Pedido repetido | PSP do pagador |
+| `AP01` | Datas de atualização divergentes | Os dois |
+| `AP02` | CPF ou CNPJ do pagador não confere | Os dois |
+| `AP03` | Agência não localizada | PSP do pagador |
+| `AP04` | `idRecorrencia` inválido | Os dois |
+| `AP05` | Status da recorrência inconsistente | PSP do recebedor |
+| `AP06` | CNPJ da empresa não confere | Os dois |
+| `AP07` | Confirmação depois do prazo ou do cancelamento | PSP do recebedor |
+| `AP08` | Pagamento imediato não identificado. Só na jornada 3 | PSP do recebedor |
+| `AP09` | Pedido a cancelar não identificado | PSP do pagador |
+| `AP10` | Quem pediu o cancelamento não confere | Os dois |
+| `AP11` | PSP do pagador não confere | Os dois |
+| `AP12` | PSP do recebedor não confere | Os dois |
+| `AP13` | Cliente não reconhece a empresa | PSP do pagador |
+| `AP14` | Cliente não quer o Pix Automático | PSP do pagador |
+| `AP15` | O PSP não oferece a pessoa jurídica | PSP do pagador |
+| `CH16` | Conteúdo incorreto | Os dois |
+| `MD01` | A recorrência a cancelar não existe | Os dois |
+| `MD20` | A recorrência a cancelar já expirou | Os dois |
+| `SA01` | Conta-salário | PSP do pagador |
+
+## `pain.011`: motivo do cancelamento
+
+| Código | Significado |
+|---|---|
+| `ACCL` | Conta encerrada |
+| `CPCL` | Empresa encerrada |
+| `DCSD` | Falecimento do pagador |
+| `ERSL` | Erro no pedido, ainda pendente |
+| `FRUD` | Suspeita de fraude |
+| `NRES` | Sem resposta à `pain.009` no prazo |
+| `OTHS` | Outros motivos |
+| `PCFD` | A mesma recorrência foi confirmada por outra jornada |
+| `SJUD` | Ordem judicial |
+| `SLCR` | Pedido da empresa |
+| `SLDB` | Pedido do pagador |
+
+## `pacs.002`: recusa do pagamento
+
+Só os códigos mais ligados ao Pix Automático. A lista completa está na planilha `PACS002.xlsx`.
+
+| Código | Significado | Quem gera |
+|---|---|---|
+| `AB03` | Tempo esgotado no SPI | SPI |
+| `AB09` | Erro no PSP do recebedor | PSP do recebedor |
+| `AB11` | Tempo esgotado no PSP do pagador | SPI |
+| `AC03`, `AC06`, `AC07`, `AC14` | Conta da empresa inválida, bloqueada, encerrada ou de tipo errado | PSP do recebedor |
+| `AG12` | O pagamento deveria ter sido feito fora do SPI | SPI |
+| `AGNT` | O participante direto não é o liquidante do PSP do pagador | SPI |
+| `AM04` | Falta saldo na **Conta PI**, e não na do cliente | SPI |
+| `BE15` | `txid` ausente ou incorreto | PSP do recebedor |
+| `CN01` | O agendamento já tinha sido cancelado | PSP do recebedor |
+| `DS02` | Envio de Pix bloqueado pelo próprio PSP no SPI | SPI |
+| `DS04` | Recusado pelo PSP do recebedor | PSP do recebedor |
+| `DU03` | A cobrança já foi paga por outro meio, como boleto | PSP do recebedor |
+| `DUPL` | Pagamento repetido, com o mesmo `txid` | PSP do recebedor |
+| `ED05` | Erro genérico no processamento | SPI ou PSP do recebedor |
+| `FRAD` | Suspeita fundada de fraude | PSP do recebedor |
+| `INDT` | Dados diferentes dos da `pain.013` | PSP do recebedor |
+| `UPAY` | Não há recorrência válida | PSP do recebedor |
+
+## API do Open Finance: recusa do pagamento
+
+Vale para a API Pagamentos Automáticos 2.2.1. "Quando" diz se o erro aparece ao agendar, no dia do pagamento ou nos dois.
+
+| Código | Significado | Quando | Conta como tentativa? | Tentar no mesmo dia? | Novo E2E? |
+|---|---|---|---|---|---|
+| `NAO_INFORMADO` | Motivo não revelado | Os dois | Sim | Sim | **Sim** |
+| `PAGAMENTO_RECUSADO_SPI` | Recusa do SPI | Dia | Sim | Sim | **Sim** |
+| `FALHA_INFRAESTRUTURA_SPI` | Falha na consulta ao SPI | Dia | Sim | Sim | **Sim** |
+| `FALHA_INFRAESTRUTURA_ICP` | Falha na consulta à ICP | Dia | Sim | Sim | **Sim** |
+| `FALHA_INFRAESTRUTURA_PSP_RECEBEDOR` | Falha na comunicação com o PSP do recebedor | Dia | Sim | Sim | **Sim** |
+| `SALDO_INSUFICIENTE` | Falta de saldo | Dia | Sim | Sim | Não |
+| `VALOR_ACIMA_LIMITE` | Falta de limite | Dia | Sim | Sim | Não |
+| `PAGAMENTO_RECUSADO_DETENTORA` | Recusa do PSP do pagador | Os dois | Sim | Sim | Não |
+| `FALHA_INFRAESTRUTURA_DETENTORA` | Falha interna do PSP do pagador | Os dois | Sim | Não | Não |
+| `LIMITE_VALOR_TRANSACAO_CONSENTIMENTO_EXCEDIDO` | Acima do valor máximo do cliente | Agendar | Sim | Não | Não |
+| `DETALHE_TENTATIVA_INVALIDO` | Nova tentativa diferente da original | Agendar | Não | Sim | Não |
+| `VALOR_INVALIDO` | Valor não serve para o consentimento | Agendar | Não | Não | Não |
+| `PAGAMENTO_DIVERGENTE_CONSENTIMENTO` | Dados diferentes dos do consentimento | Agendar | Não | Não | Não |
+| `DETALHE_PAGAMENTO_INVALIDO` | `paymentReference` ou outro detalhe errado | Agendar | Não | Não | Não |
+| `CONSENTIMENTO_INVALIDO` | Consentimento encerrado | Os dois | Não se aplica | Não | Não |
+| `CONSENTIMENTO_REVOGADO` | Consentimento revogado depois de agendar | Antes do dia | Não se aplica | Não | Não |
+| `TITULARIDADE_INCONSISTENTE` | Conta não é mais do CPF ou CNPJ do consentimento | Dia | Não se aplica | Não | Não |
+| `LIMITE_TENTATIVAS_EXCEDIDO` | Acabaram as tentativas | Agendar | Não se aplica | Não | Não |
+| `FORA_PRAZO_PERMITIDO` | Fora do prazo ou da validade | Agendar | Não se aplica | Não | Não |
+
+"Tentar no mesmo dia" é repetir o **mesmo** pedido na segunda janela. Um pedido recusado ao agendar pode ser corrigido e criado de novo, dentro do prazo de 2 a 10 dias.
+
+O `POST` também pode devolver `PARAMETRO_NAO_INFORMADO`, `PARAMETRO_INVALIDO`, `ERRO_IDEMPOTENCIA` e `CONSENTIMENTO_PENDENTE_AUTORIZACAO`. O `/retry` pode devolver `NAO_PERMITIDO`.
+
+São só das Transferências Inteligentes: `LIMITE_PERIODO_VALOR_EXCEDIDO`, `LIMITE_PERIODO_QUANTIDADE_EXCEDIDO` e `LIMITE_VALOR_TOTAL_CONSENTIMENTO_EXCEDIDO`.
+
+`PERMISSAO_INSUFICIENTE` está na tabela oficial de tentativas, mas, na especificação, só aparece na **edição do consentimento**.
+
+## Códigos que mudam de sentido
+
+| Código | Em uma mensagem | Em outra |
+|---|---|---|
+| `AM02` | `pain.014`: acima do máximo do cliente | `pacs.002`: acima do limite da conta que recebe |
+| `AM09` | `pain.014`: diferente do valor fixo | `pacs.002`: devolução maior que o pagamento |
+| `AC06` | `pain.014`: conta do **pagador** | `pacs.002`: conta do **recebedor** |
+| `CH16` | `camt.029`: `txid` não confere | `pain.012`: conteúdo incorreto em geral |
+| `MD01` | `pain.012`: recorrência não existe | `pacs.002`: facilitador de saque não existe |
+| `CCLD` | `camt.055`: motivo do cancelamento | `pain.012`: status da recorrência |
+
+## Fontes
+
+- Catálogo do SPI 5.13.2, tabelas de domínios.
+- Manual de Padrões 2.11.0, Anexo IV, seção 3.3.5, para o efeito na cobrança.
+- API Pagamentos Automáticos 2.2.1: especificação e [página de tentativas](https://openfinancebrasil.atlassian.net/wiki/spaces/OF/pages/2114126015). A coluna "Quando" é leitura nossa dessas fontes.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/como-atualizar.md" bytes=7125 sha256=4582787524473e52a5d34eda75b1e4b0cd1a5710ddcd5779538546b8629b4dec codificacao=texto quebra_final=sim
+---
+titulo: Como atualizar a documentação
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Como atualizar a documentação
+
+**Usado em:** [01-autorizacao/README.md](../01-autorizacao/README.md), [01-autorizacao/direto-jornada-01.md](../01-autorizacao/direto-jornada-01.md), [01-autorizacao/direto-jornada-02.md](../01-autorizacao/direto-jornada-02.md), [01-autorizacao/direto-jornada-03.md](../01-autorizacao/direto-jornada-03.md), [01-autorizacao/direto-jornada-04.md](../01-autorizacao/direto-jornada-04.md), [01-autorizacao/indireto.md](../01-autorizacao/indireto.md), [01-autorizacao/open-finance.md](../01-autorizacao/open-finance.md), [02-gestao-autorizacao/README.md](../02-gestao-autorizacao/README.md), [02-gestao-autorizacao/direto.md](../02-gestao-autorizacao/direto.md), [02-gestao-autorizacao/indireto.md](../02-gestao-autorizacao/indireto.md), [02-gestao-autorizacao/open-finance.md](../02-gestao-autorizacao/open-finance.md), [03-agendamento/README.md](../03-agendamento/README.md), [03-agendamento/direto.md](../03-agendamento/direto.md), [03-agendamento/indireto.md](../03-agendamento/indireto.md), [03-agendamento/open-finance.md](../03-agendamento/open-finance.md), [04-gestao-agendamento/README.md](../04-gestao-agendamento/README.md), [04-gestao-agendamento/direto.md](../04-gestao-agendamento/direto.md), [04-gestao-agendamento/indireto.md](../04-gestao-agendamento/indireto.md), [04-gestao-agendamento/open-finance.md](../04-gestao-agendamento/open-finance.md), [05-efetivacao/README.md](../05-efetivacao/README.md), [05-efetivacao/devolucao-e-med.md](../05-efetivacao/devolucao-e-med.md), [05-efetivacao/direto.md](../05-efetivacao/direto.md), [05-efetivacao/indireto.md](../05-efetivacao/indireto.md) e [05-efetivacao/open-finance.md](../05-efetivacao/open-finance.md).
+
+Passo a passo comum a todos os documentos. Cada documento de fluxo traz, na seção 17, o que é só dele: as mudanças já anunciadas e as seções a rever conforme a fonte.
+
+## Quando revisar
+
+- Quando chegar a data de `revisar_ate`, no topo do documento.
+- Quando o BCB publicar um novo book do SPI, uma norma ou um manual.
+- Antes de usar em implementação, se a última conferência tiver mais de 30 dias. Esse prazo é uma convenção deste projeto.
+
+Para saber se algo mudou, sem baixar nada, use a [verificação rápida](../../normas/README.md#1-verificação-rápida) das normas. As próximas datas estão na [agenda de mudanças](../../normas/README.md#agenda-de-mudanças).
+
+**Publicado não é o mesmo que valendo.** Até a data de início, a versão atual continua certa. A novidade entra só em "Mudanças já anunciadas", na seção 17.
+
+## Saiu um novo book do SPI
+
+1. Baixe o pacote `spi.x.yy.n.zip` na [página do BCB](https://www.bcb.gov.br/estabilidadefinanceira/comunicacaodados). Guarde o zip em `docs/01-todos-books-spi/compactados` e o conteúdo em uma nova pasta `docs/01-todos-books-spi/vx.yy.n`. Mantenha os books antigos.
+2. Leia as notas de versão e a planilha da pasta `notasVersaoDiff`, se houver.
+3. Veja quais formatos mudaram. Na pasta `docs/01-todos-books-spi`, troque `vx.yy.n` pela versão nova e `v5.13.2` pela que está em `catalogo_spi`:
+
+   ```bash
+   diff -rq v5.13.2/xsd vx.yy.n/xsd
+   ```
+
+4. Compare as planilhas das mensagens listadas na seção 17 de cada documento: campos, obrigatoriedade, tamanhos, regras e códigos. **O passo 3 não basta:** regra e descrição de código podem mudar só na planilha.
+5. Confira a data de **produção no SPI**. Até lá, só anote a novidade em "Mudanças já anunciadas".
+6. Na data de produção, atualize primeiro as referências comuns e depois os documentos de fluxo.
+7. Para cada código novo da `pain.014`, defina se ele recusa a cobrança ou só a tentativa. Essa resposta está no **Manual de Padrões**, Anexo IV, 3.3.5, e não no book.
+
+## Saiu uma nova norma ou manual
+
+1. Atualize a cópia e o resumo em `docs/00-normas-gerais-vigentes`, pelo [passo a passo de lá](../../normas/README.md#2-atualizar-um-item-que-mudou).
+2. Se for uma instrução normativa nova, veja se ela **altera** uma das que usamos, como a 512 e a 513. Leia a redação consolidada, e não só a norma nova.
+3. Confira a data em que começa a valer. Antes dela, só anote em "Mudanças já anunciadas".
+4. Na seção 17 de cada documento, use a tabela "O que rever" para achar as seções afetadas.
+5. Releia a seção 15. A mudança pode resolver uma dúvida ou derrubar uma interpretação nossa.
+6. Se a regra nova contrariar outra fonte, registre em [divergências e lacunas](divergencias-e-lacunas.md).
+7. Se a mudança criar ou alterar uma regra verificável (ID `PXA-*`), registre a decisão em [ADRs do Pix Automático](../../adrs-pixauto/README.md) e rode `python scripts/sincronizar_pixauto.py`.
+
+## Mudou a API do Open Finance
+
+1. Confirme qual versão está **em produção** no [Diretório de Participantes](https://data.directory.openbankingbrasil.org.br/participants). Procure a família `payments-pix-recurring-payments-automatic` e o campo `ApiVersion`. Pode haver mais de uma.
+2. Compare a especificação nova com a usada aqui: endereços, campos, situações e motivos de recusa.
+3. Reveja os documentos `open-finance.md` e a seção 10 dos demais.
+
+## Um desenho mudou
+
+Os desenhos são blocos Mermaid, dentro dos próprios documentos. Não existe mais arquivo `.drawio` nem `.svg`.
+
+1. Edite o bloco `mermaid` na seção 2 do documento em que o desenho aparece. A visão macro e os cenários de participantes são `flowchart`. O caminho das mensagens é `sequenceDiagram`.
+2. Se o cenário mudou, confira também a tabela "Cenários de participantes" e a visão macro, que é o primeiro desenho da seção 2.
+3. No caminho das mensagens, mantenha nas faixas 2 e 4 o cancelamento e a atualização, pela empresa e pelo cliente.
+4. Confira se o bloco renderiza. No GitHub, um bloco com erro aparece como código, e não como desenho.
+5. A legenda de cada desenho (passos, observações e fontes) é uma lista logo abaixo do bloco. Se uma legenda mudar, mude a lista e o texto do documento que a repete.
+
+## Antes de encerrar
+
+- [ ] As referências comuns foram atualizadas antes dos documentos de fluxo.
+- [ ] Todos os documentos que usam a referência alterada foram revistos. Eles estão na linha "Usado em", no topo dela.
+- [ ] Todo campo e código citado existe no book vigente.
+- [ ] As datas dos exemplos foram recalculadas, se a regra de prazo mudou.
+- [ ] Links abrem, e os blocos Mermaid renderizam.
+- [ ] Se a mudança alterou uma regra verificável (`PXA-*`), a decisão está em `docs/ADRsPixauto` e `python scripts/sincronizar_pixauto.py` foi rodado.
+- [ ] As versões nas seções 16 e 17 estão certas.
+- [ ] No topo, `catalogo_spi` e `revisar_ate` estão certos. Use em `revisar_ate` a próxima data de "Mudanças já anunciadas".
+- [ ] `normas_conferidas_em` mudou **só se todas** as fontes do documento foram conferidas.
+
+## Fontes
+
+- Organização deste projeto. Não é regra do BCB.
+- [Normas gerais vigentes](../../normas/README.md), para as páginas oficiais e a agenda.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/comunicacoes-ao-cliente.md" bytes=4582 sha256=5854c9500b02ddd9a3c18def7ee2d1e8d24fba9c9004386f7330ef17bb0e9825 codificacao=texto quebra_final=sim
+---
+titulo: Comunicações ao cliente
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Comunicações ao cliente
+
+**Usado em:** [01-autorizacao/direto-jornada-01.md](../01-autorizacao/direto-jornada-01.md), [01-autorizacao/direto-jornada-02.md](../01-autorizacao/direto-jornada-02.md), [01-autorizacao/open-finance.md](../01-autorizacao/open-finance.md), [02-gestao-autorizacao/direto.md](../02-gestao-autorizacao/direto.md), [02-gestao-autorizacao/open-finance.md](../02-gestao-autorizacao/open-finance.md), [03-agendamento/direto.md](../03-agendamento/direto.md), [03-agendamento/open-finance.md](../03-agendamento/open-finance.md), [04-gestao-agendamento/direto.md](../04-gestao-agendamento/direto.md), [04-gestao-agendamento/open-finance.md](../04-gestao-agendamento/open-finance.md), [05-efetivacao/devolucao-e-med.md](../05-efetivacao/devolucao-e-med.md), [05-efetivacao/direto.md](../05-efetivacao/direto.md) e [05-efetivacao/open-finance.md](../05-efetivacao/open-finance.md). Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+O número do item se refere ao capítulo do Pix Automático nos Requisitos Mínimos para a Experiência do Usuário 7.3 (páginas 100 a 103).
+
+## Regras gerais
+
+- O PSP escolhe **como** avisar: push, e-mail, SMS ou outro (item 57).
+- O nome da empresa é o **nome fantasia**. Sem ele, vale a razão social (item 56).
+- Só o aviso de **agendamento feito** pode ser desligado pelo cliente.
+
+## Ao cliente pagador
+
+Quem avisa é o PSP do pagador.
+
+| Evento | Quando | Conteúdo mínimo | Pode desligar? | Item |
+|---|---|---|---|---|
+| Agendamento feito | Logo após agendar | Que é Pix Automático, empresa, valor e data | **Sim** | 44 |
+| Não agendado, porque o valor difere do fixo ou passa do máximo | Após a recusa | Que o débito não foi agendado. Se passou do máximo, o PSP **pode** sugerir mudar o valor e falar com a empresa | Não | 53 e 58 |
+| Não pago por falta de saldo | Após a primeira janela | O motivo, a nova tentativa no mesmo dia e o **horário** a partir do qual será feita a última | Não | 45 |
+| Não pago por falta de limite | Após a primeira janela | O motivo e a opção de pedir aumento | Não | 47 |
+| Não pago no dia, mas com novas tentativas possíveis | Após a última tentativa do dia | O motivo e as novas tentativas nos próximos dias | Não | 46 |
+| Não pago, sem novas tentativas | Após a última tentativa | Que é preciso pagar por outro meio | Não | 48 |
+| Falha operacional depois do envio da ordem | Só se for na última tentativa | A falha e que é preciso pagar por outro meio | Não | 49 |
+| Pagamento feito | Após pagar. Entre 0h e 6h, de preferência depois das 6h | Que é Pix Automático, data, valor e empresa | Não | 50 |
+| Agendamento cancelado pela empresa | Após o cancelamento, se o cliente já sabia do agendamento | Data, valor e empresa | Não | 51 |
+| Recorrência cancelada pela empresa | Após o cancelamento | Que foi a pedido da empresa, nome dela, objeto (se houver), quais débitos caem, que o do próprio dia segue e que não haverá novos agendamentos | Não | 52 |
+| Autorização que ficou em processamento | Ao sair o resultado | O resultado | Não | 54 |
+| Pedido de autorização excluído (jornada 1) | Após a exclusão | Empresa e motivo | Não | 55 |
+
+### No Open Finance
+
+- O PSP do pagador faz os mesmos avisos de **agendamento e pagamento**.
+- Sobre o **consentimento** (autorização, alteração e cancelamento), quem deve avisar é o PSI, e o cliente não pode desligar. O PSP do pagador só é obrigado a avisar quando muda o valor máximo ou o uso da linha de crédito.
+- Sobre agendamento e pagamento, o PSI pode avisar também, se quiser. Nesse caso, o cliente precisa poder desligar.
+- O PSP do pagador informa todo resultado ao PSI, por webhook.
+
+## À empresa
+
+Quem avisa é o PSP do recebedor, pela API Pix ou pelo arquivo padronizado.
+
+| Evento | Fonte |
+|---|---|
+| Autorização confirmada ou cancelada | Manual de Fluxos, 5.1 |
+| Agendamento feito | Manual de Fluxos, 5.2.1.1, etapa 14 |
+| Agendamento cancelado pelo cliente | Manual de Fluxos, 5.2.3.1, etapa 15 |
+
+No Open Finance, quem avisa a empresa é o PSI. Ele **não pode** dizer que faltou saldo ou limite, nem mostrar o valor máximo do cliente.
+
+## Fontes
+
+- Requisitos Mínimos para a Experiência do Usuário 7.3, capítulo do Pix Automático.
+- Manual de Fluxos 2.1, seções 5.1 e 5.2.
+- [Guia do Pix Automático no Open Finance](https://openfinancebrasil.atlassian.net/wiki/spaces/OF/pages/628457473), seção 2.2.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/debito-automatico.md" bytes=15390 sha256=a33dd8177294a928af6e6c19da787873056e5bdf394e5fbc02fd8218a274cd03 codificacao=texto quebra_final=sim
+---
+titulo: Débito automático
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-01-01
+---
+
+# Débito automático
+
+**Usado em:** [variantes.md](variantes.md), [divergencias-e-lacunas.md](divergencias-e-lacunas.md) e as skills `pix-automatico-comparativo` e `pix-automatico-regras`. Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+O débito automático é a **autorização de débito em conta**: o titular autoriza o credor a lançar, na conta dele, cobranças futuras. Nas normas, ele é tratado pelas resoluções abaixo. **Não está no SPI**: não há mensagem `pain` nem `pacs` para ele, e cada banco executa o lançamento em conta.
+
+**Atenção:** desde 13/10/2025, o débito automático **não é mais livre** para a maioria das empresas. Veja a [regra de convivência](#regra-de-convivência-com-o-pix-automático) antes de usar qualquer seção abaixo.
+
+## Normas que regem
+
+| Norma | Assunto | Vigência |
+|---|---|---|
+| [Resolução CMN 4.790/2020](https://normativos.bcb.gov.br/Lists/Normativos/Attachments/50957/Res_4790_v5_L.pdf) | Contas de depósitos e conta-salário | 01/03/2021, com as alterações abaixo |
+| [Resolução BCB 51/2020](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=51) | Contas de pagamento pré-pagas (desde a Res. BCB 552/2026). Até 30/06/2027, depósitos e conta-salário ficam na 4.790 | Publicada no DOU de 17/12/2020 |
+| Resolução CMN 5.251/2025 e Resolução BCB 505/2025 | Incluem o art. 2º-A (convivência com o Pix Automático) | 13/10/2025 |
+| Resolução CMN 5.278/2025 e Resolução BCB 544/2025 | Prazo de adequação para tributos, convênios de serviços públicos e planos de saúde | 24/12/2025 |
+| Resolução BCB 552/2026 | Res. BCB 51 passa a tratar de contas de pagamento pré-pagas | 03/03/2026 |
+| Resolução CMN 5.299/2026 | Diretrizes da Lei 15.252/2025. Art. 6º revoga a 4.790 | 04/05/2026; revogação em 01/07/2027 |
+| Resolução BCB 565/2026 | Reescreve a Res. BCB 51 como "Dispõe sobre o débito automático", com depósitos, pré-pagas e conta-salário | 01/07/2027 |
+| Resolução BCB 631/2026 | Prazo de adequação das contas pré-pagas para 01/01/2028 | 17/12/2026 |
+
+A **Resolução BCB 587/2026** não altera o débito automático. Ela trata do Pix Automático (ver [tipos de conta](tipos-de-conta.md)).
+
+## Linha do tempo
+
+| Data | O que acontece |
+|---|---|
+| 01/03/2021 | 4.790 em vigor |
+| 13/10/2025 | Art. 2º-A: recebedor PJ ou entidade não autorizada → **só Pix Automático** |
+| 01/01/2026 | Prazo para adequar contratos e autorizações vigentes ao art. 2º-A |
+| 03/03/2026 | Res. BCB 552: Res. BCB 51 passa a cobrir contas pré-pagas |
+| **01/01/2027** | Fim da exceção de tributos, convênios de serviços públicos e planos de saúde em **contas de depósito** |
+| 01/07/2027 | 4.790 revogada (Res. CMN 5.299, art. 6º). Res. BCB 565 em vigor, com regras novas para débito automático |
+| **01/01/2028** | Fim da exceção de tributos, convênios de serviços públicos e planos de saúde em **contas pré-pagas** |
+
+## Regra de convivência com o Pix Automático
+
+Texto do **art. 2º-A**, incluído na 4.790 pela Res. CMN 5.251 e na Res. BCB 51 pela Res. BCB 505 (em vigor desde 13/10/2025):
+
+> A autorização e o cancelamento de autorização de débitos nas contas [...] que tenham como usuário final recebedor dos recursos referentes à autorização de débito **pessoa jurídica ou entidade não autorizada a funcionar pelo Banco Central do Brasil** devem observar, **exclusivamente**, a regulamentação específica que disciplina o Pix Automático.
+
+| Situação | Regra aplicável | Fonte |
+|---|---|---|
+| Recebedor PJ, sem ser instituição autorizada pelo BCB | **Só Pix Automático** | 4.790, art. 2º-A (e Res. BCB 51, art. 2º-A) |
+| Recebedor entidade não autorizada pelo BCB | **Só Pix Automático** | Idem |
+| Banco do pagador é também o recebedor (mesma instituição) | Débito automático, pela norma própria | 4.790, art. 2º-A, § 1º; Res. BCB 51, art. 2º-A, § 1º |
+| Recebedor é instituição autorizada pelo BCB, de outra instituição | **Ver lacuna L15**: a leitura do texto não é unânime | 4.790, art. 2º-A |
+| Recebedor pessoa natural | Não se enquadra no caput literalmente; débito automático, pela norma própria | Leitura literal do caput. **A confirmar** |
+
+**Lacuna L15.** A expressão "pessoa jurídica ou entidade não autorizada a funcionar pelo Banco Central do Brasil" admite duas leituras: (a) "não autorizada" qualifica só "entidade", e então toda PJ fica no Pix Automático, inclusive instituições autorizadas; (b) "não autorizada" qualifica as duas, e então instituições autorizadas ficam de fora. Registrada em [divergências e lacunas](divergencias-e-lacunas.md). Até a confirmação com o BCB, não se afirma um lado.
+
+### Adequação dos contratos
+
+| Tipo de conta | Prazo para adequar contratos vigentes | Fonte |
+|---|---|---|
+| Qualquer tipo, exceto as exceções abaixo | 01/01/2026 | 4.790, art. 2º-A, § 2º (Res. CMN 5.251) |
+| Tributos, convênios de serviços públicos e planos de saúde, em **contas de depósito** | 01/01/2027 | Res. CMN 5.278/2025, que dá nova redação ao § 2º |
+| Tributos, convênios de serviços públicos e planos de saúde, em **contas pré-pagas** | 01/01/2028 | Res. BCB 631/2026, que dá nova redação ao § 2º do art. 2º-A da Res. BCB 51 |
+
+**Lacuna L16.** Em 01/07/2027, a 4.790 é revogada, e a exceção de contas de depósito passa a estar só no texto da Res. BCB 51 (de 565), cujo prazo era 2028. Não se sabe se o prazo de 01/01/2027 continua valendo para as contas de depósito. Registrada em [divergências e lacunas](divergencias-e-lacunas.md).
+
+**Lacuna L17.** A Res. BCB 565 não menciona o art. 2º-A na redação que entra em vigor em 01/07/2027. Não se sabe se a regra de exclusividade do Pix Automático continua na Res. BCB 51 a partir dessa data. Registrada em [divergências e lacunas](divergencias-e-lacunas.md).
+
+## Regras vigentes até 30/06/2027 (Resolução CMN 4.790)
+
+Válidas para contas de depósito e conta-salário. A pré-paga segue a Res. BCB 51, com o mesmo conteúdo, a partir de 03/03/2026.
+
+### Autorização
+
+| Regra | Fonte |
+|---|---|
+| Débito em conta exige autorização prévia do titular | Art. 3º, caput |
+| A autorização deve ter finalidade específica, discriminar a conta, ser escrita ou eletrônica e ter prazo (pode ser indeterminado) | Art. 3º, § 2º |
+| A autorização pode especificar datas dos débitos | Art. 3º, § 3º |
+| Mais de uma conta só se a autorização for feita pelo cliente na instituição depositária, com ordem de precedência | Art. 3º, § 4º |
+| Pode ser formalizada na depositária ou pela destinatária | Art. 3º, § 1º |
+| Crédito (operações de crédito e arrendamento mercantil financeiro): autorização individualizada por contrato, com manifestação sobre limite de crédito e sobre obrigação vencida, inclusive parcial | Art. 4º, I e II |
+| Crédito: a opção deve constar de forma destacada no contrato, com livre escolha | Art. 4º, § 2º |
+| Vedado débito que gere adiantamento a depositante | Art. 4º, § 1º |
+
+### Autorização pela instituição destinatária
+
+| Regra | Prazo | Fonte |
+|---|---|---|
+| Comunicação eletrônica entre destinatária e depositária | Com 10 dias de antecedência da data do débito | Art. 5º, I |
+| Crédito: a comunicação deve informar a natureza e as opções definidas pelo cliente | — | Art. 5º, II |
+| Depositária comunica ao titular e à destinatária o acatamento | 2 dias úteis | Art. 5º, III |
+
+### Cancelamento
+
+| Regra | Prazo | Fonte |
+|---|---|---|
+| O titular tem direito de cancelar a autorização | — | Art. 6º |
+| Cancelamento pode ser pedido na depositária ou pela destinatária | — | Art. 6º, parágrafo único |
+| Destinatária encaminha a requisição à depositária | 2 dias úteis do recebimento | Art. 7º, I |
+| Comunicação eletrônica, com antecedência mínima para efetivar | 1 dia útil | Art. 7º, II |
+| Depositária comunica o acatamento ao titular e à destinatária | 2 dias úteis | Art. 8º |
+| Crédito: cancelamento só pelo titular, pela destinatária | — | Art. 9º |
+| Crédito: pode ser feito na depositária se o cliente declarar que não reconhece a autorização | — | Art. 9º, parágrafo único |
+| Encerrar todas as contas da autorização, sem substituta, equivale a cancelar | — | Art. 10 |
+
+### Controles e informações
+
+| Regra | Fonte |
+|---|---|
+| Depositária deve confirmar a identidade do titular e a autenticidade da autorização e do cancelamento | Art. 11 |
+| Quando a autorização vem pela destinatária, esses controles são dela, inclusive no mesmo conglomerado | Art. 11, parágrafo único |
+| Não se aplicam os arts. 5º, 7º e 9º entre instituições do mesmo conglomerado prudencial ou cooperativa | Art. 11-A |
+| Depositária informa ao titular, sob consulta: as autorizações vigentes e os débitos dos próximos 2 dias úteis | Art. 12, I e II |
+| Para PF, empresário individual, ME e EPP, essas informações vão em extrato ou seção específica | Art. 12, § 2º |
+| Guarda dos documentos por 5 anos, a partir do fim da autorização | Art. 13 |
+
+### Redutor de juros em crédito
+
+Em contratos de crédito e arrendamento, pode haver cláusula que dá **redutor na taxa de juros** para quem paga por débito em conta, e **retira** esse redutor se o titular cancelar sem indicar outra autorização. O contrato deve informar as taxas e o CET em cada hipótese. Fonte: art. 14.
+
+## Regras a partir de 01/07/2027 (Resolução BCB 565, que reescreve a Res. BCB 51)
+
+Válidas para contas de depósito, pré-pagas e conta-salário. Na data, a 4.790 deixa de valer.
+
+### Autorização
+
+| Regra | Fonte |
+|---|---|
+| Débito exige **autorização prévia e expressa** do titular | Res. BCB 51, art. 3º, caput (redação da 565) |
+| Pode ser formalizada na depositária ou pela destinatária | Art. 3º, § 1º |
+| Mais de uma conta só nos casos de autorização na depositária ou de crédito | Art. 3º, § 4º |
+| Crédito: **termo específico**, individualizado por contrato, com data do débito, conta e ordem de precedência, prazo de validade | Art. 4º, I a IV |
+| Crédito: manifestações do titular sobre limite de crédito, obrigação vencida e **débito em data diferente**, se o débito não se realizar na data | Art. 4º, V |
+| O termo é de livre escolha do titular, inclusive quanto às contas | Art. 4º, § 2º |
+| Admite débito em conta não discriminada, por aditamento do termo | Art. 4º, § 3º |
+| A opção cobre principal e encargos normais (juros e atualização monetária) | Art. 4º, § 4º |
+| Em obrigação vencida: pode haver encargos de inadimplemento (multa e juros de mora) | Art. 4º, § 5º |
+| **Vedados débitos simultâneos** em uma ou mais contas, mesmo de valores parciais, na ordem de precedência | Art. 4º, § 6º |
+| Vedado débito que gere adiantamento a depositante | Art. 4º, § 1º |
+
+### Recusa pela depositária
+
+| Regra | Prazo | Fonte |
+|---|---|---|
+| Depositária só pode recusar a autorização com **justificativa fundamentada, clara e objetiva**, comunicada à destinatária | 2 dias úteis do recebimento | Art. 5º, § 3º |
+
+### Cancelamento
+
+| Regra | Fonte |
+|---|---|
+| Direito de cancelar, **com exceção dos casos previstos na regulamentação vigente** | Art. 6º |
+| Cancelamento pode ser feito na depositária ou pela destinatária, observado o art. 9º | Art. 6º, parágrafo único |
+| Crédito: cancelamento pelo titular, por meio da destinatária | Art. 9º |
+| Depositária comunica o acatamento | 2 dias úteis | Art. 8º |
+| Procedimento de cancelamento pela destinatária | — | Art. 7º (texto a conferir na redação consolidada) |
+
+### Informações ao titular
+
+| Regra | Fonte |
+|---|---|
+| Além das informações do art. 12 atual, para crédito: dados que identifiquem o contrato e a parcela, e o montante a ser lançado, com 2 dias úteis de antecedência, especificando encargos, multas e juros | Art. 12, III |
+| Essas informações também vão em **comunicado a cada débito** efetivado | Art. 12, § 3º |
+| A destinatária também informa o tomador de crédito | Art. 12, § 4º |
+
+### Custos entre instituições
+
+| Regra | Fonte |
+|---|---|
+| Ressarcimento entre instituições limitado ao custo **direta e comprovadamente incorrido** | Art. 14-A |
+| Esse ressarcimento **não pode ser repassado** ao cliente ou usuário | Art. 14-A, parágrafo único |
+
+## Regras que não mudam
+
+| Regra | Fonte |
+|---|---|
+| Redutor de juros em contrato de crédito, com exclusão no cancelamento sem substituta | 4.790, art. 14, passa para a Res. BCB 565, art. 13-A |
+
+## Interpretações e cuidados
+
+| Tipo | Tema | Como tratamos |
+|---|---|---|
+| Interpretação | Recebedor PF: fica fora do art. 2º-A por leitura literal | Tratar como débito automático, com ressalva "a confirmar" |
+| Dúvida | Alcance de "PJ ou entidade não autorizada" (L15) | Não afirmar um lado; INDETERMINADO na validação |
+| Dúvida | Prazo de contas de depósito depois de 01/07/2027 (L16) | Registrar como lacuna |
+| Dúvida | Permanência do art. 2º-A na Res. BCB 51 a partir de 01/07/2027 (L17) | Registrar como lacuna |
+| Cuidado | Fontes de imprensa relatam **cobrança em duplicidade** na migração, quando o cliente tem autorização antiga e uma nova no Pix Automático | Não é regra normativa. Usar só como alerta de operação |
+| Cuidado | Fontes de imprensa afirmam que a empresa deve interromper o débito antigo ao migrar | Não é regra normativa literal. Usar só como alerta de operação |
+
+## Fontes
+
+- [Resolução CMN 4.790/2020, versão consolidada v5](https://normativos.bcb.gov.br/Lists/Normativos/Attachments/50957/Res_4790_v5_L.pdf) (leitura integral do PDF).
+- Textos das demais normas, em [Resolução BCB 51/2020](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=51), [Resolução CMN 5.251](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5251), [Resolução BCB 505](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=505), [Resolução CMN 5.278](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5278), [Resolução BCB 544](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=544), [Resolução BCB 552](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=552), [Resolução CMN 5.299](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20CMN&numero=5299), [Resolução BCB 565](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=565), [Resolução BCB 631](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=631) e [Resolução BCB 587](https://www.bcb.gov.br/estabilidadefinanceira/exibenormativo?tipo=Resolu%C3%A7%C3%A3o%20BCB&numero=587), pela API de normativos do BCB, conferidos em 20/12/2026.
+- Fontes de imprensa e de bancos citadas em "Cuidados": apenas contexto, não regra.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/divergencias-e-lacunas.md" bytes=9122 sha256=45552281bdb90140c81d5af0ddb9ce26a61210295a19b39eda20a35ba345eab9 codificacao=texto quebra_final=sim
+---
+titulo: Divergências e lacunas
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Divergências e lacunas
+
+**Usado em:** [01-autorizacao/open-finance.md](../01-autorizacao/open-finance.md), [02-gestao-autorizacao/open-finance.md](../02-gestao-autorizacao/open-finance.md), [03-agendamento/direto.md](../03-agendamento/direto.md), [03-agendamento/indireto.md](../03-agendamento/indireto.md), [03-agendamento/open-finance.md](../03-agendamento/open-finance.md), [04-gestao-agendamento/open-finance.md](../04-gestao-agendamento/open-finance.md), [05-efetivacao/direto.md](../05-efetivacao/direto.md) e [05-efetivacao/open-finance.md](../05-efetivacao/open-finance.md). Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+## Ordem de confiança das fontes
+
+1. Regulamentos e instruções normativas, na redação vigente.
+2. Manuais vigentes do BCB.
+3. Catálogo do SPI 5.13.2, para campos e códigos.
+4. Normas, guias e API do Open Finance, para essa variante.
+5. Guia de implementação e FAQ do BCB, de 2025.
+6. Notas do NotebookLM, só como pista.
+
+Quando duas fontes discordam, vale a de cima.
+
+## Divergências
+
+| # | Tema | O que cada fonte diz | Adotado |
+|---|---|---|---|
+| D1 | De quando contar os 7 dias da `NTAG` | IN 513, art. 7º, § 6º: da **data de liquidação prevista** na instrução original. Catálogo, `DTNT`: do **vencimento** | IN 513. Só muda o resultado quando o vencimento foi empurrado para o próximo dia útil |
+| D2 | Cliente cancelar uma `NTAG` | IN 513, art. 8º, I: o PSP deve cancelar uma ordem agendada se o cliente pedir até 23h59 da véspera, sem exceção. Manual de Padrões, Anexo IV, 3.3.7: o cliente não pode cancelar uma `NTAG`. A API do Open Finance 2.2.1 diz o mesmo para as novas tentativas | Em aberto. Pela ordem das fontes valeria a IN, mas o manual é mais específico. **Confirmar com o BCB** |
+| D3 | CNPJ da empresa na `pain.013` | Catálogo, regra do campo: só CNPJ, com 14 caracteres. Os XMLs de exemplo trazem 11 dígitos | A regra do campo |
+| D4 | Horário do E2E na `pain.013` | Catálogo, regra do campo: data agendada e 15:00 UTC. Os XMLs de exemplo trazem 15:59 | A regra do campo |
+| D5 | Código para empresa divergente | Guia de 2025: `AB10`. Catálogo 5.13.2: `CRNC` | `CRNC` |
+| D6 | Requisito da empresa | Notas do NotebookLM: CNPJ ativo. Regulamento do Pix, art. 11-T, § 1º: ativo há **6 meses** e sem indícios de fraude | Regulamento |
+| D7 | Novas tentativas na periodicidade semanal | Pix: 7 dias, sem alcançar o próximo ciclo. Open Finance: 5 dias, na página oficial de tentativas da API 2.2.1 | Cada regra na sua variante |
+| D8 | Código `DTED` e `FCD2` por atraso | Catálogo e Manual de Padrões: recusam a cobrança inteira. IN 513, art. 6º, § 2º: permite nova instrução | Compatíveis: cria-se outra **cobrança**, com novo `txid` |
+| D9 | Data que não existe no mês | Pix: o contrato define a data, e o ciclo começa no dia **anterior** existente. Open Finance, API 2.2.1: o PSI usa o dia **seguinte** | Cada regra na sua variante |
+| D10 | E2E da nova tentativa em outro dia, no Open Finance | Página de tentativas: a regra pede novo E2E, mas o exemplo de falta de saldo diz que o mesmo pode ser usado. API 2.2.1: `endToEndId` é obrigatório no `/retry`, e leva a data | Sempre novo |
+| D11 | Guia do Open Finance x API 2.2.1 | Guia, escrito para a 2.1: `MANU` e nova tentativa por `POST /pix/recurring-payments`. API 2.2.1: `AUTO` e `POST .../retry` | API 2.2.1 |
+| D12 | `CONSENTIMENTO_REVOGADO` | Páginas de situações e de tentativas: motivo de recusa após a revogação. Especificação 2.2.1: o código não está na lista | O PSI aceita os dois e trata como `CONSENTIMENTO_INVALIDO` |
+| D13 | Falha operacional do PSP pagador no Pix Automático: `pacs.004` com `BE08`, ou `pacs.008` com `REFU` | Catálogo 5.13.2, planilha `PACS004`: `BE08` vale para a falha operacional do PSP pagador, devolvida por `pacs.004`. Manual do DICT 8.5, seção 17.1: falha operacional, devolvida por `pacs.004`. Seção 17.3: erro em ordem de Pix Automático, motivo `pix_automatico`, reembolso por `pacs.008` com `REFU`. A 17.1 não exclui o Pix Automático de forma expressa | Em aberto. A documentação mostra os dois caminhos e não escolhe. Confirmar com o BCB qual deles vale para erro do PSP pagador em ordem de Pix Automático |
+
+Outras divergências, sobre material de 2025, estão em 06-divergencias.md (`docs/02-pix-automatico-notebookLM/06-divergencias.md`).
+
+## Lacunas
+
+| # | Tema | Situação | Como tratamos |
+|---|---|---|---|
+| L1 | Conversa entre indireto e liquidante | Definida em contrato (Regulamento do SPI, art. 7º, § 2º) | Mostramos o que precisa ser trocado, sem inventar formato |
+| L2 | Telas internas e atendimento | Não achamos regra do BCB para elas | "A definir pelo PSP" |
+| L3 | Retenção por fraude nas janelas do Pix Automático | **Resolvida em 20/12/2026.** O Manual de Tempos 7.0, seção 2, traz os prazos de 30 e 60 minutos, o aviso ao cliente e a opção de cancelamento. Aplicar ao Pix Automático é interpretação nossa, e o efeito sobre o fim da janela segue em aberto | Ver [efetivação, seção 15](../05-efetivacao/direto.md#15-interpretações-e-dúvidas-em-aberto) |
+| L4 | Versão da API do Open Finance em produção | **Resolvida em 20/12/2026.** No [Diretório de Participantes](https://data.directory.openbankingbrasil.org.br/participants), 72 instituições têm a API: 70 na 2.2.1 e 3 na 2.2.0 (uma tem as duas). A 2.2.1 foi publicada em 08/09/2026 e adiada em 15/09. A publicação foi retomada em 07/10 | Usar a 2.2.1. Conferir de novo a cada revisão |
+| L5 | `pain.014` que não chega em 2 horas | O Manual de Tempos não traz prazo de espera nem o que fazer | Ver [agendamento, seção 15](../03-agendamento/direto.md#15-interpretações-e-dúvidas-em-aberto) |
+| L6 | Número máximo de `RIFL` | Não há. O limite é o horário, 21h | Definir um controle interno |
+| L7 | Código para `RIFL` depois das 21h ou `NTAG` depois das 23h59 da véspera | O Catálogo não traz um código próprio | Ver [agendamento, seção 15](../03-agendamento/direto.md#15-interpretações-e-dúvidas-em-aberto) |
+| L8 | `NTAG` recusada conta entre as 3? | As fontes não dizem | Ver [agendamento, seção 15](../03-agendamento/direto.md#15-interpretações-e-dúvidas-em-aberto) |
+| L9 | Agendamento entre indiretos com o mesmo liquidante | O Manual de Fluxos, seção 3.4, só trata do pagamento | Ver [indireto, seção 15](../03-agendamento/indireto.md#15-interpretações-e-dúvidas-em-aberto) |
+| L10 | Falhas entre o indireto e o liquidante | As normas não tratam | Recomendação nossa em [indireto, seção 12](../03-agendamento/indireto.md#12-erros-e-novas-tentativas) |
+| L11 | Códigos da API para segunda cobrança no ciclo e para nova tentativa não permitida | A API 2.2.1 não indica | O PSI barra antes. Ver [Open Finance, seção 15](../03-agendamento/open-finance.md#15-interpretações-e-dúvidas-em-aberto) |
+| L12 | Prazo para o PSP do recebedor concluir uma solicitação `pix_automatico` no DICT | Só há o indicador de 48 horas, no percentil 95 (Manual de Tempos 7.0, 4.2.1.9) | Ver [devolução e MED, seção 15](../05-efetivacao/devolucao-e-med.md#15-interpretações-e-dúvidas-em-aberto) |
+| L13 | A `pacs.008` com `REFU` e os limites de valor | A IN 512 exclui as devoluções do capítulo XI. A `REFU` é um reembolso entre PSPs | Fora dos limites do cliente. Confirmar com o BCB |
+| L14 | MED com o mesmo PSP para o cliente e para a empresa | As fontes não tratam | O PSP devolve e se ressarce nos próprios livros |
+| L15 | Alcance de "pessoa jurídica ou entidade não autorizada a funcionar pelo BCB" no art. 2º-A da 4.790 e da Res. BCB 51. Uma leitura põe toda PJ no Pix Automático, inclusive instituições autorizadas. A outra deixa instituições autorizadas fora | O texto não resolve a ambiguidade | Não afirmar um lado. Ver [débito automático](debito-automatico.md), regra de convivência. Validação: INDETERMINADO |
+| L16 | Prazo de 01/01/2027 para tributos, convênios e planos de saúde em **contas de depósito** depois de 01/07/2027, quando a 4.790 é revogada e a exceção passa à Res. BCB 51 (565), cujo prazo é 01/01/2028 | Res. CMN 5.278 e Res. CMN 5.299 não tratam do tema. Res. BCB 631 mexe só nas pré-pagas | Registrar como lacuna. Confirmar com o BCB antes de 01/01/2027 |
+| L17 | Permanência do art. 2º-A (exclusividade do Pix Automático) na Res. BCB 51 a partir de 01/07/2027. O texto da Res. BCB 565 não o reproduz | Redação consolidada da 565 não lida na íntegra | Registrar como lacuna. Confirmar com o BCB |
+| L18 | Correspondência entre as **jornadas 3 e 4** deste material e as alíneas c e d do art. 11-Q, § 1º, VII, do Regulamento do Pix. A Res. BCB 587 (art. 11-S, § 3º) diz que essas alíneas não se aplicam à conta-salário | O texto da 587 não diz a correspondência, e o Regulamento consolidado não foi lido aqui | Registrar como lacuna. Confirmar no Regulamento do Pix antes de publicar a regra da conta-salário |
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/identificadores.md" bytes=4494 sha256=744aaa21d7fd74eb90e148599461c0ca8a5c508dc32fa2e1925b692d62f77881 codificacao=texto quebra_final=sim
+---
+titulo: Identificadores
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Identificadores
+
+**Usado em:** [01-autorizacao/direto-jornada-01.md](../01-autorizacao/direto-jornada-01.md), [01-autorizacao/open-finance.md](../01-autorizacao/open-finance.md), [02-gestao-autorizacao/direto.md](../02-gestao-autorizacao/direto.md), [03-agendamento/direto.md](../03-agendamento/direto.md) e [03-agendamento/indireto.md](../03-agendamento/indireto.md). Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+Todos diferenciam maiúsculas de minúsculas.
+
+## Resumo
+
+| Identificador | Nome no Catálogo | Identifica | Tamanho | Quem gera | Vale por |
+|---|---|---|---|---|---|
+| `idRec` | `idRecorrencia` | A autorização | 29 | PSP do recebedor ou PSI | Toda a autorização |
+| `idSolicRec` | `idSolicitacaoRecorrencia` | O pedido de autorização (jornada 1) | 29 | PSP do recebedor | Uma `pain.009` |
+| `txid` | `idConciliacaoRecebedor` | A **cobrança** | 26 a 35 | Recebedor ou PSP dele | A cobrança e todas as tentativas dela |
+| `EndToEndId` (E2E) | `idFimAFim` | O **pagamento** | 32 | PSP do recebedor ou PSI | Uma tentativa |
+| Cancelamento de agendamento | `idCancelamentoAgendamento` | O pedido de cancelamento | 29 | Quem envia a `camt.055` | Uma `camt.055` |
+| Cancelamento de autorização | `idInformacaoCancelamento` | O cancelamento | 29 | Quem envia a `pain.011` | Uma `pain.011` |
+| Status da autorização | `idInformacaoStatus` | A resposta | 29 | Quem envia a `pain.012` | Uma `pain.012` |
+| Mensagem | `idMensagem` | A mensagem | 32 | Participante direto | Uma mensagem |
+
+## Formatos
+
+| Identificador | Formato | Exemplo |
+|---|---|---|
+| `idRecorrencia` | `R` ou `C` + `R` ou `N` + ISPB (8) + `yyyyMMdd` + 11 caracteres | `RR2222222220270110abcde123456` |
+| `idSolicitacaoRecorrencia` | `SC` + ISPB (8) + `yyyyMMdd` + 11 caracteres | `SC2222222220270110abcde123456` |
+| `idConciliacaoRecebedor` | 26 a 35 letras e números, sem símbolos | `CONTRATO87435ciclo202705x1` |
+| `idFimAFim` | `E` + ISPB (8) + `yyyyMMddHHmm` em UTC + 11 caracteres | `E22222222202705171500abcde123456` |
+| `idCancelamentoAgendamento` | `CA` + ISPB (8) + `yyyyMMdd` + 11 caracteres | `CA1111111120270517abcde123456` |
+| `idInformacaoCancelamento` | `IC` + ISPB (8) + `yyyyMMdd` + 11 caracteres | `IC1111111120270517abcde123456` |
+| `idInformacaoStatus` | `IS` + ISPB (8) + `yyyyMMdd` + 11 caracteres | `IS1111111120270110abcde123456` |
+| `idMensagem` | `M` + ISPB (8) + 23 caracteres | `M22222222abcdefghij0123456789abc` |
+
+Nos exemplos, `11111111` é o PSP do pagador, e `22222222`, o do recebedor.
+
+### O que dizem as duas primeiras letras do `idRecorrencia`
+
+| Início | Criada por | Permite nova tentativa após o vencimento? |
+|---|---|---|
+| `RR` | Pix | Sim |
+| `RN` | Pix | Não |
+| `CR` | Open Finance | Sim |
+| `CN` | Open Finance | Não |
+
+## `txid` e `EndToEndId` no agendamento
+
+- O **`txid`** responde "qual conta está sendo cobrada?". Ele nasce com a cobrança e não muda.
+- O **`EndToEndId`** responde "qual pagamento é este?". Cada `pain.013` tem o seu, repetido na `pacs.008`.
+
+| | `AGND` | `RIFL` | `NTAG` |
+|---|---|---|---|
+| `txid` | Novo | O mesmo | O mesmo |
+| `EndToEndId` | Novo | Novo | Novo |
+| Data dentro do `EndToEndId` | Data prevista do pagamento | O mesmo dia | A nova data |
+
+**O horário do E2E é fixo.** No Pix Automático, use a data agendada com **15:00 UTC**, que é meio-dia em Brasília. O SPI aceita 12 horas de diferença para mais ou para menos, e isso cobre o dia inteiro.
+
+**Quando o E2E pode ser usado de novo?**
+
+| Situação | Pode repetir? |
+|---|---|
+| A ordem ainda não foi ao SPI (faltou saldo ou limite) | Sim, no mesmo dia |
+| A ordem foi ao SPI e falhou | **Não.** É preciso uma nova `pain.013` (`RIFL`) |
+| Nova data (`NTAG`) | Não |
+
+## Evitar duplicidade
+
+O Catálogo define qual identificador usar para reconhecer uma mensagem repetida:
+
+| Mensagem | Chave |
+|---|---|
+| `pain.013` e `pacs.008` | `idFimAFim` |
+| `pain.014` e `pacs.002` | `idFimAFimOriginal` |
+| `pain.009` | `idSolicitacaoRecorrencia` |
+| `pain.011` | `idInformacaoCancelamento` |
+| `pain.012` | `idInformacaoStatus` |
+| `camt.055` | `idCancelamentoAgendamento` |
+
+## Fontes
+
+- Catálogo do SPI 5.13.2, regras de campo de cada mensagem.
+- Catálogo de Serviços do SFN, Volume VI, seção de idempotência.
+- Manual de Fluxos 2.1, seção 5.2.2.1.
+- Manual de Padrões 2.11.0, Anexo IV, seções 4.3.2 e 4.3.3.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/limites.md" bytes=3105 sha256=7a91171b65771aa8a81f3a6360f2b2e6170e2ef0e2d11b0e080006b590800166 codificacao=texto quebra_final=sim
+---
+titulo: Limites
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Limites
+
+**Usado em:** [01-autorizacao/direto-jornada-01.md](../01-autorizacao/direto-jornada-01.md), [02-gestao-autorizacao/direto.md](../02-gestao-autorizacao/direto.md), [02-gestao-autorizacao/open-finance.md](../02-gestao-autorizacao/open-finance.md), [03-agendamento/direto.md](../03-agendamento/direto.md), [03-agendamento/open-finance.md](../03-agendamento/open-finance.md), [04-gestao-agendamento/direto.md](../04-gestao-agendamento/direto.md), [04-gestao-agendamento/open-finance.md](../04-gestao-agendamento/open-finance.md) e [05-efetivacao/direto.md](../05-efetivacao/direto.md). Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+## Limites de valor
+
+| Limite | Quem define | Vale para | Quando é verificado | Se passar |
+|---|---|---|---|---|
+| **Valor máximo** | Cliente, se quiser | Cada cobrança de uma autorização de valor variável | No **agendamento** | `pain.014` com `AM02`. No Open Finance, `LIMITE_VALOR_TRANSACAO_CONSENTIMENTO_EXCEDIDO` |
+| **Piso do valor máximo** | Empresa, se quiser | O menor valor máximo que o cliente pode definir | Quando o cliente define o valor máximo | O app não aceita o valor |
+| **Limite diário do Pix Automático** | PSP do pagador | A soma do dia, por conta | Na **efetivação** | Não paga. Avisa e tenta entre 18h e 21h |
+
+### Valor máximo
+
+- Começa **desligado**. O cliente pode ligar, mudar ou desligar a qualquer momento.
+- A mudança vale só para **agendamentos futuros**.
+- Não se aplica à `RIFL`, nem ao pagamento imediato da jornada 3.
+
+### Limite diário
+
+- É obrigatório para pagador **pessoa física**, com base no perfil de risco e no comportamento dele.
+- É independente dos outros limites do Pix.
+- Vale o limite do dia em que o pagamento é **feito**, e não o do agendamento.
+- O cliente pede aumento ou redução pelo app. A redução é imediata, e o aumento é respondido em até 8 horas.
+
+## Limites de quantidade
+
+| Limite | Valor | Se passar | Fonte |
+|---|---|---|---|
+| Cobranças por ciclo | 1, sem contar `RIFL` e `NTAG` | Recusa do agendamento | Manual de Padrões, Anexo IV, 4.3.1 |
+| Datas de `NTAG` | 3, em 7 dias corridos | `QUNT` ou `DTNT` | IN 513, art. 7º, §§ 6º e 7º |
+| Datas de nova tentativa no Open Finance | 3, em 7 dias corridos, ou 5 se for semanal | `LIMITE_TENTATIVAS_EXCEDIDO` ou `FORA_PRAZO_PERMITIDO` | Tentativas, API 2.2.1 |
+| Reenvios `RIFL` no dia | A norma **não define um número**. O limite é o horário: 21h | Não aceita mais | IN 513, art. 7º, § 14 |
+| Tentativas do PSP do pagador no dia, antes de a ordem ir ao SPI | Mínimo de 2, se a primeira falhar. Sem máximo, até as 21h | | IN 513, art. 7º, § 3º |
+| Cobranças em uma `pain.013` | 500 | | Catálogo, `pain.013` |
+
+## Fontes
+
+- IN BCB 512/2024, arts. 9º a 12.
+- IN BCB 513/2024, arts. 6º e 7º.
+- Requisitos Mínimos para a Experiência do Usuário 7.3, capítulo do Pix Automático, itens 3, 28 a 31 e 37 a 39.
+- Catálogo do SPI 5.13.2, `pain.009`, `pain.013` e `pain.014`.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/mensagens-e-campos.md" bytes=13644 sha256=33adafa2fcc8a014b7657c33ac9715f4145a447d008cc4fb041c202d3f082cb2 codificacao=texto quebra_final=sim
+---
+titulo: Mensagens e campos
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Mensagens e campos
+
+**Usado em:** [01-autorizacao/direto-jornada-01.md](../01-autorizacao/direto-jornada-01.md), [01-autorizacao/direto-jornada-02.md](../01-autorizacao/direto-jornada-02.md), [01-autorizacao/direto-jornada-03.md](../01-autorizacao/direto-jornada-03.md), [01-autorizacao/direto-jornada-04.md](../01-autorizacao/direto-jornada-04.md), [01-autorizacao/indireto.md](../01-autorizacao/indireto.md), [02-gestao-autorizacao/direto.md](../02-gestao-autorizacao/direto.md), [02-gestao-autorizacao/indireto.md](../02-gestao-autorizacao/indireto.md), [03-agendamento/direto.md](../03-agendamento/direto.md), [03-agendamento/indireto.md](../03-agendamento/indireto.md), [03-agendamento/open-finance.md](../03-agendamento/open-finance.md), [04-gestao-agendamento/direto.md](../04-gestao-agendamento/direto.md), [04-gestao-agendamento/indireto.md](../04-gestao-agendamento/indireto.md), [05-efetivacao/devolucao-e-med.md](../05-efetivacao/devolucao-e-med.md), [05-efetivacao/direto.md](../05-efetivacao/direto.md), [05-efetivacao/indireto.md](../05-efetivacao/indireto.md) e [05-efetivacao/open-finance.md](../05-efetivacao/open-finance.md). Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+Resumo das regras do Catálogo do SPI 5.13.2. A planilha completa de cada mensagem está em docs/01-todos-books-spi/v5.13.2/xlsx (`docs/01-todos-books-spi/v5.13.2/xlsx`), e os XMLs de exemplo, em exemplos (`docs/01-todos-books-spi/v5.13.2/exemplos`).
+
+## Mapa das mensagens
+
+| Mensagem | Para que serve | De → para | Resposta | Canal |
+|---|---|---|---|---|
+| `pain.009` | Pedir a autorização (jornada 1) | Recebedor → pagador | `pain.012` | Primário |
+| `pain.012` | Confirmar, recusar ou responder | Os dois sentidos | Depende do caso | Primário |
+| `pain.011` | Cancelar a autorização ou o pedido | Os dois sentidos | `pain.012` | Primário |
+| `pain.013` | Enviar a cobrança para agendar | Recebedor → pagador | `pain.014` | Secundário |
+| `pain.014` | Aceitar ou recusar o agendamento | Pagador → recebedor | Não há | Secundário |
+| `camt.055` | Cancelar um agendamento | Os dois sentidos | `camt.029` | Primário |
+| `camt.029` | Responder ao cancelamento | Quem recebeu a `camt.055` | Não há | Primário |
+| `pacs.008` | Ordem de pagamento | Pagador → SPI → recebedor | `pacs.002` | Secundário |
+| `pacs.002` | Aceite, recusa ou liquidação | Recebedor → SPI → os dois | Não há | Secundário |
+| `pacs.004` | Devolver um pagamento já liquidado (MED: golpe, ou falha operacional) | Recebedor → SPI → pagador | `pacs.002` | Primário |
+| `trck.002` | Informar pagamento feito fora do SPI | PSP ou liquidante → BCB | `camt.025` | Secundário |
+
+## Regras que valem para todas
+
+- **Datas com hora** vão em UTC. **Datas sem hora** seguem o horário de Brasília.
+- **CPF** tem 11 dígitos e **CNPJ** tem 14 caracteres, que podem ser **letras ou números**. Sem pontos ou traços.
+- **Valor:** em `BRL`, com 2 casas decimais e ponto.
+- **Campos de participante do usuário:** levam o ISPB do PSP **onde está a conta**, seja ele direto ou indireto.
+- **Devedor:** só é preenchido se for diferente do pagador. Nesse caso, nome e CPF ou CNPJ são obrigatórios.
+
+## `pain.013`: instrução de pagamento
+
+| Campo | Tag | Obrigatório? | Regra |
+|---|---|---|---|
+| `idMensagem` | `MsgId` | Sim | Único. Ver [identificadores](identificadores.md) |
+| `dataHoraCriacaoParaEmissao` | `CreDtTm` | Sim | UTC |
+| `quantidadeTransacoes` | `NbOfTxs` | Sim | De 1 a **500** |
+| `iniciadorDoAgendamento` | `InitgPty` | Sim | 14 zeros |
+| `idConciliacaoRecebedor` | `PmtInfId` | Sim | `txid`, de 26 a 35 caracteres |
+| `metodoDePagamento` | `PmtMtd` | Sim | `TRF` |
+| `dataHoraRecebimentoPeloParticipanteDoUsuarioRecebedor` | `ReqdExctnDt` | **Só em `AGND`** | Quando o PSP recebeu a cobrança da empresa. Em `RIFL` e `NTAG`, não preencher |
+| `dataDeVencimento` | `XpryDt` | Sim | Vencimento **da cobrança**, em Brasília |
+| `cpfCnpjUsuarioPagador` | `Dbtr` | Sim | Igual ao da autorização |
+| `participanteDoUsuarioPagador` | `DbtrAgt` | Sim | ISPB do PSP do pagador |
+| `nomeDevedor`, `cpfCnpjDevedor` | `UltmtDbtr` | Só se diferente do pagador | Igual ao da autorização |
+| `idFimAFim` | `EndToEndId` | Sim | Leva a **data agendada** e 15:00 UTC |
+| `prioridadePagamento` | `InstrPrty` | Sim | `NORM` |
+| `tipoPrioridadePagamento` | `SvcLvl` | Sim | `PAGAGD` |
+| `formaDeIniciacao` | `LclInstrm` | Sim | `AUTO` |
+| `valor` | `InstdAmt` | Sim | Igual ao da `pacs.008` |
+| `participanteTarifado` | `ChrgBr` | Sim | `SLEV` |
+| `idRecorrencia` | `MndtId` | Sim | O da `pain.012` original |
+| `participanteDoUsuarioRecebedor` | `CdtrAgt` | Sim | ISPB do PSP do recebedor |
+| `cpfCnpjUsuarioRecebedor` | `Cdtr` | Sim | Só CNPJ |
+| `contaUsuarioRecebedor`, `agenciaUsuarioRecebedor`, `tipoContaUsuarioRecebedor` | `CdtrAcct` | Conta e tipo, sim. Agência, se houver | Ver [tipos de conta](tipos-de-conta.md) |
+| `finalidadeDoAgendamento` | `Purp` | Sim | `AGND`, `RIFL` ou `NTAG` |
+| `tributo` | `Tax` | Não | Split tributário |
+| `informacoesEntreUsuarios` | `Ustrd` | Se a empresa informar | Até 140 caracteres. O cliente vê como "Descrição" |
+
+## `pain.014`: resposta ao agendamento
+
+| Campo | Tag | Obrigatório? | Regra |
+|---|---|---|---|
+| `idMensagemOriginal` | `OrgnlMsgId` | Sim | **32 zeros**, e não o ID da `pain.013` |
+| `tipoMensagemOriginal` | `OrgnlMsgNmId` | Sim | 8 zeros |
+| `idConciliacaoRecebedorOriginal` | `OrgnlPmtInfId` | Sim | `txid` da `pain.013` |
+| `idFimAFimOriginal` | `OrgnlEndToEndId` | Sim | E2E da `pain.013`. É o que liga a resposta ao pedido |
+| `situacaoDoAgendamento` | `TxSts` | Sim | `ACSP` (aceito) ou `RJCT` (recusado) |
+| `codigoDeErro` | `Rsn` | Só na recusa | Ver [códigos](codigos-de-erro.md#pain014-recusa-do-agendamento) |
+| `dataHoraAceitacaoOuRejeicaoDoAgendamento` | `DbtrDcsnDtTm` | Sim | UTC |
+| `participanteDoUsuarioRecebedor`, `cpfCnpjUsuarioRecebedor` | `CdtrAgt`, `Cdtr` | Sim | Os da `pain.013` |
+
+## `camt.055`: cancelamento de agendamento
+
+| Campo | Regra |
+|---|---|
+| `participanteSolicitanteDoCancelamento` | PSP do lado que teve a iniciativa |
+| `participanteDestinatarioDoCancelamento` | PSP do outro lado |
+| `idCancelamentoAgendamento` | Começa com `CA` |
+| `idConciliacaoRecebedorOriginal`, `idFimAFimOriginal` | Os da `pain.013` |
+| `cpfCnpjUsuarioSolicitanteDoCancelamento` | De quem iniciou: cliente, empresa ou PSP |
+| `motivoDoCancelamento` | Ver [códigos](codigos-de-erro.md#camt055-motivo-do-cancelamento) |
+| `tipoSolicitacaoOuInformacao` | `DHIP`: o PSP do pagador **informa**. `DHSR`: o PSP do recebedor **solicita** |
+| `dataHoraDaSolicitacaoOuInformacao` | UTC |
+
+## `camt.029`: resposta ao cancelamento
+
+| Campo | Regra |
+|---|---|
+| `participanteAtualizaSolicitacaoDoCancelamento`, `participanteRecebeAtualizacaoDoCancelamento` | Os da `camt.055`, **invertidos** |
+| `statusDaSolicitacao` | `INFO` |
+| `idCancelamentoAgendamentoOriginal`, `idConciliacaoRecebedorOriginal`, `idFimAFimOriginal` | Os da `camt.055` |
+| `statusDoCancelamento` | `ACCR` (aceito) ou `RJCR` (recusado) |
+| `codigoDeRejeicaoDoCancelamento` | Só com `RJCR` |
+| `tipoAceitacaoOuRejeicao` | `DHAC` (aceite) ou `DHRC` (recusa) |
+
+## `pain.009`: pedido de autorização
+
+| Campo | Obrigatório? | Regra |
+|---|---|---|
+| `idRecorrencia`, `idSolicitacaoRecorrencia` | Sim | Ver [identificadores](identificadores.md) |
+| `tipoRecorrencia` | Sim | `RCUR` |
+| `tipoFrequencia` | Sim | `WEEK`, `MNTH`, `QURT`, `MIAN` ou `YEAR` |
+| `dataInicialRecorrencia` | Sim | Abre o primeiro ciclo |
+| `dataFinalRecorrencia` | Só se houver prazo | Sem prazo, não preencher |
+| `indicadorObrigatorio` | Sim | `false` |
+| `valor` | Só se for fixo | Maior que zero |
+| `pisoValorMaximo` | Não | Menor valor máximo que o cliente pode definir. Proibido com valor fixo |
+| `IndicadorPisoValorMaximo` | Só com o piso | `true` |
+| `nomeUsuarioRecebedor`, `cpfCnpjUsuarioRecebedor` | Sim | Dados do CNPJ na Receita Federal |
+| `contaUsuarioPagador`, `cpfCnpjUsuarioPagador` | Sim | Conta que será debitada |
+| `numeroContrato` | Sim | Até 35 caracteres |
+| `descricao` | Não | Até 35 caracteres. É o objeto do pagamento |
+| `tipoSituacaoDaRecorrencia` e `dataHoraTipoSituacaoDaRecorrencia` | Sim | 3 vezes, nesta ordem: `CRTN`, `CRAT` e `EXPR` |
+
+## `pain.012`: resposta da autorização
+
+Repete os dados da recorrência e acrescenta:
+
+| Campo | Obrigatório? | Regra |
+|---|---|---|
+| `participanteEmissor` | Sim | ISPB do participante **direto** que envia |
+| `status` | Sim | `true` ou `false` |
+| `motivoRejeicao` | Só com `false` | Ver [códigos](codigos-de-erro.md#pain012-recusa-da-autorização) |
+| `idInformacaoStatus` | Sim | Começa com `IS` |
+| `idSolicitacaoOriginal` | Quando responde a outra mensagem | ID da `pain.009`, da `pain.011` ou da `pain.012` com `CFDB` |
+| `statusRecorrencia` | Só com `true` | `PDNG`, `CFDB` ou `CCLD` |
+| `codMunIBGE` | Sim | Município do pagador. `0000000` se não souber. Serve para achar os **feriados locais** |
+| `tipoSituacaoDaRecorrencia` | Sim | `CRTN`, `UPDT` e `AUT1` a `AUT4`, conforme a jornada |
+
+## `pain.011`: cancelamento da autorização
+
+| Campo | Regra |
+|---|---|
+| `participanteEmissor` | ISPB do participante **direto** que envia |
+| `cpfCnpjSolicitanteCancelamento` | De quem pediu |
+| `motivoCancelamento` | Ver [códigos](codigos-de-erro.md#pain011-motivo-do-cancelamento) |
+| `idRecorrencia` | O original |
+| `idInformacaoCancelamento` | Começa com `IC` |
+| `tipoSituacaoDaRecorrencia` | 2 vezes, nesta ordem: `CRTN` e `CLTN` |
+
+## `pacs.008`: o que é próprio do Pix Automático
+
+| Campo | Regra |
+|---|---|
+| `formaDeIniciacao` | `AUTO` |
+| `finalidadeDaTransacao` | `IPAY`. **Não** repita `AGND`, `RIFL` ou `NTAG` |
+| `prioridadePagamento` e `tipoPrioridadePagamento` | `NORM` e `PAGAGD` |
+| `idFimAFim`, `valor` e dados do recebedor | Iguais aos da `pain.013` |
+| `idConciliacaoRecebedor` | `txid` da `pain.013`. Com PSI, **não preencher** |
+| `cnpjIniciadorPagamento` | Obrigatório só com PSI |
+| `dataHoraRecebimentoPeloParticipanteDoUsuarioPagador` | Quando chegou a `pain.013` ou o pedido do PSI |
+| `idContaTransacional` | Chave Pix. Com `AUTO`, **não preencher** |
+
+A mesma `pacs.008` é usada com a finalidade `REFU` quando o PSP do recebedor reembolsa o do pagador, no MED do Pix Automático.
+
+## `pacs.004`: devolução de pagamento liquidado
+
+A `pacs.004` devolve um pagamento que já foi liquidado. No Pix Automático, ela aparece no **golpe** (motivo `FR01`).
+Na **cobrança indevida** por erro do PSP do pagador, o reembolso é feito por `pacs.008` com `REFU`, e não por `pacs.004`
+(ver a seção 17.3 do manual do DICT e a D13). Pela regra do catálogo, a `pacs.004` é sempre primária.
+
+| Campo | Regra |
+|---|---|
+| `idOperacao` (`RtrId`) | 32 caracteres: `D`, ISPB do agente que gerou (8), `yyyyMMddHHmm` em UTC (12, com tolerância de 12 horas) e sequencial (11). Único, nunca repetido. É a chave de idempotência |
+| `idFimAFim` (`OrgnlEndToEndId`) | Obrigatório. É o E2E da `pacs.008` original |
+| `valor` (`RtrdIntrBkSttlmAmt`) | Moeda `BRL` obrigatória. Até 18 dígitos, com 2 casas decimais |
+| `codigoDevolucao` (`Code`) | Obrigatório. Domínio da tabela abaixo |
+| `motivoDevolucao` (`AdditionalInformation`) | Opcional, texto livre de até 105 caracteres |
+| `informacoesEntreUsuarios` (`Unstructured`) | Até 140 caracteres. Obrigatório quando o debitado acrescenta texto descritivo |
+| `participanteDoUsuarioPagador` (`DbtrAgt`) | ISPB de 8 caracteres do PSP onde fica a conta debitada |
+| `participanteDoUsuarioRecebedor` (`CdtrAgt`) | ISPB de 8 caracteres do PSP onde fica a conta creditada |
+| `quantidadeTransacoes` (`NbOfTxs`) | Mínimo 1 |
+| `metodoLiquidacao` (`SttlmMtd`) | `CLRG` |
+| `prioridadePagamento` (`SttlmPrty`) | `HIGH`, quando o recebedor pede devolução imediata. `NORM`, quando a devolução é postergada, ou atrasada por prevenção a fraude |
+| `participanteTarifado` (`ChrgBr`) | `SLEV` |
+| `dataHoraCriacaoParaEmissao` (`CreDtTm`) | Em UTC |
+
+**Códigos de devolução** (domínio do catálogo; só estes dois aparecem no Pix Automático):
+
+| Código | Nome no catálogo | Quando usar |
+|---|---|---|
+| `BE08` | BankError | Falha operacional. O catálogo manda usar quando o PSP do pagador pede por falha operacional dele, ou quando o recebedor devolve por falha nos próprios sistemas. Ver a D13 |
+| `FR01` | Fraud | Fundada suspeita de fraude. Iniciada pelo PSP do recebedor no MED, ou pelo PSP do pagador com esse motivo. No Pix Automático, é o caso do golpe |
+
+Os códigos `MD06` (devolução pedida pelo recebedor) e `SL02` (Pix Saque e Pix Troco) estão no catálogo, mas não se aplicam ao Pix Automático.
+
+**Idempotência:** a chave é `IdOperacao`. A mesma operação reenviada recebe a mesma resposta. Identificador repetido
+com conteúdo diferente gera erro. Na devolução, a janela é de 24 horas.
+
+## Fontes
+
+- Catálogo do SPI 5.13.2, uma planilha por mensagem. Para a `pacs.004`, a planilha `PACS004.xlsx` (aba de campos e aba de domínios), com o XSD `pacs.004.spi.1.5`.
+- Manual Operacional do DICT 8.5, seções 17.1 (falha operacional) e 17.3 (Pix Automático).
+- Catálogo de Serviços do SFN: canal de cada mensagem e idempotência.
+- Catálogo de Serviços do SFN 5.13, Volume VI.
+- Manual de Fluxos 2.1, seções 3.1 e 5.
+- Manual de Padrões 2.11.0, Anexo IV, seção 2.3.9, e Anexo V.
+- IN BCB 513/2024, art. 5º, § 10, e art. 7º, §§ 17 e 18.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/prazos.md" bytes=6517 sha256=b92c5aac281692c74248588069a5480e5e16588ad2362703b4037b5db2d33657 codificacao=texto quebra_final=sim
+---
+titulo: Prazos
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Prazos
+
+**Usado em:** [01-autorizacao/direto-jornada-01.md](../01-autorizacao/direto-jornada-01.md), [01-autorizacao/direto-jornada-02.md](../01-autorizacao/direto-jornada-02.md), [01-autorizacao/direto-jornada-03.md](../01-autorizacao/direto-jornada-03.md), [01-autorizacao/direto-jornada-04.md](../01-autorizacao/direto-jornada-04.md), [02-gestao-autorizacao/direto.md](../02-gestao-autorizacao/direto.md), [02-gestao-autorizacao/open-finance.md](../02-gestao-autorizacao/open-finance.md), [03-agendamento/direto.md](../03-agendamento/direto.md), [03-agendamento/indireto.md](../03-agendamento/indireto.md), [03-agendamento/open-finance.md](../03-agendamento/open-finance.md), [04-gestao-agendamento/README.md](../04-gestao-agendamento/README.md), [04-gestao-agendamento/direto.md](../04-gestao-agendamento/direto.md), [04-gestao-agendamento/open-finance.md](../04-gestao-agendamento/open-finance.md), [05-efetivacao/devolucao-e-med.md](../05-efetivacao/devolucao-e-med.md), [05-efetivacao/direto.md](../05-efetivacao/direto.md) e [05-efetivacao/open-finance.md](../05-efetivacao/open-finance.md). Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+Horários de Brasília. Dias são corridos, salvo indicação.
+
+## Autorização
+
+| Evento | Prazo | Se estourar | Fonte |
+|---|---|---|---|
+| Cliente responder ao pedido da jornada 1 | Até 30 dias, ou menos se a empresa definir | O pedido expira | IN 513, art. 3º |
+| PSP do pagador confirmar que recebeu a `pain.009` | 1 minuto | O PSP do recebedor cancela o pedido (`NRES`) | Manual de Tempos, 3.1 |
+| PSP do recebedor responder à autorização | 1 hora | O cliente é avisado de que não deu certo | Manual de Tempos, 3.2 |
+| Responder ao cancelamento (`pain.011`) | 12 horas | Vale como cancelado | Manual de Tempos, 3.3 |
+
+## Agendamento
+
+| Evento | Prazo | Se estourar | Fonte |
+|---|---|---|---|
+| Enviar a primeira cobrança (`AGND`) | De **10 a 2 dias** antes da data prevista | `FCD1` se cedo demais, `FCD2` se tarde demais | IN 513, art. 5º, § 1º |
+| Enviar com atraso, por problema da empresa | Até 2 dias antes da **nova** data, sem alcançar o próximo ciclo e sem encargos | `FCD2` ou `DTED` | IN 513, art. 5º, § 2º |
+| PSP do pagador agendar | **2 horas** após receber a `pain.013` | A norma não diz | IN 513, art. 6º |
+| Reenviar uma cobrança recusada | Até 2 dias antes da data prevista | `FCD2` | IN 513, art. 6º, § 2º |
+| Enviar `RIFL` | Até as **21h** do dia previsto | O PSP do pagador não aceita mais | IN 513, art. 7º, § 14 |
+| Enviar `NTAG` | Até **23h59 da véspera** da nova data | A norma não traz código próprio | IN 513, art. 7º, § 9º |
+| Período das `NTAG` | Até **7 dias** após a data prevista, em no máximo 3 datas, sem alcançar o próximo ciclo | `DTNT` ou `QUNT` | IN 513, art. 7º, §§ 6º e 7º |
+
+### No Open Finance
+
+Os 10 a 2 dias e as 2 horas são iguais. Muda o que segue:
+
+| Evento | Prazo | Se estourar | Fonte |
+|---|---|---|---|
+| PSI enviar novo E2E para a segunda janela do mesmo dia | Até as **12h** | Não há segunda tentativa no dia | Tentativas, API 2.2.1 |
+| PSI enviar nova tentativa para outro dia | Até **23h59 da véspera** | `FORA_PRAZO_PERMITIDO` | Tentativas, API 2.2.1 |
+| Período das novas tentativas | Até **7 dias**, ou **5 se for semanal**, em no máximo 3 datas, sem alcançar o próximo ciclo | `FORA_PRAZO_PERMITIDO` ou `LIMITE_TENTATIVAS_EXCEDIDO` | Tentativas, API 2.2.1 |
+
+## Gestão do agendamento
+
+| Evento | Prazo | Se estourar | Fonte |
+|---|---|---|---|
+| Cliente cancelar um agendamento | Até **23h59** da véspera | O pagamento segue | IN 513, art. 8º, I |
+| Pedido da empresa chegar ao PSP do pagador | Até **22h** da véspera | Recusa com `FBRD` | IN 513, art. 8º, II |
+| Responder à `camt.055` | 12 horas | Vale como cancelado | Manual de Tempos, 3.4 |
+| Cancelamento da autorização, pelo cliente | Derruba os agendamentos a partir do dia seguinte | O do próprio dia segue | IN 513, art. 9º, § 1º |
+| Cancelamento da recorrência, pela empresa, até 22h | Derruba os agendamentos a partir do dia seguinte | | IN 513, art. 9º, § 2º |
+| O mesmo, entre 22h e 23h59 | Mantém também o do dia seguinte | | IN 513, art. 9º, § 3º |
+
+## Efetivação
+
+| Evento | Prazo | Se estourar | Fonte |
+|---|---|---|---|
+| Primeira janela | 0h às 8h | Avisa o cliente e usa a segunda janela | IN 513, art. 7º |
+| Segunda janela | 18h às 21h | Aviso final ao cliente | IN 513, art. 7º, §§ 1º e 4º |
+| Análise por suspeita de fraude | 30 minutos (dias úteis, 8h às 20h) ou 60 minutos (demais horários) | Aviso ao cliente e opção de cancelamento durante a análise | Manual de Tempos, 2 |
+| Liquidação da ordem no canal secundário | 45 minutos | O SPI rejeita | Manual de Tempos, 1.2 |
+| Liquidação fora do SPI, se agendado | 45 minutos | A transação é rejeitada | Manual de Tempos, 1.3 |
+| Enviar a `trck.002` | 30 dias após a liquidação | | Manual de Tempos, 1.4 |
+| Devolver ao cliente, na cobrança indevida (MED) | 24 horas após o pedido, com recursos próprios | Descumprimento da norma | IN 513, art. 15 |
+| Contestar no MED | 80 dias da transação | O PSP informa que o prazo acabou | Requisitos 7.3, capítulo MED |
+| Iniciar uma devolução no MED | 90 dias da transação original | Não há mais devolução | Regulamento do Pix, art. 41-A, II |
+| Concluir a solicitação no DICT (`pix_automatico`) | 48 horas, no percentil 95 | Indicador de ANS | Manual de Tempos, 4.2.1.9 |
+
+## Limites
+
+| Evento | Prazo | Fonte |
+|---|---|---|
+| Responder ao pedido de aumento do limite do Pix Automático | 8 horas | IN 512, art. 12, § 2º |
+| Aceitar a redução | Imediato | IN 512, art. 11 |
+
+## Como contar a antecedência
+
+A norma conta **dias corridos entre datas**, e não blocos de 24 horas. Exemplo, para pagar em **17/05/2027**:
+
+| | Data |
+|---|---|
+| Primeiro dia para enviar (10 dias antes) | 07/05/2027 |
+| Último dia para enviar (2 dias antes) | 15/05/2027 |
+| Último momento para o cliente cancelar | 16/05/2027, 23h59 |
+| Último momento para a empresa cancelar | 16/05/2027, 22h |
+| Último dia de `NTAG` | 24/05/2027 |
+
+## Fontes
+
+- IN BCB 513/2024, com as redações das IN 614, 634 e 743.
+- IN BCB 512/2024.
+- Manual de Tempos do Pix 7.0.
+- [Página de tentativas](https://openfinancebrasil.atlassian.net/wiki/spaces/OF/pages/2114126015) da API Pagamentos Automáticos 2.2.1.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/tipos-de-conta.md" bytes=3387 sha256=2d5ccf75eebc4f37763df29165e73f90d6f0d98bdd6d75e871af673b778b9841 codificacao=texto quebra_final=sim
+---
+titulo: Tipos de conta
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Tipos de conta
+
+**Usado em:** [01-autorizacao/direto-jornada-01.md](../01-autorizacao/direto-jornada-01.md), [03-agendamento/direto.md](../03-agendamento/direto.md), [03-agendamento/open-finance.md](../03-agendamento/open-finance.md) e [05-efetivacao/direto.md](../05-efetivacao/direto.md). Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+## Quais contas servem
+
+| Código | Conta | Pagador no Pix Automático | Recebedor no Pix Automático |
+|---|---|---|---|
+| `CACC` | Corrente | Sim | Sim |
+| `SVGS` | Poupança | Sim | Sim |
+| `TRAN` | Pagamento | Sim | Sim |
+| `SLRY` | Salário | **Não.** A autorização é recusada com `SA01` | **Não** |
+| `OTHR` | Conta PI do próprio participante | Não se aplica | Não se aplica |
+
+O recebedor precisa ser empresa, com CNPJ ativo há pelo menos 6 meses e sem indícios de fraude.
+
+## Onde a conta aparece em cada mensagem
+
+| Mensagem | Conta do pagador | Conta do recebedor |
+|---|---|---|
+| `pain.009`, `pain.011`, `pain.012` | Número e agência, **sem o tipo** | Não vai. Só CNPJ e PSP |
+| `pain.013` | **Não vai.** Só CPF ou CNPJ e PSP | Número, agência e tipo |
+| `pain.014` | Não vai | Não vai. Só CNPJ e PSP |
+| `pacs.008` | Número, agência e tipo | Número, agência e tipo |
+| `trck.002` | Número, agência e tipo | Número, agência e tipo |
+
+Por isso, o PSP do pagador precisa **guardar a conta da autorização**: ela não volta na cobrança.
+
+## Como preencher
+
+- **Número:** até 20 dígitos, com o dígito verificador. Letra vira `0`.
+- **Agência:** até 4 dígitos, sem o dígito verificador. Só se a conta tiver agência.
+
+## Conta com problema
+
+| Situação da conta do pagador | Na autorização (`pain.012`) | No agendamento (`pain.014`) |
+|---|---|---|
+| Não localizada | `AC01` | Não há código específico |
+| Agência não localizada | `AP03` | Não há código específico |
+| Encerrada | `AC04` | `AC05` |
+| Bloqueada | `AC06` | `AC06` |
+| Conta-salário | `SA01` | Não há código específico |
+
+| Situação da conta do recebedor | Na efetivação (`pacs.002`) |
+|---|---|
+| Inexistente ou inválida | `AC03` |
+| Bloqueada | `AC06` |
+| Encerrada | `AC07` |
+| Tipo errado | `AC14` |
+
+## Mudanças já anunciadas
+
+Vale o que está nas tabelas acima até a data indicada. Antes dela, a versão atual continua certa.
+
+| Data | O que muda | O que rever aqui |
+|---|---|---|
+| 01/07/2027 | Res. BCB 587, art. 3º, f, do Regulamento: a conta-salário passa a poder **pagar** só Pix Automático. Continua **vedado** receber outros Pix, salvo os enviados pelo Tesouro Nacional e as devoluções | Linha `SLRY` da tabela "Quais contas servem" e a linha de conta-salário da tabela "Conta com problema" |
+| 01/07/2027 | Res. BCB 587, art. 11-S, § 3º: as alíneas c e d do art. 11-Q, § 1º, VII, não se aplicam à conta-salário. A equivalência com as jornadas 3 e 4 é a confirmar (lacuna L18) | [Autorização, jornadas 3 e 4](../01-autorizacao/direto-jornada-03.md) |
+
+## Fontes
+
+- Catálogo do SPI 5.13.2: `pain.009`, `pain.011`, `pain.012`, `pain.013`, `pain.014`, `pacs.008`, `pacs.002` e `trck.002`.
+- Regulamento do Pix (Resolução BCB 1/2020), art. 11-T, § 1º.
+- Resolução BCB 587/2026, art. 3º, alínea f, art. 11-S, § 3º, e art. 5º (vigência).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/00-referencias/variantes.md" bytes=6722 sha256=507407fcc54c77db460b547f1adade8cd3b0de06bfc18868bb8169ac7b5bb66c codificacao=texto quebra_final=sim
+---
+titulo: Variantes e cenários
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Variantes e cenários
+
+**Usado em:** [01-autorizacao/direto-jornada-01.md](../01-autorizacao/direto-jornada-01.md), [01-autorizacao/direto-jornada-02.md](../01-autorizacao/direto-jornada-02.md), [01-autorizacao/direto-jornada-03.md](../01-autorizacao/direto-jornada-03.md), [01-autorizacao/direto-jornada-04.md](../01-autorizacao/direto-jornada-04.md), [01-autorizacao/indireto.md](../01-autorizacao/indireto.md), [02-gestao-autorizacao/direto.md](../02-gestao-autorizacao/direto.md), [02-gestao-autorizacao/indireto.md](../02-gestao-autorizacao/indireto.md), [02-gestao-autorizacao/open-finance.md](../02-gestao-autorizacao/open-finance.md), [03-agendamento/direto.md](../03-agendamento/direto.md), [03-agendamento/indireto.md](../03-agendamento/indireto.md), [03-agendamento/open-finance.md](../03-agendamento/open-finance.md), [04-gestao-agendamento/direto.md](../04-gestao-agendamento/direto.md), [04-gestao-agendamento/indireto.md](../04-gestao-agendamento/indireto.md), [04-gestao-agendamento/open-finance.md](../04-gestao-agendamento/open-finance.md), [05-efetivacao/devolucao-e-med.md](../05-efetivacao/devolucao-e-med.md), [05-efetivacao/direto.md](../05-efetivacao/direto.md), [05-efetivacao/indireto.md](../05-efetivacao/indireto.md) e [05-efetivacao/open-finance.md](../05-efetivacao/open-finance.md). Para rever este arquivo, veja [como atualizar](como-atualizar.md).
+
+## As três variantes
+
+| Variante | O que é | Quem fala com o BCB |
+|---|---|---|
+| **Direto** | O PSP tem Conta PI e se conecta ao SPI | O próprio PSP |
+| **Indireto** | O PSP não tem Conta PI. Usa a de um participante direto, o **liquidante** | O liquidante, em nome dele |
+| **Open Finance** | Um iniciador (PSI) pede a autorização e envia as cobranças por API. Ele nunca guarda o dinheiro | O PSP do pagador, só na hora de pagar |
+
+- As variantes se misturam: o pagador pode estar em um PSP direto, e o recebedor, em um indireto.
+- O PSP indireto tem **um só liquidante** por vez.
+- O PSI faz o papel do PSP do recebedor até o pagamento. A API substitui as mensagens `pain` e `camt`.
+
+## Para onde vai o dinheiro
+
+Só a efetivação move dinheiro. O caminho depende de duas perguntas: os clientes são do mesmo PSP? Os PSPs têm o mesmo liquidante?
+
+| Cenário | Caminho do pagamento | Direto | Indireto | Open Finance |
+|---|---|---|---|---|
+| PSPs diferentes, liquidantes diferentes | SPI | Sim | Sim | Sim |
+| PSPs diferentes, mesmo liquidante | Livros do liquidante, fora do SPI | Não existe: cada direto é o próprio liquidante | Sim | Sim |
+| Mesmo PSP, mesmo liquidante | Livros do PSP, fora do SPI | Sim | Sim | Sim |
+| Mesmo PSP, liquidantes diferentes | Não existe | Não | Não | Não |
+
+Também vai por fora do SPI o pagamento entre um indireto e o próprio liquidante dele. Se a ordem for ao SPI nesses casos, ele recusa com `AG12`.
+
+O pagamento feito fora do SPI precisa ser informado ao BCB pela `trck.002`.
+
+## Comparação com o Pix comum
+
+"Pix comum" aqui é o Pix feito pelo próprio cliente, na hora ou agendado.
+
+| Tema | Pix Automático | Pix na hora | Pix Agendado | Débito automático |
+|---|---|---|---|---|
+| Quem começa cada pagamento | A empresa, com base na autorização | O cliente | O cliente | O credor, com base na autorização |
+| Quando o cliente confirma | Uma vez, na autorização | A cada pagamento | Ao agendar | Uma vez, na autorização (prévia e expressa a partir de 01/07/2027) |
+| Mensagens antes do pagamento | `pain.013` e `pain.014` | Nenhuma | Nenhuma | Comunicação eletrônica entre as instituições, fora do SPI (4.790, art. 5º, I) |
+| Usa chave Pix? | Não | Pode usar | Pode usar | Não |
+| Quem recebe | Só empresa (CNPJ) | Qualquer pessoa | Qualquer pessoa | Depende do art. 2º-A, com a lacuna L15 |
+| Janelas de envio | 0h às 8h e 18h às 21h | Na hora | 0h às 8h e 18h às 21h | Sem janela definida nas normas. A data pode vir na autorização (art. 3º, § 3º) |
+| Falta de limite na primeira janela | Avisa e tenta de novo entre 18h e 21h | Não se aplica | Só avisa | Não previsto na 4.790 |
+| Nova tentativa após o vencimento | Sim, se a autorização permitir | Não | Não | Não previsto na 4.790. Débito em data diferente, por opção do titular, só a partir de 01/07/2027 (565, art. 4º, V, c) |
+| Data que não existe no mês | O ciclo começa no dia existente **anterior** | Não se aplica | Paga no **primeiro dia do mês seguinte** | Não previsto |
+| `formaDeIniciacao` | `AUTO` | `QRDN`, `QRES`, `DICT`, `MANU` e outras | As mesmas do Pix na hora | Não se aplica |
+| `tipoPrioridadePagamento` | `PAGAGD` | `PAGPRI` | `PAGAGD` | Não se aplica |
+| Convênio entre os bancos | Não se aplica: as mensagens passam pelo SPI | Não se aplica | Não se aplica | Não há regra de convênio na 4.790 |
+| Quem autoriza e onde | O cliente, no app do PSP do pagador, pelas jornadas da [autorização](../01-autorizacao/README.md) | Não se aplica | Não se aplica | O titular, na depositária ou pela destinatária (4.790, art. 3º, § 1º) |
+| Cancelamento | Pelo cliente, no PSP do pagador. Ver a [gestão da autorização](../02-gestao-autorizacao/README.md) | Não se aplica | Não se aplica | Pelo titular, na depositária ou pela destinatária (4.790, art. 6º). Acatamento em 2 dias úteis (art. 8º) |
+| Base normativa | Regulamento do Pix (Resolução BCB 1/2020) | Regulamento do Pix | Regulamento do Pix | Res. CMN 4.790/2020 (depósitos e conta-salário); Res. BCB 51/2020 (pré-paga). Ver [débito automático](debito-automatico.md) |
+| Vigência | Em operação desde 16/06/2025 | — | — | 4.790 desde 01/03/2021. Revogada em 01/07/2027 (Res. CMN 5.299) |
+
+Em "—", o tema está fora do escopo desta comparação ou não tem dado neste material.
+
+**Débito automático e Pix Automático não são alternativas livres.** Desde 13/10/2025, quando o recebedor é pessoa jurídica ou entidade não autorizada pelo BCB, a autorização segue **exclusivamente** o Pix Automático (4.790, art. 2º-A). A leitura do alcance dessa regra ainda não é unânime (lacuna L15, em [divergências e lacunas](divergencias-e-lacunas.md)).
+
+## Fontes
+
+- Regulamento do Pix (Resolução BCB 1/2020), arts. 11-Q a 11-T e 34.
+- Regulamento do SPI (Resolução BCB 195/2022), art. 7º, § 2º, e art. 14, § 4º.
+- IN BCB 513/2024, arts. 7º, 12 e 13.
+- Catálogo do SPI 5.13.2, `pacs.008`, `pacs.002` (`AG12`) e `trck.002`.
+- IN BCB 32/2020, art. 2º-A.
+- Resolução CMN 4.790/2020, arts. 2º-A a 14, e Resolução BCB 51/2020, art. 2º-A, para o débito automático. Detalhes em [débito automático](debito-automatico.md).
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/01-autorizacao/README.md" bytes=3080 sha256=4a6164ccef2b50a5e2361e3af52feadd783ab16a95edc4f878e3a3ec9e9ac4a6 codificacao=texto quebra_final=sim
+---
+titulo: Autorização
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Autorização
+
+O cliente autoriza a empresa a cobrar por Pix Automático. A autorização é a **recorrência confirmada**: sem ela, nenhum agendamento pode começar.
+
+**Vem antes:** nada. É o primeiro passo. **Vem depois:** o [agendamento](../03-agendamento/README.md) de cada cobrança, e a [gestão da autorização](../02-gestao-autorizacao/README.md), se houver cancelamento ou alteração.
+
+## Qual documento ler
+
+| Se você quer saber sobre | Leia |
+|---|---|
+| A jornada em que o cliente vê o pedido no app | [Jornada 1](direto-jornada-01.md) |
+| A jornada em que o cliente lê um QR Code | [Jornada 2](direto-jornada-02.md) |
+| A jornada em que o cliente paga e autoriza juntos | [Jornada 3](direto-jornada-03.md) |
+| A jornada em que o cliente paga e recebe uma proposta | [Jornada 4](direto-jornada-04.md) |
+| O caso em que há liquidantes no caminho | [Indireto](indireto.md) |
+| O consentimento pela API | [Open Finance](open-finance.md) |
+
+## Comparação das jornadas
+
+| Jornada | Como o cliente chega | Pagamento junto? | Quando a autorização fica pronta | Quando usar |
+|---|---|---|---|---|
+| 1 | Pedido enviado pelo PSP da empresa, no app do cliente | Não | Depois da confirmação do cliente | A empresa quer autorizar antes de qualquer cobrança |
+| 2 | QR Code com os dados da recorrência, lido no app do cliente | Não | Depois da confirmação do cliente | A empresa quer usar um canal fora do Pix, como um site ou uma fatura |
+| 3 | QR Code com a primeira cobrança e a recorrência | Sim | Depois do pagamento liquidado | A empresa quer cobrar já na primeira vez |
+| 4 | QR Code com a cobrança, e a proposta depois do pagamento | Sim | Depois do aceite | A empresa quer a autorização depois do pagamento, sem pressionar o cliente antes |
+| Open Finance | Consentimento criado pela API, confirmado no PSP do cliente | Não | Quando o consentimento fica `AUTHORISED` | A empresa usa um PSI |
+
+## Pontos fortes e limitações
+
+| Jornada | Pontos fortes | Limitações |
+|---|---|---|
+| 1 | Autorização explícita, antes de qualquer cobrança | Depende de o cliente ver o pedido no app |
+| 2 | Funciona fora do ecossistema Pix | O QR Code expira, e a empresa precisa gerar outro |
+| 3 | Já traz a primeira cobrança paga | Se o pagamento falha, a autorização não sai |
+| 4 | O cliente só recebe a proposta depois de pagar | Se recusar, a empresa cobra por outro meio |
+| Open Finance | Consentimento padronizado pela API | Exige um PSI e a API do Open Finance |
+
+## O que é igual em todas
+
+- O cliente confirma no PSP dele, e o PSP do pagador é quem guarda a conta.
+- Prazo de 30 dias para responder, ou menos se a empresa definir.
+- Valor máximo definido pelo cliente, com piso da empresa, se houver.
+- Os mesmos tipos de conta, e as mesmas recusas básicas.
+
+## Para manter atualizado
+
+Veja [como atualizar a documentação](../00-referencias/como-atualizar.md). Cada documento tem a seção 17, com as mudanças anunciadas.
+#@@TANGODOWN FIM
+#@@TANGODOWN ARQUIVO caminho="skills/pix-automatico-regras/assets/documentacao/01-autorizacao/direto-jornada-01.md" bytes=20655 sha256=560159692c87302ebaa22cf146115f16368049a4cb0f62b588492dbb90e0e7f0 codificacao=texto quebra_final=sim
+---
+fluxo: autorizacao
+variante: direto
+subfluxos: [jornada-1]
+normas_conferidas_em: 2026-12-20
+catalogo_spi: 5.13.2
+revisar_ate: 2027-02-01
+---
+
+# Autorização: direto, jornada 1
+
+## 1. Fluxo e variante
+
+A empresa cria a recorrência e o PSP dela envia um pedido (`pain.009`) ao PSP do cliente. O cliente confere os dados e confirma no app dele. O PSP do cliente responde com `pain.012`, e a recorrência fica confirmada. **Nenhum dinheiro se move aqui.**
+
+A jornada 1 começa **fora do ecossistema Pix**: a empresa sai do próprio sistema, e o cliente só vê o pedido depois que o PSP dele o recebe. Nesta variante, os dois PSPs são diretos. Veja [variantes e cenários](../00-referencias/variantes.md).
+
+## 2. Desenho
+
+### Visão macro
+
+O fluxo todo, com PSPs e liquidantes diferentes: quem participa e como a autorização passa pelo BCB. A jornada 1 é a faixa **1** do caminho das mensagens.
+
+```mermaid
+flowchart LR
+    %% Visão macro do Pix Automático entre participantes diretos
+    n0["Empresa"]
+    n1["Claro"]
+    n2["Cliente"]
+    n3["BCB: SPI"]
+    n4["Contas PI"]
+    n5["Conta PI: SANTANDER"]
+    n6["Conta PI: ITAU"]
+    n7["PSP recebedor DIRETO"]
+    n8["PSP pagador DIRETO"]
+    n9["Itau"]
+    n10["Conta do Breno no Itau − R$ 100"]
+    n11["Conta PI do Itau, no BCB − R$ 100"]
+    n12["Conta PI do Santander, no BCB + R$ 100"]
+    n13["Conta da Claro no Santander + R$ 100"]
+    n1 -.-> n2
+    n0 --> n7
+    n7 -->|"6"| n3
+    n3 --> n8
+    n4 --> n3
+    n7 -.-> n5
+    n6 -.-> n8
+    n2 -.-> n9
+    n10 --> n11
+    n11 --> n12
+    n12 --> n13
+```
+
+**Legenda do desenho**
+
+- Pix Automático com participantes diretos PSPs diferentes e liquidantes diferentes: o pagamento passa pelo SPI
+- Breno é uma pessoa física (CPF) que contratou um SERVIÇO da empresa (CNPJ) Claro. Breno precisa pagar mensalmente a Claro pelos serviços prestados e a Claro gostaria de cobrar essa dívida do Breno via Pix Automático
+- BCB (Banco Central do Brasil)
+- Conta PI: outro participante (direto)
+- Conta PI: outro participante (direto)
+- Breno, além de contratar serviços da Claro, tem no Itau sua conta principal para pagamento de contas.
+- O que muda em cada saldo, em um pagamento de R$ 100 (da direita para a esquerda)
+- **Passos do pagamento**
+  1. O Itau bloqueia o valor na conta do Breno e envia a ordem ao SPI (pacs.008).
+  2. O SPI bloqueia o valor na Conta PI do Itau.
+  3. O SPI envia a ordem ao Santander.
+  4. O Santander valida a conta da Claro e envia o aceite ao SPI (pacs.002).
+  5. O SPI transfere da Conta PI do Itau para a do Santander.
+  6. O SPI confirma aos dois. O Santander credita a Claro e o Itau debita o Breno.
+- **Observações**
+  - Quem é o liquidante: cada PSP direto é o próprio liquidante, na própria Conta PI.
+  - Falta saldo na Conta PI do Itau: o SPI rejeita a ordem (AM04), mesmo que o Breno tenha dinheiro.
+  - Aviso ao BCB (trck.002): não precisa, porque o pagamento já passa pelo SPI.
+- *Fontes: Manual de Fluxos do Pix 2.1, seção 3.1.1, Regulamento do Pix (Resolução BCB 1), art. 33, Regulamento do SPI (Resolução BCB 195), arts. 14 e 36. Conferido em 20/12/2026.*
+
+### Caminho das mensagens
+
+```mermaid
+sequenceDiagram
+    %% Caminho das mensagens entre participantes diretos
+    participant P0 as Empresa recebedora (Claro)
+    participant P1 as PSP recebedor DIRETO (Santander)
+    participant P2 as BCB ICOM e SPI
+    participant P3 as PSP pagador DIRETO (Itau)
+    participant P4 as Cliente pagador (Breno)
+    Note over P0: 1. Autorização

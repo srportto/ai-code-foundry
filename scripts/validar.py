@@ -31,7 +31,10 @@ def aviso(msg):
 
 
 def rel(p):
-    return p.relative_to(RAIZ).as_posix()
+    try:
+        return p.relative_to(RAIZ).as_posix()
+    except ValueError:  # fixture de teste fora do repositório
+        return p.as_posix()
 
 
 def ler(p):
@@ -383,6 +386,274 @@ def validar_docs_raiz():
         erro("AGENTS.md excede 16 KiB (o Devin injeta só os primeiros 16384 bytes)")
 
 
+# ---------- Pix Automático: ADRs PXA, cópia embutida, agenda, checklist e documentação ----------
+# Decisão: ADR-PIXAUTO-0001 e ADR-0011. As funções recebem a raiz, para os testes usarem fixtures.
+PXA_AREAS = {"VAR", "AUT", "GAU", "AGD", "GAG", "EFT", "DEV", "LIM", "CTA", "COM", "DEB"}
+PXA_COLUNAS = ["ID", "Regra", "Nível", "Severidade", "Ajustável", "Variante", "Vigência",
+               "Fonte normativa", "Como detectar", "Não é violação", "Explicação"]
+PXA_NIVEL = {"Crítico": ("DEVE", "NÃO DEVE"), "Importante": ("DEVERIA", "NÃO DEVERIA"), "Menor": ("RECOMENDADO",)}
+PXA_VARIANTES = {"direto", "indireto", "open-finance"}
+PXA_ID_RE = re.compile(r"^PXA-([A-Z]{3})-\d{2}$")
+PXA_CITA_RE = re.compile(r"\bPXA-[A-Z]{3}-\d{2}\b")
+PXA_DEF_RE = re.compile(r"^\|\s*`(PXA-[A-Z]{3}-\d{2})`\s*\|", re.M)
+PXA_VIG_RE = [re.compile(r"^desde (\d{4}-\d{2}-\d{2})$"), re.compile(r"^a partir de (\d{4}-\d{2}-\d{2})$"),
+              re.compile(r"^(\d{4}-\d{2}-\d{2}) a (\d{4}-\d{2}-\d{2})$")]
+PXA_INTERPRETACAO_RE = re.compile(r"\b[DL]\d{1,2}\b|interpreta|leitura nossa", re.I)
+DOC_PIX = "docs/01-pix-auto-documentacao-vigente"
+ADRS_PIX = "docs/ADRsPixauto"
+ASSETS_PIX = "skills/pix-automatico-regras/assets"
+
+
+def _ancoras_md(caminho):
+    """Âncoras de um .md, com o mesmo critério do GitHub (títulos repetidos ganham sufixo -1, -2)."""
+    contagem, saida, dentro = {}, set(), False
+    for ln in ler(caminho).split("\n"):
+        if ln.startswith("```"):
+            dentro = not dentro
+            continue
+        if dentro:
+            continue
+        m = re.match(r"^#{1,6}\s+(.*)$", ln)
+        if m:
+            s = re.sub(r"[^\w\s-]", "", re.sub(r"[`*_]", "", m.group(1).strip().lower())).replace(" ", "-")
+            n = contagem.get(s, 0)
+            saida.add(s if n == 0 else f"{s}-{n}")
+            contagem[s] = n + 1
+    return saida
+
+
+def _vigente(vig, ref):
+    """True se a vigência cobre a data de referência; None se a vigência for malformada."""
+    m = PXA_VIG_RE[2].match(vig)
+    if m:
+        return m.group(1) <= ref <= m.group(2)
+    for rx in PXA_VIG_RE[:2]:
+        m = rx.match(vig)
+        if m:
+            return m.group(1) <= ref
+    return None
+
+
+def _iso(dd_mm_aaaa):
+    d, m, a = dd_mm_aaaa.split("/")
+    return f"{a}-{m}-{d}"
+
+
+def _regras_pxa(texto):
+    """Linhas das tabelas com o cabeçalho de anatomia PXA, como lista de (linha_no, celulas)."""
+    linhas = texto.split("\n")
+    cab = "| " + " | ".join(PXA_COLUNAS) + " |"
+    achadas = []
+    i = 0
+    while i < len(linhas):
+        if linhas[i].strip() == cab:
+            i += 2
+            while i < len(linhas) and linhas[i].startswith("|"):
+                achadas.append((i + 1, [c.strip() for c in linhas[i].strip().strip("|").split("|")]))
+                i += 1
+        i += 1
+    return achadas
+
+
+def _ler_adrs_pix(raiz):
+    """(regras, erros_de_forma) das ADRs Pix Automático. Cada regra é dict com 'arquivo', 'linha' e os campos."""
+    regras, erros = [], []
+    for f in sorted((raiz / ADRS_PIX).glob("ADR-PIXAUTO-*.md")):
+        for linha, celulas in _regras_pxa(ler(f)):
+            if len(celulas) != len(PXA_COLUNAS):
+                erros.append(f"{rel(f)}:{linha}: anatomia PXA com {len(celulas)} colunas; esperadas {len(PXA_COLUNAS)}")
+                continue
+            r = dict(zip(PXA_COLUNAS, celulas))
+            r["arquivo"], r["linha"] = f, linha
+            regras.append(r)
+    return regras, erros
+
+
+def checar_pixauto(raiz, copia=True, hoje=None):
+    """Checagens do Pix Automático. Devolve (erros, avisos). `copia=False` pula a comparação com a geração."""
+    from datetime import date
+    erros, avisos = [], []
+    hoje = hoje or date.today().isoformat()
+    adrs_dir = raiz / ADRS_PIX
+    if not adrs_dir.exists():
+        return erros, avisos  # repositório sem o conhecimento Pix Automático
+    readme = adrs_dir / "README.md"
+    fm, _ = frontmatter(ler(readme)) if readme.exists() else (None, "")
+    ref = (fm or {}).get("normas_conferidas_em", "")
+    if not ref:
+        erros.append(f"{ADRS_PIX}/README.md: front matter sem normas_conferidas_em (data de referência)")
+        return erros, avisos
+
+    # 1) regras: anatomia, níveis, ajustável, vigência, fonte, explicação
+    regras, erros_forma = _ler_adrs_pix(raiz)
+    erros += erros_forma
+    vistos = {}
+    for r in regras:
+        id_ = r["ID"]
+        mid = PXA_ID_RE.match(id_)
+        ref_r = f"{rel(r['arquivo'])}:{r['linha']} {id_}"
+        if not mid:
+            erros.append(f"{ref_r}: ID fora do padrão PXA-<AREA>-<NN>")
+            continue
+        if mid.group(1) not in PXA_AREAS:
+            erros.append(f"{ref_r}: área {mid.group(1)} inválida")
+        if id_ in vistos:
+            erros.append(f"{ref_r}: ID repetido (também em {vistos[id_]})")
+        vistos[id_] = rel(r["arquivo"])
+        sev, niv = r["Severidade"], r["Nível"]
+        if sev not in PXA_NIVEL or niv not in PXA_NIVEL[sev]:
+            erros.append(f"{ref_r}: nível '{niv}' incoerente com a severidade '{sev}'")
+        if r["Ajustável"] not in ("sim", "não"):
+            erros.append(f"{ref_r}: Ajustável deve ser 'sim' ou 'não'")
+        variantes = [v.strip() for v in r["Variante"].split(",")]
+        if variantes != ["todas"] and not all(v in PXA_VARIANTES for v in variantes):
+            erros.append(f"{ref_r}: Variante '{r['Variante']}' inválida")
+        if _vigente(r["Vigência"], ref) is None:
+            erros.append(f"{ref_r}: Vigência malformada: '{r['Vigência']}'")
+        fonte = r["Fonte normativa"]
+        if not re.search(r"\d", fonte):
+            erros.append(f"{ref_r}: Fonte normativa sem versão, artigo ou seção")
+        if re.search(r"NotebookLM", fonte, re.I) and not re.search(r"Res\.|IN |Manual|Catálogo|Regulamento|API|Requisitos|Guia", fonte):
+            erros.append(f"{ref_r}: fonte só do NotebookLM (pista, não norma)")
+        interpretativa = bool(PXA_INTERPRETACAO_RE.search(fonte))
+        if r["Ajustável"] == "não" and interpretativa:
+            erros.append(f"{ref_r}: fonte cita divergência ou lacuna, mas Ajustável é 'não'")
+        if r["Ajustável"] == "sim" and not interpretativa:
+            erros.append(f"{ref_r}: Ajustável 'sim' sem citar divergência (D*), lacuna (L*) ou interpretação na fonte")
+        mexp = re.search(r"\[ver\]\(([^)]+)\)", r["Explicação"])
+        if not mexp:
+            erros.append(f"{ref_r}: coluna Explicação sem link")
+        else:
+            alvo_txt, _, ancora = mexp.group(1).partition("#")
+            alvo = (r["arquivo"].parent / alvo_txt).resolve()
+            if not alvo.exists():
+                erros.append(f"{ref_r}: link de Explicação quebrado: {alvo_txt}")
+            elif ancora and ancora not in _ancoras_md(alvo):
+                erros.append(f"{ref_r}: âncora de Explicação inexistente: #{ancora}")
+
+    # 2) agenda: toda data 'a partir de' precisa estar na agenda do README
+    agenda = set()
+    if readme.exists():
+        for m in re.finditer(r"^\|\s*(\d{2}/\d{2}/\d{4})\s*\|", ler(readme), re.M):
+            agenda.add(_iso(m.group(1)))
+        if "## Agenda de vigência" not in ler(readme):
+            erros.append(f"{ADRS_PIX}/README.md: seção 'Agenda de vigência' ausente")
+    for r in regras:
+        m = re.match(r"^a partir de (\d{4}-\d{2}-\d{2})$", r["Vigência"])
+        if m and m.group(1) not in agenda:
+            erros.append(f"{rel(r['arquivo'])}: {r['ID']} começa em {m.group(1)}, sem linha na agenda do README")
+
+    # 3) índice: toda ADR no README, e status válido
+    indexadas = set(re.findall(r"\[ADR-PIXAUTO-(\d{4})\]\(", ler(readme))) if readme.exists() else set()
+    for f in sorted(adrs_dir.glob("ADR-PIXAUTO-*.md")):
+        num = f.name.split("-")[2]
+        if num not in indexadas:
+            erros.append(f"{rel(f)}: ADR fora do índice de {ADRS_PIX}/README.md")
+        st = re.search(r"^- \*\*Status:\*\*\s*(.+)$", ler(f), re.M)
+        if not st or not st.group(1).strip().lower().startswith(STATUS_ADR):
+            erros.append(f"{rel(f)}: Status ausente ou inválido")
+
+    # 4) checklist = regras DEVE/NÃO DEVE vigentes na data de referência
+    esperado = {r["ID"] for r in regras
+                if r["Nível"] in ("DEVE", "NÃO DEVE") and _vigente(r["Vigência"], ref)}
+    cl = adrs_dir / "checklist-validacao.md"
+    if not cl.exists():
+        erros.append(f"{ADRS_PIX}/checklist-validacao.md ausente")
+    else:
+        listado = set(re.findall(r"^- \[[ x]\] (PXA-[A-Z]{3}-\d{2}) \((?:DEVE|NÃO DEVE)\)", ler(cl), re.M))
+        for i in sorted(esperado - listado):
+            erros.append(f"checklist-validacao.md: falta {i} (regra DEVE/NÃO DEVE vigente)")
+        for i in sorted(listado - esperado):
+            erros.append(f"checklist-validacao.md: {i} listada, mas não é DEVE/NÃO DEVE vigente")
+
+    # 5) definições fora de ADRsPixauto (a cópia embutida é permitida) e citações órfãs
+    copia_rel = f"{ASSETS_PIX}/adrs-pixauto"
+    definidos = set(vistos)
+    for base in [raiz / "docs", raiz / "skills", raiz / "agents"]:
+        if not base.exists():
+            continue
+        for f in base.rglob("*.md"):
+            r_ = rel(f)
+            if r_.startswith(ADRS_PIX) or r_.startswith(copia_rel):
+                continue
+            if PXA_DEF_RE.search(ler(f)):
+                erros.append(f"{r_}: definição de regra PXA fora de {ADRS_PIX}")
+    for base in [raiz / DOC_PIX, raiz / "skills", raiz / "agents", raiz / ADRS_PIX]:
+        if not base.exists():
+            continue
+        arquivos = list(base.rglob("*.md")) + list(base.rglob("evals.json"))
+        for f in arquivos:
+            for i in sorted(set(PXA_CITA_RE.findall(ler(f)))):
+                if i not in definidos:
+                    erros.append(f"{rel(f)}: citação órfã, {i} não existe em {ADRS_PIX}")
+
+    # 6) documentação: sem .drawio/.svg/.zip/desenhos, links resolvendo, catálogo e datas
+    doc = raiz / DOC_PIX
+    if doc.exists():
+        for f in doc.rglob("*"):
+            if f.suffix in (".drawio", ".svg", ".zip") or (f.is_dir() and f.name == "desenhos"):
+                erros.append(f"{rel(f)}: arquivo ou pasta proibido na documentação (desenhos são Mermaid)")
+        for f in doc.rglob("*.md"):
+            t = ler(f)
+            if re.search(r"\]\([^)]*\.svg\)", t):
+                erros.append(f"{rel(f)}: imagem .svg remanescente")
+            for m in re.finditer(r"\]\(([^)\s#]+)", t):
+                alvo_txt = m.group(1)
+                if alvo_txt.startswith(("http", "mailto")):
+                    continue
+                if not (f.parent / alvo_txt).exists():
+                    erros.append(f"{rel(f)}: link quebrado para {alvo_txt}")
+    books = raiz / "docs" / "01-todos-books-spi"
+    if books.exists():
+        for f in books.rglob("*.zip"):
+            erros.append(f"{rel(f)}: .zip no repositório (use a pasta vX.Y.Z)")
+        if (books / "compactados").exists():
+            erros.append(f"{rel(books / 'compactados')}: pasta compactados/ não deve existir")
+    catalogos = {}
+    for f in (doc.rglob("*.md") if doc.exists() else []):
+        m, _ = frontmatter(ler(f))
+        if m and m.get("catalogo_spi"):
+            catalogos.setdefault(m["catalogo_spi"], []).append(rel(f))
+    ref_cat = (fm or {}).get("catalogo_spi")
+    if len(catalogos) > 1 or (ref_cat and ref_cat not in catalogos):
+        avisos.append(f"catalogo_spi divergente entre documentos: {sorted(catalogos)} (referência {ref_cat})")
+    for f in ([doc / "README.md", raiz / "docs" / "00-normas-gerais-vigentes" / "README.md"] if doc.exists() else []):
+        if not f.exists():
+            continue
+        m, _ = frontmatter(ler(f))
+        for chave in ("revisar_ate", "proxima_revisao_obrigatoria"):
+            if m and m.get(chave) and m[chave] < hoje:
+                avisos.append(f"{rel(f)}: {chave} {m[chave]} vencida")
+
+    # 7) cópia embutida idêntica à geração (só no repositório real)
+    if copia and raiz == RAIZ:
+        sys.path.insert(0, str(RAIZ / "scripts"))
+        import sincronizar_pixauto as S
+        esperado_copia = S.gerar()
+        assets = raiz / ASSETS_PIX
+        real = {}
+        if assets.exists():
+            for p in assets.rglob("*"):
+                if p.is_file():
+                    if p.suffix != ".md":
+                        erros.append(f"{rel(p)}: binário ou arquivo que não é .md na cópia embutida")
+                    else:
+                        real[p.relative_to(assets).as_posix()] = ler(p)
+        for k in sorted(set(esperado_copia) - set(real)):
+            erros.append(f"{ASSETS_PIX}/{k}: ausente na cópia (rode scripts/sincronizar_pixauto.py)")
+        for k in sorted(set(real) - set(esperado_copia)):
+            erros.append(f"{ASSETS_PIX}/{k}: sobra na cópia (rode scripts/sincronizar_pixauto.py)")
+        for k in sorted(set(esperado_copia) & set(real)):
+            if esperado_copia[k] != real[k]:
+                erros.append(f"{ASSETS_PIX}/{k}: diferente da geração (rode scripts/sincronizar_pixauto.py)")
+    for irma in ("pix-automatico-fluxos", "pix-automatico-comparativo"):
+        for nome in ("documentacao", "adrs-pixauto", "normas"):
+            if (raiz / "skills" / irma / "assets" / nome).exists():
+                erros.append(f"skills/{irma}/assets/{nome}: cópia duplicada; a skill lê ../pix-automatico-regras/assets")
+
+    return erros, avisos
+
+
 def main():
     validar_plugin()
     validar_skills()
@@ -393,6 +664,9 @@ def main():
     validar_adrs_time()
     validar_ids_regras()
     validar_docs_raiz()
+    e_pix, a_pix = checar_pixauto(RAIZ)
+    ERROS.extend(e_pix)
+    AVISOS.extend(a_pix)
     for a in AVISOS:
         print("AVISO:", a)
     for e in ERROS:
