@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Guia do TCL</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap">
+<style>
+/* Cores e fonte aproximadas: troque aqui pelos valores do guia de marca */
+:root{--laranja:#ec7000;--azul:#002b6b;--tinta:#1b1f2a;--suave:#535b6b;--linha:#d5dae3;--fundo:#f3f5f9;--claro:#ffb570;--fonte:Figtree,"Segoe UI",system-ui,sans-serif;color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+/* O rem acompanha a tela: cada slide é desenhado para 80 x 45 rem (16:9) */
+html{font-size:min(1.25vw,2.2222vh);scroll-behavior:smooth;scroll-snap-type:y mandatory}
+body{margin:0;background:#fff;color:var(--tinta);font:1.38rem/1.42 var(--fonte)}
+h1,h2,h3,p,ul,ol,dl,dd{margin:0}
+h1{font-size:7rem;line-height:.95;font-weight:800;letter-spacing:-.02em}
+h2{font-size:2.9rem;line-height:1.1;font-weight:800;letter-spacing:-.01em;text-wrap:balance;max-width:24em}
+h3{font-size:1.6rem;line-height:1.25;font-weight:800;margin-bottom:.7rem}
+ul,ol{padding-left:1.1em}
+li+li{margin-top:.65rem}
+li::marker{color:var(--laranja);font-weight:800}
+a{color:inherit}
+
+/* Slide */
+.s{height:100vh;height:100svh;scroll-snap-align:start;scroll-snap-stop:always;padding:3rem 5rem 6rem;display:grid;align-content:center;gap:2.4rem;position:relative;overflow:hidden}
+/* Slides com mais conteúdo */
+.denso{font-size:1.24rem;gap:1.8rem}
+.denso h3{font-size:1.45rem}
+.denso .corpo{gap:1.5rem;padding-block:2.4rem 5.2rem}
+.denso .corpo h2{font-size:2.5rem;max-width:none}
+.denso .corpo .g2{row-gap:1.6rem}
+.tema{font-weight:600;color:var(--suave);margin-bottom:.6rem}
+.lead{font-size:1.55rem;line-height:1.38;max-width:48em;margin-top:.9rem}
+.g2,.g3{display:grid;gap:2.4rem 3.6rem;grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.fonte{font-size:1rem;color:var(--suave)}
+.caixa{background:var(--fundo);padding:1.6rem 1.8rem}
+.caixa.forte{background:var(--azul);color:#fff}
+
+/* Abertura de pilar: painel de cor com o peso */
+.pilar{padding:0;grid-template-columns:26rem minmax(0,1fr);align-content:stretch;gap:0}
+.lado{background:var(--laranja);padding:3rem 3rem 6rem 5rem;display:flex;flex-direction:column;justify-content:center}
+.lado b{font-size:8rem;line-height:.9;font-weight:800;letter-spacing:-.04em}
+.lado h2{font-size:2.6rem;margin-top:1.2rem}
+.lado p{font-size:1.4rem;margin-top:1rem}
+.corpo{padding:3rem 5rem 6rem 4rem;display:grid;align-content:center;gap:2.2rem}
+.soft .lado{background:var(--azul);color:#fff}
+
+/* Fundos cheios */
+.az{background:var(--azul);color:#fff}
+.az .tema,.az .fonte{color:#d3dcec}
+.az li::marker{color:var(--claro)}
+.la{background:var(--laranja)}
+.la .tema{color:var(--tinta)}
+.la li::marker{color:var(--tinta)}
+
+/* Capa */
+.capa{grid-template-columns:minmax(0,1fr) 30rem;align-items:center;gap:4rem}
+.capa .lead{font-size:1.75rem;max-width:22em;margin-top:1.8rem}
+.torres{position:absolute;right:0;bottom:0;width:33rem;height:40rem;display:flex;align-items:flex-end}
+.torres i{flex:1;height:calc(var(--h)*1%);background:var(--c)}
+
+/* Pesos */
+.barra{display:flex;gap:.25rem;height:17rem}
+.barra a{flex:var(--p) 1 0;background:#fff;color:var(--azul);text-decoration:none;padding:1.1rem;display:flex;flex-direction:column;justify-content:space-between;font-weight:600;line-height:1.2}
+.barra a{padding:1.1rem .65rem}
+.barra span{font-size:1.08rem}
+.barra .maior span{font-size:1.38rem}
+.barra a:hover{background:#ffe9d4}
+.barra b{font-size:2.7rem;line-height:1;font-weight:800}
+.barra .maior{background:var(--azul);color:#fff}
+.barra .maior:hover{background:#0a3f8f}
+.barra .maior b{font-size:6rem}
+.escala{position:relative;height:1.5rem;margin-top:.5rem;font-size:1rem;font-weight:600}
+.escala span{position:absolute;left:var(--x);transform:translateX(calc(var(--x)*-1))}
+
+/* Comparação */
+.troca{display:grid;grid-template-columns:15rem minmax(0,1fr) minmax(0,1.3fr);font-size:1.4rem}
+.troca>*{padding:1.05rem 1.6rem;border-bottom:1px solid #41608f}
+.troca .t{font-weight:800;padding-left:0}
+.troca .n{background:#fff;color:var(--tinta);font-weight:600;border-color:var(--linha)}
+.troca .cab{font-weight:800}
+
+.sinais{gap:1.8rem}
+.sinais .troca{font-size:1.3rem;grid-template-columns:13rem minmax(0,1fr) minmax(0,1.15fr)}
+.sinais .troca>*{padding-block:.85rem}
+
+/* Perguntas */
+.perg{list-style:none;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.4rem}
+.perg li{margin:0;background:var(--fundo);padding:1.5rem 1.6rem;font-size:1.4rem;line-height:1.35}
+.perg b{display:block;font-size:1.5rem;margin-bottom:.4rem;color:var(--azul)}
+.perg .fim{background:var(--laranja)}
+.perg .fim b{color:inherit}
+
+/* Fases */
+.fases{display:grid;grid-template-columns:1fr 1.45fr 1fr;gap:.3rem}
+.fases>div{background:var(--fundo);padding:1.7rem 1.8rem}
+.fases .f1{background:var(--laranja)}
+.fases .f2{background:#ffd9b3}
+.fases p+p{margin-top:.7rem}
+dl.tipos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.8rem 3rem}
+.tipos div{border-top:3px solid var(--laranja);padding-top:.9rem}
+.dois{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+dt{font-size:1.6rem;font-weight:800;margin-bottom:.2rem}
+
+.fala{font-size:6rem;line-height:.98;font-weight:800;letter-spacing:-.02em;max-width:none}
+.erro{grid-template-columns:27rem minmax(0,1fr);align-items:center;gap:4rem}
+.erro ol{font-size:1.36rem}
+.refs{list-style:none;padding:0;font-size:1.05rem}
+.refs li+li{margin-top:.3rem}
+
+/* Barra de navegação */
+nav{position:fixed;inset:auto 0 0;z-index:2;height:3.4rem;background:#fff;color:var(--tinta);border-top:1px solid var(--linha);display:flex;align-items:center;gap:.3rem;padding:0 5rem;font-size:1.05rem}
+nav a{padding:.8rem .75rem;text-decoration:none;font-weight:600;color:var(--suave);white-space:nowrap}
+nav a:hover{color:var(--tinta);text-decoration:underline}
+nav a[aria-current]{color:var(--azul);box-shadow:inset 0 .25rem var(--laranja)}
+nav .links{display:flex;flex:1}
+nav button{font:inherit;font-weight:800;font-size:1.5rem;line-height:1;width:3.2rem;height:100%;border:0;background:none;color:var(--azul);cursor:pointer}
+nav button:hover{background:var(--fundo)}
+nav output{font-weight:600;min-width:4.2em;text-align:center}
+:focus-visible{outline:3px solid var(--azul);outline-offset:-3px}
+.az :focus-visible{outline-color:#fff}
+
+/* Celular e telas em pé: a altura mínima é a tela, e o slide cresce se o texto pedir */
+@media(max-width:900px),(max-aspect-ratio:1/1),(max-height:480px){
+  html{font-size:16px;scroll-snap-type:none}
+  body{font-size:17px}
+  h1{font-size:4rem}
+  h2,.lado h2{font-size:1.9rem}
+  .denso{font-size:inherit}
+  .denso .corpo{padding-block:2rem 6rem}
+  .denso .corpo h2{font-size:1.9rem}
+  .dois{grid-template-columns:minmax(0,1fr)!important}
+  .s{height:auto;min-height:100vh;min-height:100svh;padding:2.5rem 1.25rem 6rem;gap:1.8rem}
+  .pilar{padding:0;grid-template-columns:minmax(0,1fr);align-content:start}
+  .lado{padding:2.2rem 1.25rem}
+  .lado b{font-size:5rem}
+  .corpo{padding:2rem 1.25rem 6rem;align-content:start}
+  .g2,.g3,.perg,dl.tipos,.fases,.erro,.capa{grid-template-columns:minmax(0,1fr)}
+  .g2,.g3{gap:1.6rem}
+  .capa{align-content:start;padding-top:4rem}
+  .capa .lead,.lead{font-size:1.2rem}
+  .torres{width:100%;height:42%}
+  .barra{flex-direction:column;height:29rem}
+  .barra a{flex-direction:row;justify-content:flex-start;align-items:center;gap:1rem;padding:0 1rem}
+  .barra span,.barra .maior span{font-size:1.05rem}
+  .barra a{padding:0 1rem}
+  .barra b,.barra .maior b{font-size:2rem;width:3.2em;flex:none}
+  .barra .maior b{font-size:2.8rem;width:2.29em}
+  .escala,nav .links{display:none}
+  .troca{grid-template-columns:minmax(0,1fr) minmax(0,1fr);font-size:1rem}
+  .sinais .troca{grid-template-columns:minmax(0,1fr) minmax(0,1fr);font-size:1rem}
+  .troca .t{grid-column:1/-1;border:0;padding:1.1rem 0 .3rem}
+  .troca .t:empty{display:none}
+  .troca>*{padding:.8rem}
+  .fala{font-size:3.4rem}
+  nav{height:3.2rem;padding:0 1rem;justify-content:space-between}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+/* PDF: um slide por página */
+@page{size:1280px 720px;margin:0}
+@media print{
+  html{font-size:16px}
+  nav{display:none}
+  .s{height:720px;break-after:page;break-inside:avoid}
+  .s:last-of-type{break-after:auto}
+  *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+}
+</style>
+</head>
+<body>
+<main>
+
+<section class="s la capa" id="inicio" data-g="inicio">
+<div><h1>Guia do TCL</h1><p class="lead">Pilares, prioridades e práticas para o dia a dia de quem lidera tecnicamente o time.</p></div>
+<div class="torres" aria-hidden="true"><i style="--h:38;--c:#f58a26"></i><i style="--h:42;--c:#ffb570"></i><i style="--h:46;--c:#fff"></i><i style="--h:76;--c:#ffd9b3"></i><i style="--h:88;--c:#1d4c96"></i><i style="--h:92;--c:#002b6b"></i></div>
+</section>
+
+<section class="s az" id="papel" data-g="papel">
+<div><p class="tema">O papel</p><h2>Seu resultado passa a ser o resultado do time</h2><p class="lead">O TCL orienta como o time aborda e executa o trabalho, guarda o contexto e mantém as relações com outros times e áreas.</p></div>
+<div class="troca">
+<span class="t cab"></span><span class="cab">Como dev</span><span class="n cab">Como TCL</span>
+<span class="t">Sucesso</span><span>Minhas entregas</span><span class="n">O que o time entrega e sustenta</span>
+<span class="t">Projeto complexo</span><span>Eu construo</span><span class="n">Dou direção e distribuo pelo time</span>
+<span class="t">Decisão técnica</span><span>Defendo a minha solução</span><span class="n">Conduzo o time até a melhor solução</span>
+<span class="t">Código</span><span>É o centro do dia</span><span class="n">Continua presente, sem virar gargalo</span>
+</div>
+</section>
+
+<section class="s la" id="pesos" data-g="pesos">
+<div><p class="tema">Os pilares</p><h2>Soft skills, backlog e conhecimento funcional somam 67% do peso</h2><p class="lead">Os pesos mostram a importância de cada pilar e direcionam onde aplicar sua energia no papel de TCL.</p></div>
+<div><div class="barra">
+<a href="#soft" class="maior" style="--p:24"><b>24%</b><span>Soft skills</span></a>
+<a href="#backlog" style="--p:23"><b>23%</b><span>Gerenciar backlog</span></a>
+<a href="#funcional" style="--p:20"><b>20%</b><span>Conhecimento funcional</span></a>
+<a href="#refinamentos" style="--p:12"><b>12%</b><span>Refinamentos</span></a>
+<a href="#pm" style="--p:11"><b>11%</b><span>Ajuda ao PM/PO</span></a>
+<a href="#tecnicidade" style="--p:10"><b>10%</b><span>Tecnicidade</span></a>
+</div>
+<div class="escala" aria-hidden="true"><span style="--x:0%">0%</span><span style="--x:25%">25%</span><span style="--x:50%">50%</span><span style="--x:75%">75%</span><span style="--x:100%">100%</span></div></div>
+</section>
+
+<section class="s pilar soft denso" id="soft" data-g="soft">
+<div class="lado"><b>24%</b><h2>Soft skills</h2><p>Trate pessoas como pessoas. Essa postura vale em todos os outros pilares.</p></div>
+<div class="corpo">
+<h2>Ouça primeiro, influencie depois</h2>
+<div class="g2">
+<div><h3>Ouça e escolha a hora de falar</h3><ul>
+<li>Saiba ouvir antes de responder.</li>
+<li>Saiba quando se posicionar com firmeza e quando recuar.</li>
+<li>Seja gentil e levante a mão. Só interrompa de forma abrupta se ignorarem seus pontos e a conversa não puder avançar sem eles.</li></ul></div>
+<div><h3>Influencie, não imponha</h3><ul>
+<li>Guie o time com a sua opinião, mesmo sem saber tudo.</li>
+<li>Embase seus argumentos nos direcionamentos técnicos da organização e em contrapontos de especialistas, devs e outros TCLs.</li>
+<li>Tente fazer as pessoas chegarem à sua conclusão, mas escute: o melhor argumento vence sempre, seja de quem for.</li>
+<li>Respeito é conquistado, não imposto.</li></ul></div>
+</div></div>
+</section>
+
+<section class="s denso" id="falar" data-g="soft">
+<div><p class="tema">Soft skills</p><h2>Coloque seu ponto, com a liderança alinhada</h2><p class="lead">A cultura Itaú nos direciona a falar e a expor nosso ponto. Fazer isso com respeito à hierarquia dá mais força ao que você diz.</p></div>
+<div class="g3">
+<div><h3>Fale</h3><ul><li>Não tenha medo de perguntar nem de discordar com argumentos.</li><li>Traga fatos, riscos e uma alternativa.</li></ul></div>
+<div><h3>Alinhe antes</h3><ul><li>Não sabe a posição da sua liderança imediata (coord)? Pergunte antes da reunião.</li><li>Se discordar, converse em particular.</li></ul></div>
+<div><h3>Em público, mostre unidade</h3><ul><li>Discordar da sua liderança na frente de outros transmite desalinhamento e desorganização.</li><li>Surgiu na hora? Proponha alinhar e voltar com a resposta.</li></ul></div>
+</div>
+<div class="g2">
+<div class="caixa"><p><b>Uma saída para a hora da reunião:</b> “Tenho um ponto sobre isso. Vou alinhar internamente e retorno com a nossa posição.”</p></div>
+<div class="caixa forte"><p><b>Risco grave não espera:</b> sinalize na hora, com fatos e respeito.</p></div>
+</div>
+</section>
+
+<section class="s" id="negociar" data-g="soft">
+<div><p class="tema">Soft skills</p><h2>Negociar não é impor sua vontade a todo custo</h2><p class="lead">Saber ceder por um bem maior vale a pena, desde que o ponto seja cedível.</p></div>
+<div class="g2">
+<div class="caixa"><h3>O ponto é cedível quando</h3><ul><li>Não afeta partes estruturantes da aplicação.</li><li>Está alinhado com a liderança, quando necessário.</li><li>Gera um gap técnico pequeno e gerenciável.</li></ul></div>
+<div class="caixa forte"><h3>Mire na estratégia</h3><ul><li>Persiga as metas estratégicas da empresa.</li><li>Procure onde causar impacto positivo com menos esforço.</li><li>Dedique energia ao que move o time e a empresa nessa direção.</li></ul></div>
+</div>
+</section>
+
+<section class="s denso" id="organizacao" data-g="soft">
+<div><p class="tema">Soft skills</p><h2>Organize-se para saber onde colocar sua energia</h2><p class="lead">Sem organização, a urgência decide o seu dia. Com ela, você escolhe onde dedicar suas horas e ainda absorve o imprevisto.</p></div>
+<div class="g2">
+<div class="caixa forte"><h3>Na dúvida, siga esta ordem</h3><ol><li><b>Estabilize a produção.</b> Incidente vem primeiro.</li><li><b>Destrave pessoas.</b> Uma resposta sua pode liberar o time inteiro.</li><li><b>Prepare o que vem.</b> Refinamento, dependências e prioridades.</li><li><b>Avance nas suas tarefas.</b> Código, desenhos e estudo.</li></ol></div>
+<div class="caixa"><h3>Crie uma rotina</h3><ul><li>Comece o dia escolhendo o que não pode ficar para amanhã.</li><li>Revise a semana e as prioridades com o PM/PO.</li><li>Reserve blocos para refinar, estudar e codificar.</li><li>Anote combinados com responsável e prazo.</li><li>Delegue ou recuse agendas em que sua presença não faz diferença.</li></ul></div>
+</div>
+</section>
+
+<section class="s denso" id="observar" data-g="soft">
+<div><p class="tema">Soft skills</p><h2>Seja observador(a): pessoas e indicadores dão sinais</h2></div>
+<div class="g3">
+<div><h3>Observe as pessoas</h3><ul><li>Perceba quando alguém está agindo de forma diferente e isso pode afetar o time.</li><li>Note quando o ritmo de alguém cair em relação ao habitual.</li><li>Converse cedo, em particular e com tato, para entender o que está acontecendo.</li></ul></div>
+<div><h3>Faça 1:1</h3><ul><li>Reforce o que está bom.</li><li>Indique o que pode melhorar.</li><li>Peça opinião sobre o seu papel: o que está bom e o que pode melhorar.</li></ul></div>
+<div><h3>Acompanhe os indicadores</h3><ul><li>Tempo do commit até a produção.</li><li>Frequência de deploys.</li><li>Taxa de deploys com falha.</li><li>Tempo de recuperação de um deploy com falha.</li><li>Taxa de deploys não planejados por incidente, entre outros.</li></ul></div>
+</div>
+<div class="caixa"><p><b>Use os indicadores como norte</b> para se antecipar a possíveis problemas, e nunca para comparar pessoas ou times.</p></div>
+</section>
+
+<section class="s pilar" id="backlog" data-g="backlog">
+<div class="lado"><b>23%</b><h2>Gerenciar backlog</h2><p>Persiga um backlog saudável: refinado, priorizado e na fase certa do projeto.</p></div>
+<div class="corpo">
+<h2>Tarefa refinada na fila é o que sustenta o ritmo da squad</h2>
+<ul>
+<li>Mantenha histórias refinadas suficientes para ocupar todo o time.</li>
+<li>Siga a prioridade alinhada com o PM/PO, tanto nas histórias prontas quanto nos próximos refinamentos.</li>
+<li>Deixe tudo pronto para puxar: ninguém deveria parar por falta de definição.</li>
+<li>Acompanhe o que falta do todo. Isso evita bugs e replanejamento.</li>
+</ul>
+<div class="caixa"><p><b>Time ocupado não é time sobrecarregado.</b> Tenha fila pronta, mas limite o que está em andamento: com tarefas demais ao mesmo tempo, cada uma demora mais.</p></div>
+</div>
+</section>
+
+<section class="s denso" id="fases" data-g="backlog">
+<div><p class="tema">Gerenciar backlog</p><h2 style="max-width:none">Entenda as fases e ajude o PM/PO nas renúncias</h2></div>
+<div class="fases">
+<div class="f1"><h3>Fase vigente</h3><p>Escopo refinado e pronto para o time puxar.</p><p>Confirme se as dependências estarão prontas quando o time for construir.</p></div>
+<div class="f2"><h3>Próxima fase</h3><p>Escopo entendido, a caminho do refinamento.</p><p>Estresse com o PM/PO os requisitos muito abrangentes e as regras de negócio amplas, conflitantes ou mal definidas.</p><p>Assim, você chega ao refinamento sem dúvidas e foca em deixar a implementação clara.</p></div>
+<div><h3>Segundo momento</h3><p>O que o PM/PO decidiu adiar, com motivo registrado.</p><p>Renunciar agora protege a fase vigente.</p></div>
+</div>
+<ul>
+<li>Conheça todo o escopo funcional e o macro roadmap, e verifique se o time caminha bem para a próxima etapa.</li>
+<li>Saiba quem depende do time e em que data.</li>
+</ul>
+</section>
+
+<section class="s" id="tipos" data-g="backlog">
+<div><p class="tema">Gerenciar backlog</p><h2>O backlog vai além dos projetos</h2><p class="lead">Reserve espaço para estes itens. Segurança e FinOps pedem antecipação, para não virarem urgência.</p></div>
+<dl class="tipos">
+<div><dt>Bugs</dt><dd>Defeitos a corrigir no que já foi entregue.</dd></div>
+<div><dt>Issues críticas</dt><dd>Problemas que não podem esperar a fila normal.</dd></div>
+<div><dt>iu-confia</dt><dd>Pontos de melhoria apontados pela organização.</dd></div>
+<div><dt>CVEs de segurança</dt><dd>Vulnerabilidades conhecidas que precisam de correção.</dd></div>
+<div><dt>FinOps</dt><dd>Uso consciente e otimização do custo de nuvem.</dd></div>
+<div><dt>Observabilidade</dt><dd>Logs, métricas e alertas para enxergar o sistema.</dd></div>
+</dl>
+</section>
+
+<section class="s pilar" id="funcional" data-g="funcional">
+<div class="lado"><b>20%</b><h2>Conhecimento funcional</h2><p>Quem entende o negócio refina melhor e se antecipa a problemas funcionais e técnicos, para entregar com consistência e segurança.</p></div>
+<div class="corpo">
+<h2>Comece pelos macrofluxos e aprofunde-se até chegar ao micro</h2>
+<div class="g2">
+<div><h3>O que entender</h3><ul><li>Os macrofluxos do sistema.</li><li>As principais regras de negócio.</li><li>Os sistemas que fazem fronteira com o seu.</li></ul></div>
+<div><h3>Como aprender</h3><ul><li>Busque um engenheiro ou dev que seja referência no fluxo para apresentar os detalhes a você.</li><li>Estude aos poucos, um fluxo de cada vez.</li></ul></div>
+</div></div>
+</section>
+
+<section class="s pilar" id="refinamentos" data-g="refinamentos">
+<div class="lado"><b>12%</b><h2>Refinamentos</h2><p>Dê clareza e direcionamento para que todos do time consigam conduzir a implementação.</p></div>
+<div class="corpo">
+<h2>Detalhe o suficiente para orientar, sem engessar</h2>
+<div class="g2">
+<div class="caixa"><h3>A história deixa claro</h3><ul><li>O objetivo e as regras de negócio.</li><li>Os critérios de aceite e os principais testes.</li><li>As dependências e os pontos de atenção.</li><li>Um exemplo, quando possível, como uma aplicação que faz algo similar.</li></ul></div>
+<div class="caixa forte"><h3>O dev decide</h3><ul><li>Como estruturar a implementação.</li><li>Como dividir o código e os passos técnicos.</li></ul><p style="margin-top:1rem">A liberdade vale dentro dos padrões e das boas práticas do time.</p></div>
+</div>
+</div>
+</section>
+
+<section class="s" id="perguntas" data-g="refinamentos">
+<div><p class="tema">Refinamentos</p><h2>Responda a estas perguntas em cada demanda</h2><p class="lead">Elas dão a visão do todo. Com as respostas, o refinamento fica mais rico e a demanda avança com menos surpresas.</p></div>
+<ul class="perg">
+<li><b>Escopo</b>Quais partes do escopo funcional ela toca?</li>
+<li><b>Regras</b>Quais regras de negócio estão envolvidas?</li>
+<li><b>Testes</b>Quais são os principais testes a realizar?</li>
+<li><b>Dependências</b>O que precisamos de outros times, e para quando?</li>
+<li><b>Deploy</b>Qual é a melhor forma de colocar em produção?</li>
+<li class="fim"><b>Ficou sem resposta?</b>Resolva a dúvida antes de o time começar a construir.</li>
+</ul>
+</section>
+
+<section class="s denso" id="pronta" data-g="refinamentos">
+<div><p class="tema">Refinamentos</p><h2 style="max-width:none;font-size:min(2.55rem,7.6vw)">Leve a história da dúvida até o DoR (Definition of Ready)</h2></div>
+<div class="g3">
+<div><h3>Distribua com o time</h3><ul><li>Calibre as prioridades com o PM/PO.</li><li>Distribua os mais simples entre os devs.</li><li>Quem é referência em um fluxo, engenheiro ou dev, pode puxar os refinamentos complexos dele.</li><li>Nos demais casos complexos, refine com um par.</li></ul></div>
+<div><h3>Elimine pendências</h3><ul><li>Mapeie os requisitos sem definição e trace um plano para resolver cada um.</li><li>Cobre do PM/PO o aprofundamento dos requisitos.</li><li>Liste as dependências e entenda a documentação do outro time antes de refinar.</li></ul></div>
+<div><h3>Revise em conjunto</h3><ul><li>Revise cada história refinada com outros devs e com o PM/PO.</li><li>O PM/PO precisa participar ou, no mínimo, conhecer a história até a planning.</li><li>Cobrar essa participação faz parte do seu papel.</li></ul></div>
+</div>
+<div class="caixa"><p><b>Alinhe com outros times.</b> Marque reuniões e formalize a conversa quando ela tocar em pontos sensíveis: prazo, risco de fraude, impacto financeiro, prevenção à lavagem de dinheiro e afins.</p></div>
+</section>
+
+<section class="s pilar denso" id="pm" data-g="pm">
+<div class="lado"><b>11%</b><h2>Ajuda ao PM/PO</h2><p>Você influencia com bons argumentos. O dono da prioridade é o PM/PO.</p></div>
+<div class="corpo">
+<h2>Conecte o negócio ao time técnico</h2>
+<div class="g2">
+<div><h3>Planejem juntos</h3><ul>
+<li>Ajude a definir o que é prioritário e para onde vai o esforço de refinamento.</li>
+<li>Planeje com o PM/PO as novas demandas orquestradas.</li></ul></div>
+<div><h3>Traga clareza</h3><ul>
+<li>Fale a língua do PM/PO ao explicar regras de negócio e pontos técnicos complexos: troque o jargão por impacto, prazo e risco.</li>
+<li>Avalie se os requisitos permitem refinar. Se não, sinalize e peça clareza.</li></ul></div>
+<div><h3>Esteja presente</h3><ul>
+<li>Participe das agendas com o PM/PO.</li>
+<li>Atue de forma ativa nas cerimônias: daily, retro, demo e outras.</li></ul></div>
+<div><h3>Construa parceria</h3><ul>
+<li>Seja parceiro(a), inclusive nas divergências.</li>
+<li>Se seus argumentos não bastarem em algo importante, recorra à sua liderança imediata.</li></ul></div>
+</div></div>
+</section>
+
+<section class="s" id="demandas" data-g="pm">
+<div><p class="tema">Ajuda ao PM/PO</p><h2>Demanda de outro time: puxar agora ou renunciar?</h2><p class="lead">Avalie com o PM/PO se o time consegue atender. A importância da demanda, para a organização e para o time, orienta a decisão.</p></div>
+<ul class="perg">
+<li><b>Importância</b>Quanto ela vale para a organização e para o time?</li>
+<li><b>Prazo</b>Conseguimos entregar no tempo de que o outro time precisa?</li>
+<li><b>Capacity</b>Cabe na capacidade atual do time? O que sairia da fila?</li>
+</ul>
+<div class="g2">
+<div class="caixa forte"><h3>Se puxar</h3><p>Combine escopo e data com o outro time e ajuste a prioridade do backlog.</p></div>
+<div class="caixa"><h3>Se renunciar</h3><p>Avise cedo, explique o motivo e proponha uma nova data ou uma alternativa.</p></div>
+</div>
+</section>
+
+<section class="s pilar denso" id="tecnicidade" data-g="tecnicidade">
+<div class="lado"><b>10%</b><h2>Tecnicidade</h2><p>Você já conhece boa parte do caminho. Agora é hora de se aprofundar.</p></div>
+<div class="corpo">
+<h2>Vá além do que você já sabe</h2>
+<div class="g2">
+<div><h3>Aprofunde-se</h3><ul>
+<li>Na stack do time e na versão da linguagem, com suas vantagens e desvantagens.</li>
+<li>Em DevOps, cloud, segurança e deploy.</li>
+<li>Nos trade-offs de arquitetura, de linguagem e das soluções dos fluxos: saiba o que cada escolha traz e custa.</li></ul></div>
+<div><h3>Pratique</h3><ul>
+<li>Codifique sempre que possível, para manter a prática.</li>
+<li>Faça code reviews.</li>
+<li>Prefira tarefas que não travem o time se a sua agenda apertar.</li></ul></div>
+</div>
+<div class="caixa"><h3>Mantenha o desenho arquitetural atualizado</h3><p>Todo workload produtivo precisa constar no desenho de arquitetura. O time não pode depender de uma única pessoa que conhece o fluxo: com a documentação em dia, qualquer pessoa pode apoiar o troubleshooting em uma crise.</p></div>
+</div>
+</section>
+
+<section class="s denso" id="estudo" data-g="tecnicidade">
+<div><p class="tema">Tecnicidade</p><h2>Reserve tempo para estudar e troque ideias antes de decidir</h2><p class="lead">É impossível saber tudo. Domine o macro de forma sólida, aprofunde-se quando houver necessidade e saiba a quem recorrer.</p></div>
+<div class="g3">
+<div class="caixa"><h3>Proteja sua agenda</h3><ul><li>Bloqueie um horário fixo para estudo.</li><li>Parta dos desafios do dia a dia.</li><li>Separe uma parte para novas tecnologias.</li></ul></div>
+<div class="caixa"><h3>Troque com outros TCLs</h3><ul><li>Compartilhe problemas, soluções e erros.</li><li>Veja como outros times resolveram algo parecido.</li><li>Leve o que aprendeu de volta para o seu time.</li></ul></div>
+<div class="caixa"><h3>Busque direcionamento</h3><ul><li>Procure um spec (especialista) em decisões de maior impacto.</li><li>Ouça também outros engenheiros e devs.</li><li>Chegue com contexto, opções e trade-offs.</li></ul></div>
+</div>
+</section>
+
+<section class="s la erro" id="erros" data-g="erros">
+<div><p class="tema">Erros do time</p><h2 class="fala">“Nós erramos.”</h2><p class="lead">Nunca exponha em público o erro de alguém.</p></div>
+<div><h3>Quando alguém do time erra</h3><ol>
+<li><b>Observe.</b> Quando a GMUD (processo interno para subir uma mudança) falha, a pessoa costuma já saber que errou. Um TCL atento percebe quando alguém ficou abatido.</li>
+<li><b>Avalie se precisa falar.</b> Muitas vezes não precisa. Ninguém gosta de errar, então não aumente essa dor sem necessidade.</li>
+<li><b>Se julgar que ajuda, dê um toque.</b> Em particular, com tato e empatia.</li>
+<li><b>Se os erros se repetirem em poucos dias, reavalie.</b> Com menos de uma semana entre um e outro, pode ser necessário conversar ou dar um feedback.</li>
+<li><b>Se faltar noção do impacto, seja claro.</b> Em casos extremos, vale um toque simples ou mais incisivo, sempre em particular.</li>
+</ol><p style="margin-top:1.2rem"><b>O objetivo:</b> um ambiente em que as pessoas possam errar, tenham ciência dos seus erros e busquem minimizá-los.</p></div>
+</section>
+
+<section class="s az" id="incidente" data-g="incidente">
+<div><p class="tema">Incidente em produção</p><h2>Primeiro estabilize o ambiente. Depois aprenda, sem procurar culpados</h2></div>
+<div class="g3">
+<div><h3>Antes</h3><ul><li>Mantenha o desenho do fluxo e os alertas em dia.</li><li>Combine com o time quais incidentes exigem uma análise posterior.</li></ul></div>
+<div><h3>Durante</h3><ul><li>Atue logo e direcione o time para estabilizar o quanto antes.</li><li>Use o desenho e a documentação para guiar o troubleshooting.</li><li>Mantenha a liderança e o PM/PO informados.</li></ul></div>
+<div><h3>Depois</h3><ul><li>Registre as causas do incidente, sem apontar pessoas ou times.</li><li>Defina ações para evitar que se repita.</li><li>Leve essas ações ao backlog com a prioridade adequada.</li></ul></div>
+</div>
+</section>
+
+<section class="s" id="situacoes" data-g="situacoes">
+<div><p class="tema">Situações do dia a dia</p><h2>O que fazer quando…</h2></div>
+<dl class="tipos dois">
+<div><dt>Você e o PM/PO discordam</dt><dd>Nunca leve o conflito a público. Converse em particular e busque um meio-termo. Se não der, peça apoio da sua liderança imediata.</dd></div>
+<div><dt>A data não vai ser cumprida</dt><dd>Sinalize à liderança que não será possível. Busque alternativas para cumprir a data ou replaneje.</dd></div>
+<div><dt>A reunião está sem rumo</dt><dd>Diga que o caminho não leva a uma conclusão ou pergunte se o tema será abordado, reforçando sua importância.</dd></div>
+<div><dt>Deu problema com outro time</dt><dd>Independentemente de quem está certo, foque em resolver o problema, não em achar culpados.</dd></div>
+</dl>
+</section>
+
+<section class="s" id="passos" data-g="passos">
+<div><p class="tema">Primeiros passos</p><h2>Assumiu a cadeira? Comece por aqui</h2><p class="lead">Escute e entenda antes de mudar. Estes passos dão a base para todos os pilares.</p></div>
+<ol class="perg">
+<li><b>Conheça as pessoas</b>Faça um 1:1 com cada pessoa do time.</li>
+<li><b>Alinhe expectativas</b>Pergunte à sua liderança o que ela espera de você.</li>
+<li><b>Entenda as prioridades</b>Veja com o PM/PO a fase do projeto e o que vem depois.</li>
+<li><b>Mapeie os fluxos</b>Estude os macrofluxos e confira se os desenhos estão atualizados.</li>
+<li><b>Avalie o backlog</b>Há histórias prontas para puxar? O que está travado?</li>
+<li class="fim"><b>Escolha uma melhoria</b>Resolva com o time algo pequeno e visível.</li>
+</ol>
+</section>
+
+<section class="s az sinais" id="sinais" data-g="passos">
+<div><p class="tema">Autoavaliação</p><h2>Como saber se você está no caminho certo</h2></div>
+<div class="troca">
+<span class="t cab"></span><span class="cab">Sinal de atenção</span><span class="n cab">Sinal de que vai bem</span>
+<span class="t">Soft skills</span><span>O time esconde problemas</span><span class="n">O time avisa cedo quando algo dá errado</span>
+<span class="t">Backlog</span><span>Alguém fica sem tarefa para puxar</span><span class="n">Sempre há o que puxar, na ordem certa</span>
+<span class="t">Funcional</span><span>Você não sabe explicar as regras de negócio</span><span class="n">Você explica os fluxos e antecipa impactos</span>
+<span class="t">Refinamentos</span><span>Dúvidas básicas surgem durante a construção</span><span class="n">Qualquer pessoa do time consegue conduzir a história</span>
+<span class="t">PM/PO</span><span>Prioridades mudam sem você saber</span><span class="n">Vocês chegam alinhados às reuniões</span>
+<span class="t">Tecnicidade</span><span>Só você sabe explicar o fluxo</span><span class="n">O desenho está atualizado e o time o conhece</span>
+</div>
+</section>
+
+<section class="s la" id="fim" data-g="fim">
+<div><h2 class="fala">Acertamos e erramos enquanto time.</h2><p class="lead">O time constrói e mantém tudo: tanto a solução que ficou boa quanto a que ficou ruim.</p></div>
+<div><h3>Referências</h3><ul class="refs">
+<li>O papel: <a href="https://lethain.com/staff-engineer-archetypes/">Will Larson, Staff engineer archetypes</a></li>
+<li>Incidentes: <a href="https://sre.google/sre-book/postmortem-culture/">Google SRE, Postmortem Culture: Learning from Failure</a></li>
+<li>Indicadores: <a href="https://dora.dev/guides/dora-metrics-four-keys/">DORA, Software delivery performance metrics</a></li>
+<li>Trabalho em andamento: <a href="https://dora.dev/capabilities/wip-limits/">DORA, Work in process limits</a></li>
+</ul></div>
+</section>
+</main>
+
+<nav aria-label="Slides">
+<div class="links"><a href="#papel">Papel</a><a href="#pesos">Pesos</a><a href="#soft">Soft skills</a><a href="#backlog">Backlog</a><a href="#funcional">Funcional</a><a href="#refinamentos">Refinamentos</a><a href="#pm">PM/PO</a><a href="#tecnicidade">Tecnicidade</a><a href="#erros">Erros</a><a href="#incidente">Incidentes</a><a href="#situacoes">Situações</a><a href="#passos">Passos</a></div>
+<button type="button" id="ant" aria-label="Slide anterior">←</button><output id="num">1 / 25</output><button type="button" id="prox" aria-label="Próximo slide">→</button>
+</nav>
+
+<script>
+{
+  const slides=[...document.querySelectorAll('.s')],num=document.getElementById('num');
+  let atual=0;
+  // Atualiza o contador e o item ativo da barra
+  const marcar=i=>{
+    atual=i;num.textContent=`${i+1} / ${slides.length}`;
+    for(const a of document.querySelectorAll('nav a'))
+      a.hash==='#'+slides[i].dataset.g?a.setAttribute('aria-current','true'):a.removeAttribute('aria-current');
+  };
+  const ir=i=>{i=Math.max(0,Math.min(slides.length-1,i));marcar(i);slides[i].scrollIntoView()};
+  // O slide atual é o último que já passou do meio da tela
+  const conferir=()=>{const i=slides.findLastIndex(x=>x.getBoundingClientRect().top<=innerHeight/2);if(i>=0&&i!==atual)marcar(i)};
+  addEventListener('scroll',conferir,{passive:true});
+  conferir();
+  document.getElementById('ant').onclick=()=>ir(atual-1);
+  document.getElementById('prox').onclick=()=>ir(atual+1);
+  // Setas, PageUp/PageDown (controle de apresentação), Home, End e F para tela cheia
+  addEventListener('keydown',e=>{
+    if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+    const acao={ArrowRight:()=>ir(atual+1),PageDown:()=>ir(atual+1),ArrowLeft:()=>ir(atual-1),PageUp:()=>ir(atual-1),Home:()=>ir(0),End:()=>ir(slides.length-1),
+      f:()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}[e.key];
+    if(acao){e.preventDefault();acao()}
+  });
+  // Ao mudar o tamanho da janela, mantém o slide atual alinhado
+  let largura=innerWidth;
+  addEventListener('resize',()=>{if(innerWidth!==largura){largura=innerWidth;slides[atual].scrollIntoView({behavior:'instant'})}});
+}
+</script>
+</body>
+</html>
